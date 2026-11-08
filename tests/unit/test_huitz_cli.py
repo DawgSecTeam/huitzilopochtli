@@ -709,6 +709,24 @@ class TestCliCommands:
             cli.set_forensics_answer(snap, 9, "x", None, _FakeStream(),
                                      _FakeStream())
 
+    def test_forensics_answer_creates_a_missing_desktop(self, tmp_path):
+        """A scenario path in a home the image never shipped still works.
+
+        The 2026-11 field run answered 20 questions into
+        /home/postmaster/Desktop on a box where the image had no Desktop;
+        every write died with a raw FileNotFoundError on the temp file
+        instead of creating the directory.
+        """
+        answers_path = tmp_path / "home" / "player" / "Desktop" / "Forensics-Questions.txt"
+        assert not answers_path.parent.exists()
+        snap = snapshot.build_snapshot(
+            _score(), _manifest(forensics_path=str(answers_path)),
+            mode="honor", agent_version="t", delta=0, computed_at=100.0)
+        assert cli.set_forensics_answer(snap, 1, "routeaudit", None,
+                                        _FakeStream(), _FakeStream()) == 0
+        assert answers_path.parent.is_dir()
+        assert "Answer: routeaudit" in answers_path.read_text(encoding="utf-8")
+
     def test_forensics_listing_shows_recorded_answers(self, tmp_path):
         answers_path = tmp_path / "Forensics-Questions.txt"
         answers_path.write_text(

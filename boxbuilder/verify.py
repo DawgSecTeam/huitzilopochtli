@@ -71,6 +71,10 @@ class Expectations:
     expected_manifest_sha: Optional[str] = None
     expected_key_sha: Optional[str] = None
     scenario_name: Optional[str] = None
+    #: ranked only: the engine the manifest was compiled against. The agent
+    #: reads it from the SIGNED MANIFEST (agent/join.py), never from
+    #: agent_config.json -- see the manifest.engine check below.
+    engine_url: Optional[str] = None
 
 
 # --- facts -----------------------------------------------------------------
@@ -105,6 +109,8 @@ echo "##manifest-sha"
 sha256sum {d}/manifest.signed.json 2>/dev/null | cut -d' ' -f1
 echo "##key-sha"
 sha256sum {d}/authoring_public_key.b64 2>/dev/null | cut -d' ' -f1
+echo "##engine"
+python3 -c 'import json,sys;print(json.load(open("{d}/manifest.signed.json")).get("engine_url") or "")' 2>/dev/null
 echo "##config"
 cat {d}/agent_config.json 2>/dev/null
 echo
@@ -205,6 +211,9 @@ def collect_facts(handle, spec, artifacts_dir: str = "artifacts") -> dict:
         "files": [n for n in (state.get("files") or "").splitlines() if n],
         "manifest_sha": (state.get("manifest-sha") or "").strip() or None,
         "key_sha": (state.get("key-sha") or "").strip() or None,
+        # The agent resolves the engine from the SIGNED MANIFEST
+        # (agent/join.py); agent_config.json has no engine_url field.
+        "engine_url": (state.get("engine") or "").strip() or None,
         "agent_config": _parse_agent_config(state.get("config") or ""),
         "machine_id": (state.get("machine-id") or "").strip() or None,
         "motd": (state.get("motd") or "").strip() == "yes",
@@ -263,6 +272,9 @@ def _collect_windows(handle, install_dir: str) -> dict:
         "{(Get-FileHash -LiteralPath \"$d\\manifest.signed.json\" -Algorithm SHA256).Hash}; "
         "\"##key-sha\"; if (Test-Path \"$d\\authoring_public_key.b64\") "
         "{(Get-FileHash -LiteralPath \"$d\\authoring_public_key.b64\" -Algorithm SHA256).Hash}; "
+        "\"##engine\"; if (Test-Path \"$d\\manifest.signed.json\") "
+        "{ try { (Get-Content -LiteralPath \"$d\\manifest.signed.json\" -Raw "
+        "| ConvertFrom-Json).engine_url } catch { '' } }; "
         "\"##task\"; (Get-ScheduledTask -TaskName 'HuitzilopochtliAgent' "
         "-ErrorAction SilentlyContinue).State; "
         "\"##theme\"; if (Test-Path 'C:\\ProgramData\\huitz-theme') "
@@ -319,6 +331,7 @@ def _collect_windows(handle, install_dir: str) -> dict:
         "install_dir": install_dir,
         "files": files,
         "manifest_sha": (findings.get("manifest-sha") or "").strip().lower() or None,
+        "engine_url": (findings.get("engine") or "").strip() or None,
         "key_sha": (findings.get("key-sha") or "").strip().lower() or None,
         "agent_config": _parse_agent_config(findings.get("config") or ""),
         "machine_id": None,
@@ -399,8 +412,19 @@ def evaluate(facts: dict, exp: Expectations) -> list:
         checks.append(_check("config.mode", cfg_mode == exp.mode,
                              f"mode={cfg_mode!r}"))
         if exp.mode == "ranked":
-            checks.append(_check("config.engine", bool(cfg.get("engine_url")),
-                                 f"engine_url={cfg.get('engine_url')!r}"))
+            # The engine address lives in the SIGNED MANIFEST -- that is what
+            # `huitz join` dials (agent/join.py). agent_config.json has no
+            # engine_url key at all, so the old check could never pass on any
+            # correctly built box and pushed builders onto --skip-verify.
+            manifest_engine = (facts.get("engine_url") or "").strip()
+            if exp.engine_url:
+                detail = (f"manifest engine_url={manifest_engine or '(none)'} "
+                          f"(built for {exp.engine_url})")
+                ok = manifest_engine.rstrip("/") == exp.engine_url.rstrip("/")
+            else:
+                detail = f"manifest engine_url={manifest_engine or '(none)'}"
+                ok = bool(manifest_engine)
+            checks.append(_check("manifest.engine", ok, detail))
             token = cfg.get("enrollment_token")
             if exp.competition:
                 checks.append(_check("config.token", token is None,
@@ -594,6 +618,7 @@ def expectations_from(spec, artifacts_dir: str, *, competition: bool = False,
         expected_manifest_sha=state.get("manifest_sha256"),
         expected_key_sha=state.get("authoring_public_key_sha256"),
         scenario_name=(spec.scenario.get("scenario") or {}).get("name"),
+        engine_url=state.get("engine_url"),
     )
 
 

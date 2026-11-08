@@ -7,7 +7,10 @@ if ! id postmaster >/dev/null 2>&1; then
     useradd -m -s /bin/bash -G sudo postmaster
 fi
 echo 'postmaster:postmaster' | chpasswd
-install -d -m 0755 /home/postmaster/Desktop
+# The player's Desktop: the forensics answers file lives here and the player
+# owns it, so `huitz forensics N "answer"` works WITHOUT sudo. Root-owned it
+# only works as root, which is not how the handbook teaches the console.
+install -d -o postmaster -g postmaster -m 0755 /home/postmaster/Desktop
 
 # Mail users: dovecot auths them through PAM, so they need passwords (the
 # depot used username=password for its shared terminals). nologin shells:

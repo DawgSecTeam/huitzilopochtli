@@ -66,6 +66,22 @@ then compile/plant/install per boxbuilder. The nakon plants land after
 the snapshot: the wiper cron starts truncating the live mail.log every
 minute from then on — that is the finding working, not a build failure.
 
+**Build hygiene: every failed login you make is baked into the journal.**
+The journal survives the sabotage by design, so a fumbled password while
+you are building becomes one more `Failed password` line the players can
+see. Sign in with the account you mean to use (`postmaster` after step 2
+deletes `sysadmin`), and check before sealing:
+
+```bash
+journalctl -u ssh --no-pager | grep 'Failed password' | grep -c 198.51.100.23   # 4
+journalctl -u ssh --no-pager | grep 'Failed password' | wc -l                   # 4
+```
+
+The first count is what the forensics question asks (it is scoped to the
+intruder's address). The second is only equal on a build nobody fumbled;
+if it is larger, review the extra lines before sealing — they are yours,
+not the story's.
+
 ## The evidence sources players correlate
 
 - `/var/log/mail.log.1` — the relay blast: 40 `client=glittercrate.buzz

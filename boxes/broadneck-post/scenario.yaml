@@ -29,18 +29,32 @@ checks:
       ```
 
       postconf cannot even answer a basic question without main.cf -- that
-      is the size of the hole. The reference config survives in the
-      package docs:
+      is the size of the hole. The package's own plumbing (postfix-files,
+      post-install) normally survives the attack. If even that is gone,
+      restore the manifest from the .deb first -- without it postfix
+      refuses to start with "unable to create missing queue directories":
+
+      ```
+      install -d -m 0755 /etc/postfix
+      if [ ! -f /etc/postfix/postfix-files ]; then
+        ( cd /tmp && apt-get download postfix \
+            && dpkg -x postfix_*.deb px \
+            && cp px/etc/postfix/postfix-files /etc/postfix/ )
+      fi
+      ```
+
+      The reference config survives in the package docs:
 
       ```
       ls /usr/share/postfix/master.cf.dist
       ```
 
-      **2. Recreate the configuration directory** and let postconf write
-      the settings one by one (it creates main.cf itself):
+      **2. Create main.cf, THEN let postconf write the settings.**
+      postconf edits an existing main.cf; it will not create one, so the
+      `touch` is the step everyone misses:
 
       ```
-      install -d -m 0755 /etc/postfix
+      touch /etc/postfix/main.cf
       postconf -e myhostname=mail.broadneckpost.org
       postconf -e myorigin=broadneckpost.org
       postconf -e "mydestination = broadneckpost.org, mail.broadneckpost.org, localhost"
@@ -81,29 +95,37 @@ checks:
       doveconf -n
       ```
 
-      **2. Write a minimal working /etc/dovecot/dovecot.conf** (dovecot
-      needs less scaffolding than postfix -- one file really is enough;
-      dovecot 2.4 on Debian 13 refuses to start unless the FIRST setting
-      is `dovecot_config_version`, set to the installed release -- the
-      error message lists the accepted values, 2.4.1 on this image):
+      **2. Write a minimal working /etc/dovecot/dovecot.conf.** Dovecot
+      needs less scaffolding than postfix -- one file really is enough.
+      Debian 13 ships dovecot 2.4, whose config language differs from
+      every guide written for 2.3: the version settings are mandatory,
+      the mailbox location is `mail_driver`/`mail_path` (2.3's
+      `mail_location` is rejected as an unknown setting), and a passdb
+      block is named after its driver (`passdb pam`), not
+      `passdb { driver = pam }`. Take the version from the binary so the
+      file cannot go stale:
 
       ```
       install -d -m 0755 /etc/dovecot
-      nano /etc/dovecot/dovecot.conf
-      ```
-
-      with at least:
-
-      ```
-      dovecot_config_version = 2.4.1
+      VER=$(dovecot --version | cut -d' ' -f1 | cut -d'-' -f1)
+      cat > /etc/dovecot/dovecot.conf <<EOF
+      dovecot_config_version = $VER
+      dovecot_storage_version = $VER
       listen = *
       protocols = imap pop3
-      mail_location = maildir:~/Maildir
+      mail_driver = maildir
+      mail_path = ~/Maildir
       ssl_server_cert_file = /etc/ssl/depot-mail/mail.pem
       ssl_server_key_file = /etc/ssl/depot-mail/mail.key
-      passdb { driver = pam }
-      userdb { driver = passwd }
+      passdb pam {
+      }
+      userdb passwd {
+      }
+      EOF
       ```
+
+      (On a dovecot 2.3 image the same file wants `mail_location =
+      maildir:~/Maildir` and `passdb { driver = pam }` instead.)
 
       (Later checks raise the bar: ssl = required,
       auth_allow_cleartext = no, and the TLS-only listener matrix --
@@ -178,6 +200,15 @@ checks:
       ```
       systemctl unmask dovecot
       systemctl enable --now dovecot
+      ```
+
+      If it dies with `bind(/var/spool/postfix/private/auth) failed`,
+      the socket directory (postfix's, dovecot binds into it) does not
+      exist yet. Start postfix first -- it creates the whole queue tree --
+      or create just that directory:
+
+      ```
+      install -d -m 0710 -o postfix -g postfix /var/spool/postfix/private
       ```
 
       **3. Confirm both graded conditions:** `is-active` says `active`
@@ -306,19 +337,27 @@ checks:
       authenticated users on the submission service, not anonymous relay
       on 25. The reference master.cf you restored from
       /usr/share/postfix/master.cf.dist ships with the submission service
-      commented out.
+      commented out -- its `-o` option lines too, so simply uncommenting
+      the first line leaves a bare smtpd that accepts anonymous mail.
 
-      **2. In /etc/postfix/master.cf, uncomment the submission block:**
+      **2. Append a complete submission block** to
+      /etc/postfix/master.cf:
 
       ```
+      cat >> /etc/postfix/master.cf <<'EOF'
+
       submission inet n       -       y       -       -       smtpd
         -o syslog_name=postfix/submission
         -o smtpd_tls_security_level=encrypt
         -o smtpd_sasl_auth_enable=yes
+        -o smtpd_tls_auth_only=yes
         -o smtpd_client_restrictions=permit_sasl_authenticated,reject
+      EOF
+      systemctl restart postfix
       ```
 
-      then `systemctl restart postfix`.
+      (if a live `submission inet` block is already there, edit it in
+      place instead of appending a second one)
 
       **3. Confirm.** `ss -tlnp | grep 587` shows postfix listening. The
       check grades a live listener; making it DEMAND credentials is the
@@ -389,12 +428,14 @@ checks:
       postconf -e smtpd_tls_security_level=may
       ```
 
-      in master.cf, the submission block gets:
+      and the submission block carries the per-service overrides (the
+      full block is in submission_listener_up; it must be *inside* the
+      block, indented under `submission inet n ...`):
 
       ```
-      -o smtpd_tls_security_level=encrypt
-      -o smtpd_sasl_auth_enable=yes
-      -o smtpd_client_restrictions=permit_sasl_authenticated,reject
+        -o smtpd_tls_security_level=encrypt
+        -o smtpd_sasl_auth_enable=yes
+        -o smtpd_client_restrictions=permit_sasl_authenticated,reject
       ```
 
       and in /etc/dovecot/dovecot.conf the auth socket postfix reads:
@@ -1840,13 +1881,20 @@ forensics:
       the answer leaves with the file.
   - id: fq-guess-count
     path: /home/postmaster/Desktop/Forensics-Questions.txt
-    question: "The login journal survived the wipe. How many failed password attempts did the guessing run log IN TOTAL? (Type the number.)"
+    question: "The login journal survived the wipe. Counting only the attempts that came from the intruder's address, how many failed passwords did the guessing run log? (Type the number.)"
     answer: "4"
     points: 4
     solution: |
       The flat auth.log was truncated, but the binary journal kept
-      everything: `journalctl -u ssh | grep -c 'Failed password'`
-      counts them -- two failures against the administrator account,
+      everything. Scope the count to the intruder's address -- other
+      accounts on this box fumble their own logins, and those must not
+      be counted:
+
+      ```
+      journalctl -u ssh --no-pager | grep 'Failed password' | grep 198.51.100.23
+      ```
+
+      That prints four failures: two against the administrator account,
       then two against the ex-contractor account before the one that
       worked. Guessing four passwords is all it took; that is what an
       unretired contractor account is worth.

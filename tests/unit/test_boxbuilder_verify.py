@@ -109,6 +109,48 @@ def test_ranked_box_without_rubric_passes_that_check():
     assert _statuses(checks)["install.no-rubric"] == PASS
 
 
+def test_ranked_engine_check_reads_the_manifest_not_the_config():
+    """agent_config.json has no engine_url key -- the schema never had one.
+
+    `huitz join` dials `manifest.engine_url` (agent/join.py), so the check
+    must read the signed manifest. The old check demanded a config key that
+    `agent_config_dict()` never writes, so every ranked build failed
+    verification and builders were pushed onto --skip-verify.
+    """
+    facts = _healthy_facts(
+        files=["agent.pyz", "manifest.signed.json",
+               "authoring_public_key.b64", "agent_config.json"],
+        # the real on-box shape: identity/interval set, no engine_url
+        agent_config={"mode": "ranked", "rubric_path": None,
+                      "enrollment_token": None, "checkin_interval_s": 60,
+                      "identity_path": "/opt/.huitzilopochtli/identity.json"},
+        engine_url="https://engine.example.org",
+        init={"active": "inactive", "enabled": "disabled",
+              "timer_active": None, "timer_enabled": None},
+        report=None,
+    )
+    statuses = _statuses(evaluate(
+        facts, _exp(mode="ranked", competition=True, expect_total=None)))
+    assert statuses["manifest.engine"] == PASS
+    assert "config.engine" not in statuses
+
+
+def test_manifest_engine_mismatch_fails():
+    """A manifest compiled for another engine is not this line's template."""
+    facts = _healthy_facts(
+        files=["agent.pyz", "manifest.signed.json",
+               "authoring_public_key.b64", "agent_config.json"],
+        agent_config={"mode": "ranked", "rubric_path": None,
+                      "enrollment_token": "tok", "checkin_interval_s": 60,
+                      "identity_path": "/opt/.huitzilopochtli/identity.json"},
+        engine_url="https://stale-engine.example.org",
+    )
+    statuses = _statuses(evaluate(
+        facts, _exp(mode="ranked", expect_total=0,
+                    engine_url="https://engine.example.org")))
+    assert statuses["manifest.engine"] == FAIL
+
+
 def test_manifest_hash_mismatch_fails_lineage():
     checks = evaluate(_healthy_facts(manifest_sha="c" * 64), _exp())
     assert _statuses(checks)["lineage.manifest"] == FAIL
@@ -295,13 +337,14 @@ def _state_output(files=("agent.pyz", "manifest.signed.json",
                          "authoring_public_key.b64", "agent_config.json",
                          ".score.dat"),
                   config=None, machine_id="0123456789abcdef0123456789abcdef",
-                  legacy="no"):
+                  legacy="no", engine="https://engine.example.org"):
     cfg = config if config is not None else {
         "mode": "honor", "rubric_path": "/opt/.huitzilopochtli/.score.dat"}
     return "\n".join([
         "##files", *files,
         "##manifest-sha", "a" * 64,
         "##key-sha", "b" * 64,
+        "##engine", engine,
         "##config", json.dumps(cfg),
         "##machine-id", machine_id,
         "##motd", "yes",
@@ -362,7 +405,7 @@ def _win_state_output(files=("agent.pyz", "manifest.signed.json",
                              ' "scenario_name": "Demo", "total": 0,'
                              ' "max_possible": 200}',
                       mirror_report=True, mirror_readme=True, desktop=2,
-                      config=None):
+                      config=None, engine="https://engine.example.org"):
     cfg = config if config is not None else {
         "mode": "honor",
         "rubric_path": "C:\\ProgramData\\huitzilopochtli\\.score.dat"}
@@ -371,6 +414,7 @@ def _win_state_output(files=("agent.pyz", "manifest.signed.json",
         "##config", json.dumps(cfg),
         "##manifest-sha", "a" * 64,
         "##key-sha", "b" * 64,
+        "##engine", engine,
         "##task", task,
         "##theme", *theme,
         "##mirror", f"report={'True' if mirror_report else 'False'}",

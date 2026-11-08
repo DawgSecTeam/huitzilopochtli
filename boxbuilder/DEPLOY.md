@@ -135,7 +135,7 @@ It checks, in one pass:
 |---|---|
 | `install.files` / `install.rubric` | the install is complete; honor carries `.score.dat`, ranked carries no rubric at all |
 | `lineage.manifest` / `lineage.key` | the on-box manifest and authoring public key hash to what `compile` recorded in `build-state.json` — the box is running the build you tested |
-| `config.mode` / `config.engine` / `config.token` | `agent_config.json` matches the target; a competition box has no enrollment token |
+| `config.mode` / `manifest.engine` / `config.token` | `agent_config.json` matches the target; the engine address in the **signed manifest** is the one this build was compiled for (`huitz join` dials the manifest, so `agent_config.json` has no engine field); a competition box has no enrollment token |
 | `init.state` / `init.timer` | the unit is active (honor/ranked) or installed-but-stopped (competition); honor has its re-grade timer, ranked has none |
 | `agent.journal` | no traceback or unhandled exception in the last 200 lines |
 | `report.state` / `report.mirror` | a valid snapshot with the expected total (`--expect-total`, default 0 for honor), and the Documents mirror exists |
