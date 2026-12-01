@@ -1,8 +1,6 @@
-"""PDF rendering for the debrief tool.
+"""PDF rendering for the debrief tool: fpdf2, no engine imports.
 
-fpdf2, no engine imports: a debrief PDF is a plain document generated from
-the digest + narrative dicts. Layout decisions (what gets a table, what gets
-a bullet, what gets a page break) live here and nowhere else.
+Layout decisions (tables, bullets, page breaks) live here and nowhere else.
 """
 
 from __future__ import annotations
@@ -32,9 +30,8 @@ _TRANSLATE = {
 
 
 def _ascii(text: object) -> str:
-    """Every string that reaches a PDF cell, via the core fonts' latin-1
-    charset: a stray em-dash or non-latin team name degrades to a lookalike
-    instead of raising and killing the render."""
+    """Coerce any string to the core fonts' latin-1 charset: a stray em-dash or
+    non-latin team name degrades to a lookalike instead of killing the render."""
     if text is None:
         return ""
     text = str(text)
@@ -90,6 +87,7 @@ def _score_section(pdf: FPDF, digest: dict) -> None:
 
     total = team.get("score", {}).get("total", 0)
     hardening = team.get("score", {}).get("hardening_points")
+    forensics = team.get("score", {}).get("forensics_points")
     service = team.get("score", {}).get("service_points")
     max_total = team.get("score", {}).get("max_total")
     rank = team.get("rank")
@@ -98,6 +96,8 @@ def _score_section(pdf: FPDF, digest: dict) -> None:
     rows = [("Final score", _fmt_num(total))]
     if hardening is not None:
         rows.append(("Check points", _fmt_num(hardening)))
+    if forensics:
+        rows.append(("Forensics points", _fmt_num(forensics)))
     if service is not None:
         rows.append(("Service uptime points", _fmt_num(service)))
     if max_total:
@@ -119,9 +119,8 @@ def _score_section(pdf: FPDF, digest: dict) -> None:
 
 
 def _checks_section(pdf: FPDF, digest: dict) -> None:
-    """Every check the engine scored, caught vs missed, in a two-column
-    grid (scenarios carry ~90 checks). "points/max" only while the rubric
-    is still in the store — else the bare id."""
+    """Every scored check, caught vs missed, in a two-column grid. "points/max"
+    only while the rubric is still in the store, else the bare id."""
     team = digest.get("team", {})
     checks = _digest_facts(digest)[0]
     checks = [c for c in checks if not str(c.get("id") or "").startswith("svc_")]
@@ -172,11 +171,13 @@ def _checks_section(pdf: FPDF, digest: dict) -> None:
 
 def _check_label(check: dict) -> str:
     cid = str(check.get("id") or "?")
+    title = str(check.get("title") or "").strip()
+    label = f"{cid} ({title[:24]})" if title and title != cid else cid
     pts = check.get("points")
     mx = check.get("max_points")
     if mx is not None:
-        return f"{cid}  {pts}/{mx}"
-    return cid
+        return f"{label}  {pts}/{mx}"
+    return label
 
 
 def _detail_section(pdf: FPDF, digest: dict) -> None:

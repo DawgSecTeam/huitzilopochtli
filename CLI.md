@@ -69,7 +69,7 @@ boxbuilder's install step copies the zipapp to `/usr/local/bin/huitz` (`install 
 sudo install -m 755 /opt/.huitzilopochtli/agent.pyz /usr/local/bin/huitz
 ```
 
-Windows boxes have no shim; run the zipapp directly (`py C:\ProgramData\huitzilopochtli\agent.pyz score`). The zipapp enables VT processing and reads the Public Documents snapshot the scheduled task mirrors.
+On Windows, boxbuilder installs a `huitz.cmd` shim on `PATH` (or you can run the zipapp directly via `py C:\ProgramData\huitzilopochtli\agent.pyz score`). The zipapp enables VT processing and reads the Public Documents snapshot the scheduled task mirrors.
 
 ## `boxbuilder`
 

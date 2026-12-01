@@ -121,10 +121,6 @@ def test_honor_mode_runs_on_real_vm(proxmox, tmp_path, label, template_env_var):
     try:
         ph.wait_for_agent(proxmox, vmid, timeout_s=180)
 
-        # Confirm python3 is present without any special provisioning step
-        # (both Ubuntu 24.04 and Fedora ship it by default -- this is
-        # exactly the Alpine caveat packaging/README.md documents, which is
-        # why Alpine needs `apk add python3` and these two don't).
         py_check = ph.guest_exec(proxmox, vmid, ["python3", "--version"])
         assert py_check["exitcode"] == 0, py_check
 

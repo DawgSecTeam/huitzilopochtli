@@ -55,7 +55,7 @@ def test_ranked_services_are_the_display_stack():
     assert services["portal"]["collect"]["url"] == "http://127.0.0.1/"
     assert services["ops"]["collect"]["port"] == 22
     assert services["sched-db"]["type"] == "db_query"
-    assert services["sched-db"]["collect"]["port"] == 5432  # first PostgreSQL SLA
+    assert services["sched-db"]["collect"]["port"] == 5432
     assert services["boards"]["collect"]["port"] == 6379
 
 
@@ -111,7 +111,7 @@ def test_intruder_address_agrees_across_the_incident():
     assert ip in cfg("hosts-redirect-linux")["IP"]
     assert ip in cfg("bashrc-command-hijack")["SCANNER_IP"]
     assert ip in cfg("authorized-keys-persistence")["PUBLIC_KEY"].split()[-1]
-    assert "203\\.0\\.113\\.44" in scenario  # the checks grade the same address
+    assert "203\\.0\\.113\\.44" in scenario
 
 
 def test_pool_placeholders_follow_the_box_slug():

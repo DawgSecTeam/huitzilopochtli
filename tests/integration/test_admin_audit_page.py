@@ -108,11 +108,9 @@ def test_admin_audit_page_gates_filters_and_shows_logged_actions(tmp_path):
         else:
             raise AssertionError("engine did not come up")
 
-        # No admin auth: the same 401 login page the sibling pages give.
         status, body, _ = _req(port, "GET", "/admin/audit")
         assert status == 401 and "Admin login" in body
 
-        # Two actions that write audit rows (one per competition).
         for slug, name in (("audit-a", "Audit Alpha"), ("audit-b", "Audit Beta")):
             status, body, _ = _req(
                 port, "POST", "/admin/api/competitions",
@@ -121,31 +119,25 @@ def test_admin_audit_page_gates_filters_and_shows_logged_actions(tmp_path):
                 auth)
             assert status == 200, body
 
-        # With the admin token: the create of each competition, newest first.
         status, page, _ = _req(port, "GET", "/admin/audit", headers=auth)
         assert status == 200, page[:300]
         rows = _tbody_rows(page)
         assert len(rows) == 2, rows
         assert all("competition_create" in r for r in rows)
         assert "Audit Beta" in rows[0] and "Audit Alpha" in rows[1]
-        assert "audit-test-token" not in rows[0]  # actor is "token", not the secret
+        assert "audit-test-token" not in rows[0]
         assert ">token<" in rows[0]
 
-        # The session path, like every other admin page, reached from the
-        # dashboard link.
         from tests.helpers import login_session
         cookie = login_session(_req, port)
         status, dash, _ = _req(port, "GET", "/admin", headers={"Cookie": cookie})
         assert status == 200 and 'href="/admin/audit"' in dash
         status, page, _ = _req(port, "GET", "/admin/audit",
                                headers={"Cookie": cookie})
-        # The session's own login is audited now (a failed operator login
-        # is exactly what the audit log exists for): 2 creates + 1 login.
         rows = _tbody_rows(page)
         assert status == 200 and len(rows) == 3
         assert "admin_login" in rows[0]
 
-        # Competition filter (slug and id both address one competition).
         comps = json.loads(_req(port, "GET", "/admin/api/competitions",
                                 headers=auth)[1])
         comp_id = next(c["id"] for c in comps if c["slug"] == "audit-a")
@@ -158,15 +150,12 @@ def test_admin_audit_page_gates_filters_and_shows_logged_actions(tmp_path):
             assert len(rows) == 1, rows
             assert "Audit Alpha" in rows[0] and "Audit Beta" not in rows[0]
 
-        # An unknown filter says so instead of quietly showing everything.
         status, page, _ = _req(port, "GET", "/admin/audit?competition=no-such",
                                headers=auth)
         assert status == 200
         assert "No matching audit entries." in page and "no-such" in page
         assert "Audit Alpha" not in page.split("<tbody>")[1]
 
-        # limit: the newest row only -- the session's own login (audited
-        # above), not the competition creates.
         status, page, _ = _req(port, "GET", "/admin/audit?limit=1", headers=auth)
         assert status == 200
         rows = _tbody_rows(page)

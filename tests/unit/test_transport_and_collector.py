@@ -36,9 +36,6 @@ def _bundle():
     )
 
 
-# --- BUG-A1: permanent rejection of the new bundle ---------------------------
-
-
 def test_checkin_permanent_rejection_of_new_bundle_raises(tmp_path, capsys):
     """A 409/403-style permanent rejection of the new bundle must raise
     PermanentRejection so _run_ranked can keep the loop alive, resync seq from
@@ -63,11 +60,9 @@ def test_checkin_permanent_rejection_of_new_bundle_raises(tmp_path, capsys):
 
 
 def test_permanent_rejection_of_queued_bundle_still_sends_current(tmp_path, capsys):
-    """A stale queued bundle that the engine permanently rejects (e.g. a 409
-    replay after a crash) is dropped -- but the flush must carry on to the
-    later queue entries and the current bundle. Raising out of the flush lost
-    the current cycle's evidence even though its seq was already persisted
-    (round-3 S5 finding)."""
+    """A stale queued bundle that the engine permanently rejects (e.g. a 409 replay after a
+    crash) is dropped -- but the flush must carry on to the later queue entries and the
+    current bundle."""
     from agent.transport import PermanentRejection
 
     client = TransportClient("http://engine.example", FakeIdentity(),
@@ -89,7 +84,7 @@ def test_permanent_rejection_of_queued_bundle_still_sends_current(tmp_path, caps
             result = client.checkin(_bundle())
 
     assert result is sentinel
-    assert len(sent) == 3  # stale (rejected), queued_ok, then the current bundle
+    assert len(sent) == 3
     assert b'"seq":7' in sent[-1]
     assert client._read_queue() == []
     assert "dropping queued bundle" in capsys.readouterr().err
@@ -106,7 +101,7 @@ def test_checkin_transient_failure_of_new_bundle_queues_it(tmp_path):
 
     assert result is None
     q = client._read_queue()
-    assert len(q) == 1  # queued for retry, not dropped
+    assert len(q) == 1
 
 
 def test_checkin_success_returns_response(tmp_path):
@@ -120,9 +115,6 @@ def test_checkin_success_returns_response(tmp_path):
         result = client.checkin(_bundle())
 
     assert result is sentinel
-
-
-# --- BUG-A5: 5xx/429 must be queued-and-retried, not dropped -----------------
 
 
 def _http_error(code):
@@ -148,7 +140,7 @@ def test_send_canonical_5xx_is_transient_network_failure():
             client._send_canonical(b'{"x":1}')
             raise AssertionError("expected _NetworkFailure for 503")
         except _NetworkFailure:
-            pass  # correct: queued-and-retried
+            pass
 
 
 def test_send_canonical_429_is_transient_network_failure():
@@ -176,35 +168,21 @@ def test_send_canonical_4xx_is_permanent_rejection():
         except _NetworkFailure:
             raise AssertionError("409 must NOT be a _NetworkFailure")
         except Exception:
-            pass  # correct: permanent
-
-
-# --- BUG-A2: a hung check must not stall run_all -----------------------------
+            pass
 
 
 class _HungCheck:
-    """A registered check whose collect() blocks past the spec timeout
-    (simulates a runaway regex / stuck syscall). The collector's timeout must
-    record TIMEOUT and run_all must return promptly instead of hanging on
-    shutdown(wait=True).
-
-    The block is SHORT (1.5s, just past the 0.5s timeout) so the pool worker
-    self-exits shortly after run_all returns -- this keeps the test's process
-    from being pinned by a non-daemon ThreadPoolExecutor worker (CPython can't
-    interrupt a blocked worker, and pool workers are non-daemon). The real
-    production risk (a permanently stuck worker) is about run_all not blocking,
-    which this test asserts via the wall-clock bound below."""
+    """A registered check whose collect() blocks past the spec timeout (simulates a runaway
+    regex / stuck syscall). The collector's timeout must record TIMEOUT and run_all must
+    return promptly instead of hanging on shutdown(wait=True)."""
     type_key = "_hung_for_test"
 
     def collect(self, spec, ctx):
         import threading
-        # Block 1.5s; spec timeout is 0.5s -> run_all records TIMEOUT at ~0.5s
-        # while this worker keeps running until ~1.5s, then exits on its own.
         threading.Event().wait(timeout=1.5)
 
 
 def test_run_all_does_not_hang_on_runaway_check(monkeypatch):
-    # Register the hung check type for the duration of the test.
     from agent.checks.base import CHECKS
     monkeypatch.setitem(CHECKS, "_hung_for_test", _HungCheck)
 
@@ -218,8 +196,6 @@ def test_run_all_does_not_hang_on_runaway_check(monkeypatch):
     results = collector.run_all([spec], ctx=None)
     dt = time.monotonic() - t0
 
-    # Before the fix this hung ~30s on shutdown(wait=True). With the fix it
-    # returns shortly after the 0.5s timeout.
     assert dt < 5, f"run_all stalled for {dt:.1f}s -- shutdown(wait=True) hang"
     assert len(results) == 1
     assert results[0].status == CollectorStatus.TIMEOUT
@@ -266,9 +242,6 @@ def test_run_all_unknown_check_type_yields_error_without_submitting():
 
 
 def test_run_all_returns_results_in_input_order():
-    # Several fast checks; results must align to checks order regardless of
-    # thread scheduling. The check echoes spec.id into the evidence reason so
-    # each result is distinguishable.
     class _Echo:
         type_key = "_echo_for_test"
         def collect(self, spec, ctx):
@@ -293,7 +266,6 @@ def test_run_all_returns_results_in_input_order():
 
 
 def test_run_all_caps_active_checks_at_20():
-    # A scenario with hundreds of checks must not run them all at once.
     import threading
     lock = threading.Lock()
     counters = {"active": 0, "peak": 0}
@@ -328,11 +300,7 @@ def test_run_all_caps_active_checks_at_20():
 
 
 def test_many_checks_are_not_timed_out_before_they_start():
-    """Regression: one global max(timeout_s) deadline starved queued checks.
-
-    140 checks that each finish well within their own 1s timeout must all be
-    OK, even though the whole run takes longer than any single timeout.
-    """
+    """Regression: one global max(timeout_s) deadline starved queued checks."""
     class _Quick:
         type_key = "_quick_for_starvation"
         def collect(self, spec, ctx):
@@ -355,8 +323,6 @@ def test_many_checks_are_not_timed_out_before_they_start():
     assert all(r.status == CollectorStatus.OK for r in results), (
         "checks were timed out before they ever ran")
 
-
-# --- 1.0: bounded queue, dead-lettering, bundle sizing ----------------------
 
 def _client(tmp_path):
     return TransportClient("http://engine.example", FakeIdentity(),
@@ -405,9 +371,6 @@ def test_oversized_bundle_is_shrunk_below_engine_cap(tmp_path):
     from common.canon import canonicalize
     import dataclasses
     assert len(canonicalize(dataclasses.asdict(bundle))) <= transport.MAX_BUNDLE_BYTES
-
-
-# --- extended check-in response fields (rank / event clock / uptime ticks) ---
 
 
 def _response_payload(**over):

@@ -20,15 +20,14 @@ from common.schema import (
     validate_rubric,
 )
 
-_MAX_LOGO_BYTES = 150 * 1024  # cap keeps the signed manifest small (logo is a data: URI).
+_MAX_LOGO_BYTES = 150 * 1024
 _MAX_README_BYTES = 64 * 1024
 
 
 def _build_manifest_theme(theme_raw: Optional[dict], yaml_path: str) -> tuple:
     """Build the cosmetic theme subset that ships in the Manifest.
 
-    Returns (manifest_theme, readme_text); the handbook rides as text so
-    `huitz readme` works for any user, and readme_text feeds the spoiler lint.
+    Returns (manifest_theme, readme_text); readme_text feeds the spoiler lint.
     """
     if not theme_raw:
         return None, None
@@ -55,7 +54,7 @@ def _build_manifest_theme(theme_raw: Optional[dict], yaml_path: str) -> tuple:
         manifest_theme["logo_b64"] = base64.b64encode(data).decode("ascii")
 
     readme = theme_raw.get("readme")
-    text = None  # a theme may brand without a handbook; None skips the lint
+    text = None
     if readme:
         readme_path = readme if os.path.isabs(readme) else os.path.join(os.path.dirname(yaml_path), readme)
         if not os.path.isfile(readme_path):

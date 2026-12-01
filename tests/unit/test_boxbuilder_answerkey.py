@@ -13,8 +13,6 @@ from boxbuilder.cli import build_parser
 from common.crypto import signing
 
 
-# --- fixtures ---------------------------------------------------------------
-
 def _scenario(solutions: bool = True):
     sol = "Run `ss -tlnp`.\n\nNotice the odd listener." if solutions else None
     checks = [
@@ -85,8 +83,6 @@ def _write_yaml(data, tmp_path, name="scenario.yaml"):
     return str(path)
 
 
-# --- validation -------------------------------------------------------------
-
 def test_validate_accepts_solution_string_list_and_absent():
     data = _scenario(solutions=False)
     assert validate_scenario_yaml(data, "s.yaml") == []
@@ -109,8 +105,6 @@ def test_forensics_solution_is_now_a_known_key():
     data["forensics"][0]["solution"] = "steps"
     assert validate_scenario_yaml(data, "s.yaml") == []
 
-
-# --- goal lines / scored-on -------------------------------------------------
 
 def test_goal_lines_by_type_and_matcher():
     sc = _scenario(solutions=False)
@@ -143,8 +137,6 @@ def test_scored_on_prefers_collector_target():
     assert "22" in answerkey.scored_on(checks["ssh_reachable"])
 
 
-# --- markdown rendering -----------------------------------------------------
-
 def test_render_markdown_full_and_gaps():
     sc = _scenario(solutions=True)
     md, gaps = answerkey.render_markdown(sc, "boxes/x/scenario.yaml")
@@ -152,26 +144,23 @@ def test_render_markdown_full_and_gaps():
     assert "post-event walkthrough & answer key" in md
     assert "Spoiler warning" in md
     assert "EASY: Inbound web is accepted on port 80 · 5 pts" in md
-    assert "chmod 600 /home/obs/.ssh/id_rsa" in md  # list solution joined in
+    assert "chmod 600 /home/obs/.ssh/id_rsa" in md
     assert "deluser --remove-home rogue" in md
     assert "`4444` or `tcp/4444`" in md
     assert "PENALTY: SSH management path unreachable · −10 pts when triggered" in md
     assert "Watch your step" in md
     assert "Generated" in md and "scenario v3" in md
-    # Check ids never surface in the handout -- display titles only.
     assert "web_rule" not in md and "fq-port" not in md
 
 
 def test_render_markdown_placeholder_and_gap_reporting():
     sc = _scenario(solutions=False)
     md, gaps = answerkey.render_markdown(sc, "s.yaml")
-    assert md.count(answerkey._PLACEHOLDER) == 5  # 3 vuln + 1 penalty + 1 forensics
+    assert md.count(answerkey._PLACEHOLDER) == 5
     assert len(gaps) == 5
     assert any("rogue account removed" in g.lower() for g in gaps)
     assert any("fq-port" in g for g in gaps)
 
-
-# --- html rendering ---------------------------------------------------------
 
 def test_render_html_themed_with_code_fences(tmp_path):
     sc = _scenario(solutions=True)
@@ -184,8 +173,6 @@ def test_render_html_themed_with_code_fences(tmp_path):
     assert "<title>Test Box — Answer Key</title>" in html
     assert "Test Org" in html
 
-
-# --- end-to-end generate() --------------------------------------------------
 
 def test_generate_writes_markdown_and_html(tmp_path):
     path = _write_yaml(_scenario(solutions=True), tmp_path)
@@ -213,14 +200,10 @@ def test_generate_rejects_invalid_scenario(tmp_path):
         answerkey.generate(path, out_path=str(tmp_path / "key.md"))
 
 
-# --- CLI wiring -------------------------------------------------------------
-
 def test_cli_parses_answer_key_without_spec_or_nakon():
     args = build_parser().parse_args(["answer-key", "--scenario", "s.yaml", "--html"])
     assert args.scenario == "s.yaml" and args.html and args.out is None
 
-
-# --- leak guard -------------------------------------------------------------
 
 def test_solution_never_reaches_manifest_or_rubric(tmp_path):
     with_sol = _write_yaml(_scenario(solutions=True), tmp_path, "with.yaml")
@@ -239,3 +222,28 @@ def test_solution_never_reaches_manifest_or_rubric(tmp_path):
     rubric_with = json.load(open(out_with["rubric"], encoding="utf-8"))
     rubric_without = json.load(open(out_without["rubric"], encoding="utf-8"))
     assert rubric_with == rubric_without
+
+
+def test_empty_allowed_group_and_windows_checks_render_cleanly():
+    empty_group = {
+        "type": "user_group",
+        "collect": {},
+        "expect": {"group_members_subset_of": True, "group": "Remote Desktop Users", "allowed": []},
+    }
+    assert answerkey.goal_line(empty_group) == "`Remote Desktop Users` group must have no members"
+
+    reg = {
+        "type": "registry_value",
+        "collect": {"hive": "HKLM", "key": r"SOFTWARE\Test", "value": "Enable"},
+        "expect": {"equals": 0, "field": "value"},
+    }
+    assert r"`HKLM\SOFTWARE\Test (Enable)`" in answerkey.goal_line(reg)
+    assert "`0`" in answerkey.goal_line(reg)
+    assert r"`HKLM\SOFTWARE\Test\Enable`" == answerkey.scored_on(reg)
+
+    ps = {
+        "type": "powershell_json",
+        "collect": {"script": "Get-Item ..."},
+        "expect": {"equals": True, "field": "data"},
+    }
+    assert "PowerShell probe" in answerkey.goal_line(ps)

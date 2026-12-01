@@ -12,8 +12,6 @@ def test_plain_http_admin_call_to_non_loopback_is_refused(monkeypatch):
 
 
 def test_plain_http_loopback_is_allowed(monkeypatch):
-    # No network call is made because the connection fails immediately; what
-    # matters is that the security guard does not fire for loopback.
     monkeypatch.delenv("HUITZILOPOCHTLI_ALLOW_INSECURE_ENGINE", raising=False)
     with pytest.raises(engine.EngineError, match="could not reach engine"):
         engine._request("http", "127.0.0.1", 1, "POST", "/admin/tokens",

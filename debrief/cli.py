@@ -1,16 +1,15 @@
-"""Entry point for the debrief tool.
+"""Entry point for the debrief tool (python3 -m debrief --db <engine.db>).
 
-    python3 -m debrief --db <engine.db> [--out DIR] [--model NAME]
-
-Read-only over the engine db; writes one PDF per competition team plus the
-digest the report was rendered from. No engine code runs beyond the digest
-reader; nothing is scored, mutated, or pushed.
+Read-only over the engine db: writes one PDF per team plus the digest it was
+rendered from. No engine code runs beyond the digest reader; nothing is
+scored, mutated, or pushed.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -30,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         print("no competitions found; nothing to report", flush=True)
         return 1
 
-    out_dir = Path(args.out)
+    out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     def _one(digest_row: dict) -> None:
@@ -40,7 +39,9 @@ def main(argv: list[str] | None = None) -> int:
             url=args.llm_url,
             api_key=args.api_key,
         )
-        pdf_path = Path(args.out) / f"{_slug(digest_row)}.pdf"
+        pdf_path = (out_dir / f"{_slug(digest_row)}.pdf").resolve()
+        if not pdf_path.is_relative_to(out_dir):
+            raise ValueError(f"refusing debrief output path outside {out_dir}: {pdf_path}")
         render_pdf(digest_row, pdf_path)
         print(f"wrote {pdf_path}", flush=True)
 
@@ -94,4 +95,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 def _slug(digest_row: dict) -> str:
     team = (digest_row.get("team") or {}).get("display_name") or "team"
     comp = (digest_row.get("competition") or {}).get("slug") or "run"
-    return f"{comp}-{team}".replace(" ", "-").lower()
+    raw = f"{comp}-{team}".lower()
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", raw).strip("-")
+    return cleaned[:120] or "team-report"

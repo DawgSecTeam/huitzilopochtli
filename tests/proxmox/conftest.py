@@ -9,7 +9,7 @@ import pytest
 
 try:
     from dotenv import load_dotenv
-except ImportError:  # optional dev dependency; the fast tiers must not need it
+except ImportError:
     load_dotenv = None
 if load_dotenv is not None:
     load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))

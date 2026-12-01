@@ -64,7 +64,6 @@ def test_no_engine_or_authoring_code_leaks_in(tmp_path):
         f"zipapp must never bundle engine/ or authoring/ code, but found: {leaked}"
     )
 
-    # Sanity: the packages that SHOULD be there actually are.
     assert any(n.startswith("agent/") for n in names), "agent/ missing from zipapp"
     assert any(n.startswith("common/") for n in names), "common/ missing from zipapp"
 
@@ -175,9 +174,6 @@ def test_zipapp_matches_source_tree_run(tmp_path):
 
     content_a = report_a.read_bytes()
     content_b = report_b.read_bytes()
-    # The honor stamp embeds wall-clock time ("Last checked: ..." plus the
-    # countdown's render-anchored deadline), which necessarily differs between
-    # two sequential runs; compare everything except those volatile values.
     stamp = re.compile(
         rb"Last checked: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC"
         rb"|endMs=\d+\+\d+\*1000"
@@ -187,8 +183,6 @@ def test_zipapp_matches_source_tree_run(tmp_path):
         "report.html from `python3 -m agent` and the built .pyz differ -- "
         "the zipapp is not functionally equivalent to the source tree run"
     )
-    # Also sanity-check the report actually reflects the scenario, so an
-    # empty-but-matching report on both sides wouldn't slip through unnoticed.
     assert b"Total: 10" in content_a
 
 
@@ -199,7 +193,6 @@ def test_huitz_cli_verbs_through_zipapp(tmp_path):
     pyz_path = str(tmp_path / "agent.pyz")
     _build(pyz_path)
 
-    # A minimal, hand-written v1 snapshot — the format the CLI reads.
     snap = {
         "snapshot_version": 1, "agent_version": "test", "mode": "honor",
         "scenario_name": "smoke", "scenario_version": 1,
@@ -222,7 +215,6 @@ def test_huitz_cli_verbs_through_zipapp(tmp_path):
             cwd=str(tmp_path), capture_output=True, text=True, timeout=30,
         )
 
-    # score renders the board (piped -> plain text, hints shown)
     r = _cli("score", "--report", str(report_json))
     assert r.returncode == 0, r.stderr
     assert "Smoke Box" in r.stdout
@@ -230,19 +222,14 @@ def test_huitz_cli_verbs_through_zipapp(tmp_path):
     assert "VULNERABILITIES FIXED — 1 of 1" in r.stdout
     assert "\x1b" not in r.stdout, "piped output must be plain"
 
-    # score --json round-trips the snapshot
     r = _cli("score", "--json", "--report", str(report_json))
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == snap
 
-    # help succeeds; unknown verb is a usage error (exit 2)
     assert _cli("help").returncode == 0
     r = _cli("frobnicate")
     assert r.returncode == 2
 
-    # Installed under the shim name (what boxbuilder puts on PATH), a bare
-    # invocation is help — not a hunt for agent_config.json. The classic
-    # bare-pyz behavior (default config lookup) is unchanged.
     import shutil
     shim = tmp_path / "huitz"
     shutil.copy(pyz_path, shim)
@@ -252,7 +239,6 @@ def test_huitz_cli_verbs_through_zipapp(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "scoring console" in r.stdout
 
-    # a missing snapshot is a clean runtime error (exit 1), not a traceback
     r = _cli("score", "--report", str(tmp_path / "nope.json"))
     assert r.returncode == 1
     assert "no grade found" in r.stderr
@@ -272,9 +258,6 @@ def test_zipapp_ranked_smoke(tmp_path):
         target_file = tmp_path / "sshd_config"
         target_file.write_text("PermitRootLogin no\n", encoding="utf-8")
 
-        # The agent runs the COMPILED manifest, whose ranked build replaces
-        # authored ids with positional chk-NNN; the engine-side rubric has
-        # to key the same id the agent reports.
         engine.upload_scenario(lb._base_rubric(name, [
             {"check_id": "chk-001", "category": "vuln",
              "matcher": {"tag": "equals", "field": "matched", "value": "no"},
@@ -331,8 +314,6 @@ checks:
         pyz_path = str(tmp_path / "agent.pyz")
         _build(pyz_path)
 
-        # The ranked agent loops forever; give it ~3 crypto-bound cycles at
-        # the 2s engine cadence, then stop it and inspect engine state.
         proc = subprocess.Popen(
             [sys.executable, pyz_path, str(config_path)],
             cwd=str(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -366,8 +347,6 @@ checks:
         rows = engine.leaderboard(name)
         assert len(rows) == 1 and rows[0]["total"] == 10, rows
 
-        # The report the player sees reflects the engine's authoritative
-        # score, not a box-local evaluation.
         report = (tmp_path / "report.html").read_text(encoding="utf-8")
         assert "Total: 10" in report
     finally:

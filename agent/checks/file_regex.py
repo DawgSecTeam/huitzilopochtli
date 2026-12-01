@@ -34,6 +34,19 @@ class FileRegexCheck(Check):
                     return self._error(
                         spec, f"file {path} exceeds {_CONTENT_LIMIT} bytes; not evaluated"
                     )
+            except FileNotFoundError as exc:
+                if spec.collect_params.get("allow_missing") is True:
+                    return Evidence(
+                        check_id=spec.id,
+                        check_type=spec.type,
+                        host_id=spec.host_id,
+                        status=CollectorStatus.OK,
+                        raw={"matched": None, "present": False},
+                        reason=f"file {path} is absent",
+                        collected_monotonic=time.monotonic(),
+                        collected_wall_claim=time.time(),
+                    )
+                return self._error(spec, f"file {path} not found or unreadable: {exc}")
             except OSError as exc:
                 return self._error(spec, f"file {path} not found or unreadable: {exc}")
 

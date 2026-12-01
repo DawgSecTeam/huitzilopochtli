@@ -12,8 +12,6 @@ from authoring.readme_lint import lint_readme
 from common.crypto import signing
 
 
-# --- fixtures ---------------------------------------------------------------
-
 def _parsed(readme="", forensics=None, checks=None, theme=None):
     return {
         "scenario": {"name": "x", "version": 1, "mode": "honor", "hosts": ["h"]},
@@ -32,8 +30,6 @@ def _parsed(readme="", forensics=None, checks=None, theme=None):
 def _lint(parsed, readme):
     return lint_readme(parsed, readme)
 
-
-# --- tier 1: forensics answers block the compile -----------------------------
 
 def test_answer_in_readme_is_an_error():
     errors, _ = _lint(_parsed(), "The rogue account svc_legacy should be disabled.")
@@ -90,8 +86,6 @@ def test_word_boundary_answer_does_not_fire_inside_longer_words():
     assert errors == []
 
 
-# --- tier 2: solution: copy-paste --------------------------------------------
-
 def _check_with_solution(solution):
     return {
         "id": "c1", "type": "file_regex", "category": "vuln", "display": "d",
@@ -115,8 +109,6 @@ def test_short_solution_lines_never_warn():
     _, warnings = _lint(parsed, "Run `ss -tlnp` and notice it.")
     assert warnings == []
 
-
-# --- tier 3: mutation commands -----------------------------------------------
 
 def test_powershell_mutation_cmdlet_warns():
     _, warnings = _lint(_parsed(), "Run `Set-SmbServerConfiguration -EnableSMB1Protocol $false`.")
@@ -156,8 +148,6 @@ def test_fenced_blocks_are_checked_like_spans():
     _, warnings = _lint(_parsed(), "```\nchmod 644 /etc/shadow\n```")
     assert len(warnings) == 1
 
-
-# --- tier 4: planted paths ----------------------------------------------------
 
 def _check_with_collect(check_id, collect, solution):
     return {
@@ -204,8 +194,6 @@ def test_shallow_and_generic_paths_do_not_warn():
                              "`C:\\Windows\\SYSVOL\\domain\\Policies`.")
     assert errors == [] and warnings == []
 
-
-# --- compile wiring ------------------------------------------------------------
 
 def _write_yaml(data, tmp_path, name="s.yaml"):
     path = tmp_path / name
@@ -255,8 +243,6 @@ def test_invalid_readme_lint_allow_fails_validation(tmp_path):
                          signing.keypair()[0])
 
 
-# --- tier 5: ranked answer-reconstruction leaks ---------------------------------
-#
 # Tier-5 findings are warnings in honor mode but compile-blocking errors in
 # ranked mode: the handbook ships on a root-capable ranked box next to the
 # signed manifest, so planted names / end-state paraphrases / count reveals /
@@ -342,8 +328,6 @@ def test_ranked_blocks_on_prose_fix_instruction():
     assert not errors
 
 
-# --- all-boxes regression -------------------------------------------------------
-
 def test_every_box_in_repo_is_lint_clean():
     repo_root = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
     scenario_paths = sorted(
@@ -364,13 +348,11 @@ def test_every_box_in_repo_is_lint_clean():
             try:
                 effective = merge_effective(parsed, mode)
             except Exception:
-                continue  # box has no variant for this mode
+                continue
             errors, warnings = lint_readme(effective, text, mode=mode)
             leaks.extend(f"{box} [{mode}]: {m}" for m in errors + warnings)
     assert leaks == [], "\n".join(leaks)
 
-
-# --- 1.0: markup must not hide an answer ------------------------------------
 
 def test_answer_split_by_html_markup_is_still_an_error():
     parsed = _parsed(forensics=[{

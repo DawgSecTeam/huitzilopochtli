@@ -72,9 +72,8 @@ def _manifest_checks(manifest) -> list:
 def ranked_split(total, sla_status, forensics_points=None) -> tuple:
     """(hardening, forensics, service) split of a ranked total.
 
-    The box re-derives the engine's own split (total + per-service accrual)
-    from data it already carries; forensics is carved from hardening, so the
-    three always sum to total (§11.4)."""
+    The box re-derives the engine's own split from data it already carries;
+    the three always sum to total (§11.4)."""
     service = 0
     for s in (sla_status or []):
         accrued = (s.accrued_points if hasattr(s, "accrued_points")
@@ -129,8 +128,7 @@ def _manifest_forensics(manifest) -> list:
 
 def _submitted_answers(evidence) -> dict:
     """{check_id: submitted_bool} from collected evidence: non-blank under
-    the same normalize_answer() answer_equals scores, so "submitted" here
-    means submitted to the scorer. Empty evidence (redacted views) → {}."""
+    the same normalize_answer() answer_equals scores. Empty evidence → {}."""
     out = {}
     for e in evidence or []:
         if isinstance(e, dict):
@@ -183,16 +181,15 @@ def build_board(score, manifest, evidence=None) -> Board:
             (lookup.get(r.check_id, {}) or {}).get("display_title") or r.check_id
         if cat == "vuln":
             # Filter on passed, NOT awarded_points: a 0-point vuln still counts
-            # as fixed, or progress can never reach 100%. Failed vulns stay
-            # anonymous (positive-only board).
+            # as fixed. Failed vulns stay anonymous (positive-only board).
             if r.passed and r.check_id not in forensics_ids:
                 fixed.append(FixedVuln(title=title, points=r.awarded_points))
         else:
             if r.awarded_points != 0:  # penalties are negative: != 0, not > 0
                 penalties.append(ActivePenalty(title=title, points=r.awarded_points))
 
-    # Manifest denominators (results only carry checks that ran; SLA entries
-    # are engine-scored and never in results).
+    # Manifest denominators: results only carry checks that ran; SLA entries
+    # are engine-scored and never in results.
     vulns_total = 0
     max_possible = 0
     for cid, info in lookup.items():
@@ -247,14 +244,23 @@ def build_board(score, manifest, evidence=None) -> Board:
     accent = theme.get("accent")
     accent = str(accent) if accent and ACCENT_RE.match(str(accent)) else None
 
-    # Honor gets None (its total IS the hardening score); a non-empty
-    # sla_status identifies ranked (§9) and splits the headline.
+    # Honor gets None unless ranked forensics/SLA split is active.
     hardening_points = service_points = None
     forensics_points = getattr(score, "forensics_points", None)
     sla_status = getattr(score, "sla_status", None) or []
-    if sla_status:
+    if sla_status or forensics_points is not None:
         hardening_points, forensics_points, service_points = ranked_split(
             score.total, sla_status, forensics_points)
+
+    manifest_services = getattr(manifest, "services", None)
+    if manifest_services is None and isinstance(manifest, dict):
+        manifest_services = manifest.get("services")
+    service_titles = {}
+    for svc in manifest_services or []:
+        cid = _sla_field(svc, "check_id", "")
+        disp = _sla_field(svc, "display", "")
+        if cid and disp:
+            service_titles[str(cid)] = str(disp)
 
     services = []
     for s in sla_status:
@@ -263,9 +269,14 @@ def build_board(score, manifest, evidence=None) -> Board:
             accrued = int(_sla_field(s, "accrued_points", 0) or 0)
         except (TypeError, ValueError):
             accrued = 0
+        title = (
+            service_titles.get(check_id)
+            or (lookup.get(check_id, {}) or {}).get("display_title")
+            or check_id
+        )
         services.append(ServiceEntry(
             check_id=check_id,
-            title=(lookup.get(check_id, {}) or {}).get("display_title") or check_id,
+            title=title,
             state=str(_sla_field(s, "state", "") or "").upper(),
             accrued_points=accrued,
             history=_sla_history(s),

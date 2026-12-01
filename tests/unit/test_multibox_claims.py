@@ -80,10 +80,8 @@ def portal_env(monkeypatch):
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_SECRET", "s3cret")
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     monkeypatch.setenv("HUITZILOPOCHTLI_AUTOWARM", "0")
-    monkeypatch.setattr(claims, "_pin_is_alive", lambda *a, **k: True)
+    monkeypatch.setattr("engine.pools._pin_is_alive", lambda *a, **k: True)
 
-
-# --- claim fan-out ------------------------------------------------------------
 
 def test_start_seat_claims_one_vm_per_lineup_entry(monkeypatch, store, multi):
     comp, player, code = multi
@@ -99,13 +97,10 @@ def test_start_seat_claims_one_vm_per_lineup_entry(monkeypatch, store, multi):
     results = claims.start_seat(store, comp, player, back_url="x")
     assert len(results) == 2
     assert {p for p, _c in seen} == {"CODEA", "CODEB"}
-    # The SAME seat code rides every box of the lineup (the box identifies
-    # its own scenario; the code identifies the team).
     assert all(c == code for _p, c in seen)
     slots = {s.scenario_name: s for s in store.list_run_slots(player.player_id)}
     assert slots["MB-A"].claim_url == "http://portal/CODEA"
     assert slots["MB-B"].claim_url == "http://portal/CODEB"
-    # The players mirror follows slot 0 only.
     p2 = store.get_player(player.player_id)
     assert p2.claim_url == "http://portal/CODEA"
 
@@ -147,7 +142,6 @@ def test_ensure_pool_provisions_per_entry_names(monkeypatch, store):
     pool, err = claims.ensure_pool(store, c, ("MB-B", 1))
     assert err is None and pool == "P1"
     assert provided == [("huitz-ranked-prov-mb-b", 202)]
-    # Entry 0 keeps the legacy name so single-box conventions still hold:
     pool, err = claims.ensure_pool(store, c, ("MB-A", 1))
     assert provided[1] == ("huitz-ranked-prov-mb-a", 201)
 
@@ -161,7 +155,7 @@ def test_start_gate_checks_each_entry_against_its_own_template(
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     snapshot = {"status": "ok", "available": 4, "total": 4, "pools": 2,
                 "templates": {"CODEA": 201, "CODEB": 999}}
-    monkeypatch.setattr(claims, "live_pool_status",
+    monkeypatch.setattr("engine.pools.live_pool_status",
                         lambda c, s=None: dict(snapshot))
     reason = claims.start_template_blocker(store, comp)
     assert reason and "CODEB clones template 999" in reason
@@ -169,8 +163,6 @@ def test_start_gate_checks_each_entry_against_its_own_template(
     snapshot["templates"] = {"CODEA": 201, "CODEB": 202}
     assert claims.start_template_blocker(store, comp) is None
 
-
-# --- bind routing ---------------------------------------------------------------
 
 def test_multi_box_binds_start_one_clock_and_keep_the_code(store, multi):
     comp, player, code = multi
@@ -181,11 +173,9 @@ def test_multi_box_binds_start_one_clock_and_keep_the_code(store, multi):
     assert p.status == "running" and p.box_id == "bA"
     assert p.started_at == 500.0 and p.ends_at == 500.0 + comp.duration_s
     assert p.join_code_plain == code, "code stays live while a slot is free"
-    # Re-joining the SAME scenario's slot is refused (still the live code).
     st, _p, _c = store.bind_player_box_atomic(ch, "bA2", "pk", "MB-A", 1,
                                               now=501.0)
     assert st == "already_joined"
-    # Second box: same code, same clock, mirror stays position 0.
     st, p, _c = store.bind_player_box_atomic(ch, "bB", "pkB", "MB-B", 1,
                                              now=520.0)
     assert st == "ok"
@@ -194,7 +184,6 @@ def test_multi_box_binds_start_one_clock_and_keep_the_code(store, multi):
     assert p.join_code_plain is None, "lineup complete: code burns"
     slots = {s.scenario_name: s for s in store.list_run_slots(p.player_id)}
     assert slots["MB-B"].box_id == "bB" and slots["MB-A"].box_id == "bA"
-    # get_player_by_box resolves BOTH boxes to the seat.
     assert store.get_player_by_box("bA").player_id == p.player_id
     assert store.get_player_by_box("bB").player_id == p.player_id
 
@@ -207,7 +196,6 @@ def test_single_box_burns_the_code_on_first_bind(store, solo):
     assert st == "ok"
     assert p.join_code_hash is None and p.join_code_plain is None
     assert p.box_id == "b1" and p.started_at == 500.0
-    # The slot row mirrors it.
     slot = store.get_run_slot(p.player_id, "MB-A")
     assert slot.box_id == "b1" and slot.status == "running"
 
@@ -241,8 +229,6 @@ def test_finished_seat_cannot_bind_even_with_free_slot(store, multi):
     assert st == "already_joined"
 
 
-# --- sweep reaches a running seat's unbound slots --------------------------------
-
 def test_sweep_retries_unbound_slot_of_a_running_seat(monkeypatch, store,
                                                       multi):
     comp, player, code = multi
@@ -270,8 +256,6 @@ def test_sweep_retries_unbound_slot_of_a_running_seat(monkeypatch, store,
     assert claimed == ["CODEB"], "the running seat's free slot got claimed"
 
 
-# --- teardown loops every pin ---------------------------------------------------
-
 def test_cleanup_tears_down_every_pool(monkeypatch, store, multi):
     comp, player, _code = multi
     released, destroyed, deleted = [], [], []
@@ -296,10 +280,9 @@ def test_cleanup_tears_down_every_pool(monkeypatch, store, multi):
                         destroyed.append(tuple(vmids)) or
                         {"status": "done"})
     monkeypatch.setattr(
-        claims, "_pool_vmids",
+        "engine.pools._pool_vmids",
         lambda base, pw, name, code, expected=0, attempts=None:
         [] if code in gone else ([900] if code == "CODEA" else [901]))
-    # Bind both so there are claimed VMs to release.
     for slot in store.list_run_slots(player.player_id):
         store.update_run_slot(slot.slot_id, claim_uid=f"u-{slot.scenario_name}")
     stats = claims.cleanup_pool(store, comp)
@@ -330,7 +313,7 @@ def test_cleanup_keeps_only_the_failed_pin(monkeypatch, store, multi):
     monkeypatch.setattr(claims.workshop, "destroy_vms", flaky_destroy)
     monkeypatch.setattr(claims.workshop, "delete_pool",
                         lambda *a, **k: None)
-    monkeypatch.setattr(claims, "_pool_vmids",
+    monkeypatch.setattr("engine.pools._pool_vmids",
                         lambda base, pw, name, code, expected=0, attempts=None:
                         [900 if code == "CODEA" else 901])
     stats = claims.cleanup_pool(store, comp)

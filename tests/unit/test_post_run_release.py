@@ -17,11 +17,8 @@ from engine import claims, competition, scenario as scenario_mod
 from engine.checkin import handle_checkin, _run_over_message
 from engine.store import Store
 
-# One wall-clock anchor all fixtures/tests derive their timestamps from.
 T0 = time.time()
 
-
-# --- fixtures -----------------------------------------------------------------
 
 def _rubric():
     return {
@@ -102,11 +99,7 @@ def _checkin(store, priv, bundle, now, secret=b"secret"):
 
 def _bound_player(store, comp, name="Ada", *, status="running",
                   ends_at=None, finished_at=None):
-    """A bound player shaped like a bound run at the end of its clock.
-
-    A 'finished' row mirrors the expiry flip: the clock ended 10 minutes
-    before the confirming check-in frozen it at T0.
-    """
+    """A bound player shaped like a bound run at the end of its clock."""
     _priv, box_id = _join(store, comp, name=name)
     if status == "finished" and ends_at is None:
         ends_at = T0 - 600
@@ -117,16 +110,10 @@ def _bound_player(store, comp, name="Ada", *, status="running",
     store.update_player(store.get_player_by_box(box_id).player_id,
                         status=status, ends_at=ends_at,
                         finished_at=finished_at)
-    # handle_join binds the box but does not mint claim bookkeeping; the
-    # claim flow leaves claim_uid on the row, which is what a release
-    # targets. Put the claim fields on, exactly as the portal claim leaves
-    # them for a bound box.
     store.set_player_claim(store.get_player_by_box(box_id).player_id,
                            "http://vm/link", uid="uid-1")
     return store.get_player_by_box(box_id)
 
-
-# --- run-over wall directive ---------------------------------------------------
 
 def test_first_expired_checkin_walls_the_box(store):
     comp = _comp(store)
@@ -185,8 +172,6 @@ def test_run_over_message_tiny_grace():
     assert "30" in _run_over_message(1800.0)
 
 
-# --- run-over forensics results -------------------------------------------------
-
 def test_live_run_hides_forensics_end_to_end(store):
     comp = _comp(store)
     priv, box_id = _join(store, comp)
@@ -194,8 +179,6 @@ def test_live_run_hides_forensics_end_to_end(store):
     r = _checkin(store, priv, _bundle(box_id, 1, answer="wrong"),
                  player.ends_at - 600)
     assert r.run_status == "running"
-    # Scored against the rubric (the total says 10, not 30: the wrong answer
-    # earned nothing) yet the per-question result never reaches the box.
     assert r.score.total == 10
     assert [r.check_id for r in r.score.results] == ["banner"]
 
@@ -205,13 +188,12 @@ def test_run_over_response_carries_failed_forensics_result(store):
     priv, box_id = _join(store, comp)
     player = store.get_player_by_box(box_id)
     _checkin(store, priv, _bundle(box_id, 1, answer="wrong"),
-             player.ends_at - 600)  # scored + stored while live
+             player.ends_at - 600)
     over = _checkin(store, priv, _bundle(box_id, 2, answer="wrong"),
                     player.ends_at + 5)
     assert over.run_status == "finished"
     fq = next(r for r in over.score.results if r.check_id == "fq-where")
     assert fq.passed is False and fq.awarded_points == 0
-    # The reason names the player's own submission, never the answer key.
     assert "'wrong'" in fq.reason and "not correct" in fq.reason
     assert "ghost" not in fq.reason
 
@@ -225,8 +207,8 @@ def test_run_over_response_still_hides_failed_non_forensics(store):
     over = _checkin(store, priv, _bundle(box_id, 2, banner="bad"),
                     player.ends_at + 5)
     ids = [r.check_id for r in over.score.results]
-    assert "fq-where" in ids        # forensics is the one exception...
-    assert "banner" not in ids      # ...a failed check stays the answer key
+    assert "fq-where" in ids
+    assert "banner" not in ids
 
 
 def test_run_over_response_keeps_positive_board_strips_reasons(store):
@@ -237,18 +219,16 @@ def test_run_over_response_keeps_positive_board_strips_reasons(store):
     priv, box_id = _join(store, comp)
     player = store.get_player_by_box(box_id)
     _checkin(store, priv, _bundle(box_id, 1, answer="ghost"),
-             player.ends_at - 600)  # banner passes, fq correct: 30 pts
+             player.ends_at - 600)
     over = _checkin(store, priv, _bundle(box_id, 2),
                     player.ends_at + 5)
     assert over.score.total == 30
     by_id = {r.check_id: r for r in over.score.results}
     assert by_id["banner"].passed and by_id["banner"].awarded_points == 10
-    assert by_id["banner"].reason == ""      # stripped: not the box's words
+    assert by_id["banner"].reason == ""
     assert by_id["fq-where"].passed and by_id["fq-where"].awarded_points == 20
-    assert by_id["fq-where"].reason != ""    # kept: names only their answer
+    assert by_id["fq-where"].reason != ""
 
-
-# --- agent action: wall_message -------------------------------------------------
 
 def test_wall_message_action_executes_wall(monkeypatch):
     import agent.adversary.actions as actions
@@ -295,7 +275,6 @@ def test_wall_message_action_tolerates_missing_wall(monkeypatch):
     import agent.adversary.actions as actions
     from agent.adversary.executor import execute
     monkeypatch.setattr(actions.shutil, "which", lambda _: None)
-    # No wall binary on the box: stderr notice, never an exception.
     execute(Directive(event_id="e", action="wall_message",
                               params={"message": "Scoring has stopped."}),
                     ctx=None)
@@ -304,12 +283,9 @@ def test_wall_message_action_tolerates_missing_wall(monkeypatch):
 def test_wall_message_is_not_scenario_authored():
     from common.adversary import ADVERSARY_ACTIONS
     from agent.adversary.actions import ACTIONS
-    # Engine-reserved: the agent accepts it, the compiler forbids it.
     assert "wall_message" in ACTIONS
     assert "wall_message" not in ADVERSARY_ACTIONS
 
-
-# --- sweeper: timed release ------------------------------------------------------
 
 @pytest.fixture()
 def portal_env(monkeypatch):
@@ -328,8 +304,6 @@ def released_vm(monkeypatch):
 def test_sweep_releases_box_after_grace(store, portal_env, released_vm):
     comp = _comp(store)
     p = _bound_player(store, comp, status="finished")
-    # The check-in confirming expiry never arrived in this test; the fixture
-    # stamped finished_at = T0 (receipt time of the truthful flip is T0).
     early = claims.sweep(store, b"k", now=T0 + 1200)
     assert released_vm == []
     assert early["released_boxes"] == 0
@@ -339,8 +313,7 @@ def test_sweep_releases_box_after_grace(store, portal_env, released_vm):
     fresh = store.get_player(p.player_id)
     assert fresh.box_released_at is not None
     assert fresh.claim_uid is None and fresh.claim_url is None
-    assert fresh.box_id == p.box_id  # binding/history survives the release
-    # Idempotent: a later sweep at the same clock does not release again.
+    assert fresh.box_id == p.box_id
     again = claims.sweep(store, b"k", now=T0 + 1900)
     assert again["released_boxes"] == 0
     assert released_vm == ["uid-1"]
@@ -351,7 +324,6 @@ def test_sweep_uses_ends_at_for_a_never_confirmed_expiry(
     comp = _comp(store)
     p = _bound_player(store, comp, name="Grace", status="running",
                       ends_at=T0 - 3600, finished_at=None)
-    # The check-in confirming expiry never arrived; the clock is the truth.
     monkeypatch.setenv("HUITZILOPOCHTLI_POST_RUN_GRACE_S", "60")
     claims.sweep(store, b"k", now=T0 - 3500)
     assert released_vm == ["uid-1"]
@@ -408,8 +380,6 @@ def test_released_player_audit_trail(store, portal_env, released_vm):
     assert any(a.action == "player_box_released" for a in audits)
 
 
-# --- Extend skips released boxes --------------------------------------------------
-
 def test_extend_skips_a_released_box(store, portal_env, released_vm):
     comp = _comp(store)
     p = _bound_player(store, comp, status="finished")
@@ -418,8 +388,8 @@ def test_extend_skips_a_released_box(store, portal_env, released_vm):
     assert report["skipped"] == [
         {"name": "Ada", "status": "finished", "reason": "box released"}]
     fresh = store.get_player(p.player_id)
-    assert fresh.status == "finished"  # never resurrected
-    assert fresh.ends_at == p.ends_at  # deadline untouched
+    assert fresh.status == "finished"
+    assert fresh.ends_at == p.ends_at
 
 
 def test_extend_still_resumes_an_unreleased_finished_run(store, portal_env):
@@ -431,8 +401,6 @@ def test_extend_still_resumes_an_unreleased_finished_run(store, portal_env):
     assert fresh.status == "running"
     assert fresh.finished_at is None
 
-
-# --- auto-end waits for the window --------------------------------------------------
 
 def test_auto_end_waits_for_the_access_window(store, portal_env, released_vm,
                                               monkeypatch):
@@ -446,13 +414,10 @@ def test_auto_end_waits_for_the_access_window(store, portal_env, released_vm,
                         lambda s, c: torn.append(c.slug) or
                         {"released": 0, "destroyed": 0, "deleted": True})
 
-    # 5 min after the finish (the historical default grace): the window is
-    # still open, so the competition must NOT auto-end and destroy it.
     claims.sweep(store, b"k", now=T0 + 400)
     assert store.get_competition(comp.id).status == "live"
     assert torn == []
 
-    # Past the last window's close (+60s margin): auto-end fires.
     claims.sweep(store, b"k", now=T0 + 1900)
     assert store.get_competition(comp.id).status == "ended"
     assert torn == ["post-run"]

@@ -15,6 +15,45 @@ from common.matchers import validate_matcher
 SCHEMA_VERSION = 1
 
 SLA_HISTORY_MAX = 10
+_MAX_RAW_DEPTH = 16
+#: SQLite INTEGER is signed 64-bit: a larger seq must be rejected as malformed,
+#: not OverflowError at bind (a 500).
+_MAX_WIRE_INT = 2 ** 63 - 1
+
+
+def _require_str(d: dict, key: str) -> str:
+    val = d.get(key)
+    if not isinstance(val, str):
+        raise ValueError(f"{key} must be a string")
+    return val
+
+
+def _require_int(d: dict, key: str) -> int:
+    val = d.get(key)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{key} must be an integer")
+    if not 0 <= val <= _MAX_WIRE_INT:
+        raise ValueError(f"{key} out of range")
+    return val
+
+
+def _require_finite(d: dict, key: str, default: float = 0.0) -> float:
+    val = d.get(key, default)
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        raise ValueError(f"{key} must be a finite number")
+    return float(val)
+
+
+def _nesting_exceeds(obj, limit: int) -> bool:
+    stack = [(obj, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, (dict, list)):
+            if depth > limit:
+                return True
+            children = node.values() if isinstance(node, dict) else node
+            stack.extend((c, depth + 1) for c in children)
+    return False
 
 
 class Mode(str, Enum):
@@ -54,6 +93,21 @@ class CheckSpec:
     # yields UNAVAILABLE evidence — never a scripted "assume hardened" pass.
     requires: list = field(default_factory=list)
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "CheckSpec":
+        return cls(
+            id=d["id"],
+            type=d["type"],
+            category=Category(d["category"]),
+            host_id=d["host_id"],
+            collect_params=d.get("collect_params", {}),
+            display_title=d["display_title"],
+            display_max_points=d["display_max_points"],
+            timeout_s=d.get("timeout_s", 5.0),
+            is_sla=d.get("is_sla", False),
+            requires=d.get("requires") or [],
+        )
+
 
 # --- §6.2 Evidence (collector output — no verdict, no points) --------------
 
@@ -68,6 +122,36 @@ class Evidence:
     collected_monotonic: float
     collected_wall_claim: float  # DIAGNOSTIC ONLY, never a scoring input
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "Evidence":
+        if not isinstance(d, dict):
+            raise ValueError("each evidence item must be an object")
+        _require_str(d, "check_id")
+        _require_str(d, "check_type")
+        _require_str(d, "host_id")
+        raw = d.get("raw", {})
+        if not isinstance(raw, dict):
+            raise ValueError("evidence.raw must be an object")
+        if _nesting_exceeds(raw, _MAX_RAW_DEPTH):
+            raise ValueError(
+                f"evidence.raw nests deeper than {_MAX_RAW_DEPTH} levels"
+            )
+        reason = d.get("reason", "")
+        if not isinstance(reason, str):
+            raise ValueError("evidence.reason must be a string")
+        _require_finite(d, "collected_monotonic", 0.0)
+        _require_finite(d, "collected_wall_claim", 0.0)
+        return cls(
+            check_id=d["check_id"],
+            check_type=d["check_type"],
+            host_id=d["host_id"],
+            status=CollectorStatus(d["status"]),
+            raw=raw,
+            reason=reason,
+            collected_monotonic=d.get("collected_monotonic", 0.0),
+            collected_wall_claim=d.get("collected_wall_claim", 0.0),
+        )
+
 
 # --- §6.3 RubricEntry (engine-only in ranked; on-box in honor) -------------
 
@@ -78,6 +162,18 @@ class SlaParams:
     hysteresis_fail_n: int = 2
     hysteresis_ok_n: int = 2
     max_intervals_per_checkin: int = 3
+
+    @classmethod
+    def from_dict(cls, d: Optional[dict]) -> Optional["SlaParams"]:
+        if d is None:
+            return None
+        return cls(
+            interval_s=d["interval_s"],
+            points_per_interval=d["points_per_interval"],
+            hysteresis_fail_n=d.get("hysteresis_fail_n", 2),
+            hysteresis_ok_n=d.get("hysteresis_ok_n", 2),
+            max_intervals_per_checkin=d.get("max_intervals_per_checkin", 3),
+        )
 
 
 @dataclass
@@ -90,6 +186,17 @@ class RubricEntry:
     # Engine-side real wording; the ranked manifest ships generic titles.
     display_title: str = ""
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "RubricEntry":
+        return cls(
+            check_id=d["check_id"],
+            category=Category(d["category"]),
+            matcher=d.get("matcher", {}),
+            points=d["points"],
+            sla=SlaParams.from_dict(d.get("sla")),
+            display_title=str(d.get("display_title", "")),
+        )
+
 
 # --- §6.4 Manifest (signed, shipped to box) ---------------------------------
 
@@ -98,8 +205,7 @@ class ForensicsQuestion:
     """A scored forensics question as shipped in the Manifest.
 
     Question text and max points are public (rendered on-box); the answer key
-    lives only in the RubricEntry matcher, never here (rubric data must not
-    ship in the manifest).
+    lives only in the RubricEntry matcher, never here.
     """
     id: str
     question: str
@@ -132,6 +238,25 @@ class Manifest:
     forensics: Optional[list] = None  # list[ForensicsQuestion]
     services: Optional[list] = None  # list[ServiceSpec]
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "Manifest":
+        return cls(
+            schema_version=d["schema_version"],
+            scenario_name=d["scenario_name"],
+            scenario_version=d["scenario_version"],
+            mode=Mode(d["mode"]),
+            engine_url=d.get("engine_url"),
+            hosts=d.get("hosts", []),
+            checks=[CheckSpec.from_dict(c) for c in d.get("checks", [])],
+            theme=d.get("theme"),
+            forensics=[
+                ForensicsQuestion(
+                    id=f["id"], question=f["question"], max_points=f["max_points"]
+                )
+                for f in d.get("forensics") or []
+            ] or None,
+        )
+
 
 # --- §6.5 Rubric -------------------------------------------------------------
 
@@ -143,6 +268,15 @@ class Rubric:
     entries: list  # list[RubricEntry]
     # Adversary schedule + seed live in the ENGINE's scenario record only (§12),
     # never in the manifest, never on a ranked box.
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Rubric":
+        return cls(
+            schema_version=d.get("schema_version", SCHEMA_VERSION),
+            scenario_name=d.get("scenario_name", ""),
+            scenario_version=d.get("scenario_version", 0),
+            entries=[RubricEntry.from_dict(e) for e in d.get("entries", [])],
+        )
 
 
 # --- §6.6 Scoring result types (evaluator output) ---------------------------
@@ -194,6 +328,35 @@ class Bundle:
     created_wall_claim: float  # DIAGNOSTIC ONLY
     # §14.3: stamped on every bundle; the engine rejects incompatible values.
     schema_version: int = SCHEMA_VERSION
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Bundle":
+        if not isinstance(d, dict):
+            raise ValueError("bundle must be an object")
+        _require_str(d, "box_id")
+        _require_int(d, "seq")
+        _require_str(d, "boot_id")
+        _require_str(d, "agent_version")
+        _require_str(d, "scenario_name")
+        _require_int(d, "scenario_version")
+        _require_finite(d, "created_wall_claim", 0.0)
+        if not isinstance(d.get("evidence"), list):
+            raise ValueError("evidence must be a list")
+        evidence = [Evidence.from_dict(ev) for ev in d.get("evidence", [])]
+        schema_version = d.get("schema_version", SCHEMA_VERSION)
+        if isinstance(schema_version, bool) or not isinstance(schema_version, int):
+            raise ValueError("schema_version must be an integer")
+        return cls(
+            box_id=d["box_id"],
+            seq=d["seq"],
+            boot_id=d["boot_id"],
+            agent_version=d["agent_version"],
+            scenario_name=d["scenario_name"],
+            scenario_version=d["scenario_version"],
+            evidence=evidence,
+            created_wall_claim=d.get("created_wall_claim", 0.0),
+            schema_version=schema_version,
+        )
 
 
 # --- §12 / §14.2 Directive + protocol response envelopes -------------------
@@ -247,13 +410,27 @@ _REQUIRED_RUBRIC_KEYS = (
     "schema_version", "scenario_name", "scenario_version", "entries",
 )
 _ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_WIN_ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/])")
+
+
+def is_path_requires_entry(entry: str) -> bool:
+    """True when a ``requires`` entry names an absolute filesystem path (POSIX or Windows)."""
+    return entry.startswith("/") or bool(_WIN_ABS_PATH_RE.match(entry))
+
+
+def is_valid_requires_entry(entry) -> bool:
+    """True for a bare command name or an absolute POSIX/Windows path (no relative paths)."""
+    if not isinstance(entry, str) or not entry.strip() or entry != entry.strip():
+        return False
+    if is_path_requires_entry(entry):
+        return True
+    return "/" not in entry and "\\" not in entry and ":" not in entry
 
 
 def validate_manifest(obj: dict) -> list:
-    """Return a list of human-readable error strings; empty list = valid.
-
-    Authoring toolchain (fail the build) and agent (refuse to run) both call
-    this on the parsed dict. No silent coercion."""
+    """Return a list of human-readable error strings; empty list = valid. Both
+    the authoring toolchain and the agent call this on the parsed dict; no
+    silent coercion."""
     errors = []
     if not isinstance(obj, dict):
         return ["manifest must be a JSON object"]
@@ -364,9 +541,7 @@ def validate_manifest(obj: dict) -> list:
             if requires is not None:
                 if not isinstance(requires, list):
                     errors.append(f"{ref}.requires must be a list")
-                elif not all(isinstance(r, str) and r.strip()
-                             and ("/" not in r or r.startswith("/"))
-                             for r in requires):
+                elif not all(is_valid_requires_entry(r) for r in requires):
                     errors.append(
                         f"{ref}.requires entries must be non-empty bare command "
                         "names or absolute paths"

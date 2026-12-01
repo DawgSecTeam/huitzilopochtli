@@ -35,7 +35,6 @@ def _spec(provider_cfg):
 
 
 def test_plant_uses_provider_address(tmp_path, monkeypatch, fake_provider_factory):
-    # The provider will report this address; it must override the agent config's.
     cfg = {"name": "fake", "host": "192.0.2.50", "user": "provuser",
            "password": "provpass", "port": 2222}
     deploy_json = {"bundle_id": "bid", "machines": [], "failures": 0, "ok": True, "log_dir": None}
@@ -44,7 +43,6 @@ def test_plant_uses_provider_address(tmp_path, monkeypatch, fake_provider_factor
     )
     capture = tmp_path / "deploy-capture.json"
     monkeypatch.setenv("FAKE_NAKON_DEPLOY_CAPTURE", str(capture))
-    # Pre-create a bundle dir so the bundle_path check passes.
     bundle = tmp_path / "bundle"
     bundle.mkdir()
 
@@ -57,9 +55,6 @@ def test_plant_uses_provider_address(tmp_path, monkeypatch, fake_provider_factor
     assert result["machine"]["user"] == "provuser"
     assert result["machine"]["port"] == 2222
 
-    # The derived deploy config captured the provider's address + agent's vulns.
-    # It is deliberately deleted after deploy (it contains the SSH password);
-    # the fake nakon captured a copy.
     assert not (tmp_path / "nakon-deploy-config.json").exists()
     derived = json.loads(capture.read_text())
     m = derived["machines"][0]
@@ -78,7 +73,6 @@ def test_plant_fails_without_provider(tmp_path):
 
 
 def test_plant_fails_without_bundle(tmp_path):
-    # No bundle passed and no build-state.json -> clear error.
     with pytest.raises(ValueError, match="no bundle"):
         plant_box(_spec({"name": "fake", "host": "h", "user": "u", "password": "p"}),
                   artifacts_dir=str(tmp_path), provider_factory=lambda n, c: (None, None),

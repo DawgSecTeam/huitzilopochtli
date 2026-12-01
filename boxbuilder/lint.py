@@ -14,7 +14,6 @@ _IDENTIFYING_SUFFIXES = (
     "PATH", "FILE", "USER", "USERNAME",
 )
 
-# Values that never identify a planted artefact.
 _IGNORED_VAR_PARTS = (
     "CONTENT", "TEXT", "SCRIPT", "COMMAND", "CMD", "BODY", "PUBLIC_KEY",
     "PRIVATE_KEY", "PASSWORD", "HASH", "SQL", "MODE", "SCHEDULE", "TIME",
@@ -321,9 +320,6 @@ def lint_box(spec, seed_dir: str = None, catalog: bool = False,
                     f"check reads it (or its directory) and no forensics question "
                     f"asks about it")
 
-    # Reverse pass: a scored path under a writable data root that nothing
-    # plants. Restricted to those roots so environment facts (/etc/passwd,
-    # /etc/shadow) don't drown the report.
     planted_values = {_normalise(value) for _, _, value in planted}
     said = set()
     for cid, blob in blobs:

@@ -83,7 +83,10 @@ def goal_line(check: dict) -> str:
         if "user_present" in expect:
             return f"the {_backtick(expect.get('username'))} account must exist"
         if "group_members_subset_of" in expect:
-            allowed = ", ".join(_backtick(a) for a in expect.get("allowed") or [])
+            allowed_list = expect.get("allowed") or []
+            if not allowed_list:
+                return f"{_backtick(expect.get('group'))} group must have no members"
+            allowed = ", ".join(_backtick(a) for a in allowed_list)
             return (f"{_backtick(expect.get('group'))} group membership "
                     f"must be limited to {allowed}")
         return "accounts and groups must match the authorized roster"
@@ -120,9 +123,28 @@ def goal_line(check: dict) -> str:
             return "the live firewall rules must match the required posture"
         return "the live on-box probe must report the hardened outcome"
 
-    if ctype == "db_query":
+    if ctype == "registry_value":
+        hive = collect.get("hive") or "HKLM"
+        key = collect.get("key") or ""
+        val = collect.get("value")
+        target = f"{hive}\\{key}" + (f" ({val})" if val else "")
+        if expect.get("field") == "present" and expect.get("equals") is False:
+            return f"registry entry {_backtick(target)} must be absent"
+        if "equals" in expect:
+            return f"registry entry {_backtick(target)} must equal {_backtick(expect['equals'])}"
+        return f"registry entry {_backtick(target)} must match the hardened value"
+
+    if ctype == "powershell_json":
+        if "equals" in expect:
+            return f"the PowerShell probe must report {_backtick(expect['equals'])}"
+        return "the live PowerShell probe must report the hardened outcome"
+
+    if ctype == "db_query" or ctype == "tcp_port":
         return (f"{_backtick(collect.get('host'))}:"
                 f"{_backtick(collect.get('port'))} must stay reachable")
+
+    if ctype == "http_uptime":
+        return f"HTTP endpoint {_backtick(collect.get('url'))} must respond cleanly"
 
     return "the checked condition must hold"
 
@@ -133,6 +155,11 @@ def scored_on(check: dict) -> str:
     expect = check.get("expect") or {}
     if collect.get("path"):
         return _backtick(collect["path"])
+    if collect.get("key"):
+        hive = collect.get("hive") or "HKLM"
+        val = collect.get("value")
+        suffix = f"\\{val}" if val else ""
+        return _backtick(f"{hive}\\{collect['key']}{suffix}")
     if collect.get("service"):
         return _backtick(collect["service"])
     if collect.get("pattern"):
@@ -174,7 +201,12 @@ def render_markdown(scenario: dict, source_path: str) -> tuple:
     gaps: list = []
 
     vulns = [c for c in checks if c.get("category") == "vuln"]
-    penalties = [c for c in checks if c.get("category") != "vuln"]
+    services = [c for c in checks
+                if c.get("category") != "vuln"
+                and (c.get("category") == "service"
+                     or bool((c.get("expect") or {}).get("sla")))]
+    penalties = [c for c in checks
+                 if c.get("category") != "vuln" and c not in services]
     vuln_pts = sum(c.get("max_points", 0) for c in vulns)
     for_pts = sum(f.get("points", 0) for f in forensics)
 
@@ -207,6 +239,17 @@ def render_markdown(scenario: dict, source_path: str) -> tuple:
         out.append("")
         out.append(_check_body(c, gaps, label))
         out.append("")
+
+    if services:
+        out.append(f"## Scored services ({len(services)} uptime "
+                   f"check{'s' if len(services) != 1 else ''})")
+        out.append("")
+        for c in services:
+            label = c.get("display") or c.get("id")
+            out.append(f"### {label} · SLA uptime check")
+            out.append("")
+            out.append(_check_body(c, gaps, label))
+            out.append("")
 
     if penalties:
         pen_pts = sum(abs(c.get("max_points", 0)) for c in penalties)
@@ -261,7 +304,7 @@ def render_markdown(scenario: dict, source_path: str) -> tuple:
 
 def render_html(markdown_text: str, scenario: dict, base_dir: str) -> str:
     """Themed standalone HTML page in the box README's visual language."""
-    from agent.report_page import accent_css, masthead_html, page_shell
+    from common.html_shell import accent_css, masthead_html, page_shell
 
     theme = scenario.get("theme") or {}
     title = str(theme.get("title") or "Answer Key")

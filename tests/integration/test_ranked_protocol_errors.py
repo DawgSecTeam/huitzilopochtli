@@ -30,10 +30,6 @@ from common.version import AGENT_VERSION
 SECRET = "SECRET_DONT_LEAK_ME_7f3a"
 
 
-# --------------------------------------------------------------------------
-# module-scoped engine + scenario
-# --------------------------------------------------------------------------
-
 @pytest.fixture(scope="module")
 def engine(tmp_path_factory):
     eng = lb._EngineProc(tmp_path_factory.mktemp("proto-engine"))
@@ -68,10 +64,6 @@ def seqs():
     """Monotonic seq source: seq 1 is consumed by the enrolled_box fixture."""
     return itertools.count(start=2)
 
-
-# --------------------------------------------------------------------------
-# raw-request helpers (mirror agent/identity.py + agent/transport.py)
-# --------------------------------------------------------------------------
 
 def _post(engine, path, body_bytes, sig=None, headers=None):
     """POST raw bytes; returns (status, parsed_json_or_None, raw_body_text)."""
@@ -169,10 +161,6 @@ def _secret_evidence():
     }
 
 
-# --------------------------------------------------------------------------
-# enrollment error paths
-# --------------------------------------------------------------------------
-
 def test_enroll_unknown_token_400(engine, scenario):
     name, version = scenario
     status, body, _, _ = _enroll(engine, "no-such-token", name, version)
@@ -228,10 +216,6 @@ def test_enroll_bad_signature_403(engine, scenario):
     assert "bad signature" in body["error"]
 
 
-# --------------------------------------------------------------------------
-# the enrolled box: seq 1 confirmed before the check-in cases below
-# --------------------------------------------------------------------------
-
 @pytest.fixture(scope="module")
 def enrolled_box(engine, scenario):
     name, version = scenario
@@ -244,10 +228,6 @@ def enrolled_box(engine, scenario):
     assert parsed["last_seq"] == 1
     return priv, box_id
 
-
-# --------------------------------------------------------------------------
-# check-in verification order + replay protection
-# --------------------------------------------------------------------------
 
 def test_checkin_unknown_box_403(engine, scenario, seqs):
     name, version = scenario
@@ -265,9 +245,6 @@ def test_checkin_unknown_scenario_400(engine, enrolled_box, seqs):
                         {"matched": "no"})
     status, parsed, _ = _signed_checkin(engine, priv, body)
     assert status == 400
-    # The box is enrolled in a different scenario; after signature verification
-    # the engine reports the enrollment mismatch rather than leaking whether
-    # the unauthenticated name exists.
     assert "does not match" in parsed["error"]
 
 
@@ -298,11 +275,9 @@ def test_checkin_replay_409_echoes_last_seq(engine, scenario, enrolled_box,
     sig = signing.sign(priv, canonical)
     status, parsed, _ = _post(engine, "/checkin", canonical, sig=sig)
     assert status == 200, parsed
-    # Exact replay of the same signed bytes -> 409 with the engine's last_seq.
     status, parsed, _ = _post(engine, "/checkin", canonical, sig=sig)
     assert status == 409
     assert parsed["last_seq"] == seq
-    # Stale-but-unseen seq -> same rejection.
     stale = _bundle_dict(box_id, 1, name, version, {"matched": "no"})
     status, parsed, _ = _signed_checkin(engine, priv, stale)
     assert status == 409
@@ -315,7 +290,6 @@ def test_checkin_schema_version_mismatch_400(engine, scenario, enrolled_box,
     priv, box_id = enrolled_box
     body = _bundle_dict(box_id, next(seqs), name, version, {"matched": "no"},
                         schema_version=SCHEMA_VERSION + 999)
-    # schema check runs before signature verification, so no valid sig needed.
     status, parsed, _ = _post_json(engine, "/checkin", body, sig=b"\x00" * 64)
     assert status == 400
     assert "schema_version" in parsed["error"]
@@ -351,13 +325,8 @@ def test_checkin_scenario_version_mismatch_409(engine, scenario, enrolled_box,
     status, parsed, _ = _signed_checkin(engine, priv, body)
     assert status == 409
     assert "scenario_version" in parsed["error"]
-    # §14.2: every 409 carries the authoritative last_seq (round-3 S5).
     assert isinstance(parsed["last_seq"], int), parsed
 
-
-# --------------------------------------------------------------------------
-# scoring + answer-key redaction over the wire
-# --------------------------------------------------------------------------
 
 def test_checkin_scores_and_redacts_expected_values(engine, scenario,
                                                     enrolled_box, seqs):
@@ -371,7 +340,6 @@ def test_checkin_scores_and_redacts_expected_values(engine, scenario,
     results = {r["check_id"]: r for r in parsed["score"]["results"]}
     assert results["backdoor-absent"]["awarded_points"] == 10
     assert results["backdoor-absent"]["passed"] is True
-    # The failing check is the answer key: it is not on the wire at all.
     assert "secret-eq" not in results
     assert SECRET not in raw, (
         f"engine leaked a rubric expected value over the wire: {raw!r}"
@@ -382,10 +350,6 @@ def test_checkin_scores_and_redacts_expected_values(engine, scenario,
     rows = engine.leaderboard(name)
     assert any(r["box_id"] == box_id and r["total"] == 10 for r in rows), rows
 
-
-# --------------------------------------------------------------------------
-# hostile / malformed payloads (no signatures -- must fail cheap and clean)
-# --------------------------------------------------------------------------
 
 def test_checkin_oversized_body_400(engine, enrolled_box):
     # Declare a 2 MiB body but send almost nothing: the engine must reject
@@ -419,8 +383,6 @@ def test_enroll_non_json_body_400(engine):
 
 
 def test_enroll_json_array_is_a_clean_400_not_a_disconnect(engine):
-    # Regression: body.get() on a JSON array raised AttributeError inside the
-    # handler and closed the connection instead of returning a clean 400.
     status, parsed, raw = _post(engine, "/enroll", b"[1, 2, 3]")
     assert status == 400, (status, raw)
     assert parsed is not None
@@ -428,9 +390,6 @@ def test_enroll_json_array_is_a_clean_400_not_a_disconnect(engine):
 
 def test_checkin_string_seq_is_rejected_cleanly(engine, scenario, enrolled_box,
                                                 seqs):
-    # PROBE: a JSON seq that isn't an int must be rejected as a 400 malformed
-    # bundle, not fall out of the handler as a 500 (or corrupt last_seq
-    # semantics with a float). Pre-validation lives in the wire layer.
     name, version = scenario
     priv, box_id = enrolled_box
     body = _bundle_dict(box_id, str(next(seqs)), name, version,
@@ -519,8 +478,6 @@ def test_box_header_mismatch_rejected(engine, scenario, enrolled_box, seqs):
     assert status == 400
     assert "does not match" in parsed["error"]
 
-    # The matching header (what the real agent sends) is fine -- the request
-    # now fails later, at the deliberately-bad signature, not here.
     status, parsed, _ = _post_json(
         engine, "/checkin", body, sig=b"\x00" * 64,
         headers={"X-HUITZILOPOCHTLI-Box": box_id})
@@ -540,10 +497,6 @@ def test_box_header_mismatch_rejected_on_enroll(engine, scenario):
     assert status == 400
     assert "does not match" in parsed["error"]
 
-
-# --------------------------------------------------------------------------
-# admin surface + GET routing
-# --------------------------------------------------------------------------
 
 def test_admin_bad_token_403(engine):
     status, body, _ = _post_json(engine, "/admin/tokens",
@@ -606,13 +559,13 @@ def test_admin_upload_invalid_rubric_400(engine):
 
 
 def test_leaderboard_routing(engine):
-    status, body, _ = _post(engine, "/leaderboard", b"")  # wrong verb shape
+    status, body, _ = _post(engine, "/leaderboard", b"")
     assert status in (400, 404, 501)
     conn = http.client.HTTPConnection("127.0.0.1", engine.port, timeout=10)
     try:
         conn.request("GET", "/leaderboard")
         resp = conn.getresponse()
-        assert resp.status == 400  # missing scenario param
+        assert resp.status == 400
         conn.request("GET", "/leaderboard?scenario=proto-unknown")
         resp = conn.getresponse()
         assert resp.status == 200
@@ -668,7 +621,6 @@ def test_stale_version_checkin_is_refused_with_migration_message(tmp_path):
         status, parsed, _ = _signed_checkin(eng, priv, body)
         assert status == 200, parsed
 
-        # The author bumps the scenario to v2 in the box folder...
         (boxes / "scenario.yaml").write_text(yaml_mod.safe_dump({
             "scenario": {"name": name, "version": 2, "mode": "honor",
                          "hosts": ["localhost"]},
@@ -680,9 +632,6 @@ def test_stale_version_checkin_is_refused_with_migration_message(tmp_path):
             "ranked": {"engine_url": "http://127.0.0.1:8080",
                        "services": [], "adversary": {}},
         }))
-        # ...then an admin creates the v2 competition; that create syncs the
-        # folder into the store, purging v1. (Any admin page or sweep would
-        # do the same.)
         status, body, _ = _post_json(
             eng, "/admin/api/competitions", {
                 "slug": "proto-stale-migrate", "name": "Migrate",
@@ -697,9 +646,6 @@ def test_stale_version_checkin_is_refused_with_migration_message(tmp_path):
         assert status == 409, parsed
         assert "not current" in parsed["error"], parsed
         assert "v2" in parsed["error"], parsed
-        # The refusal must name the real exit. There is no migrate verb anywhere in the
-        # engine, so a message saying "migrate" sent the operator looking for a command
-        # that does not exist; the exit is to discard and recreate from the current scenario.
         assert "discarded and recreated" in parsed["error"], parsed
         assert "migrat" not in parsed["error"], parsed
     finally:

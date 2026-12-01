@@ -84,11 +84,9 @@ def _agent_pyz() -> str:
 def _join_command() -> str:
     """Join this box, spelled the way this box can actually run it.
 
-    On a Windows box `huitz` is not a command at all — no PATH shim, and the
-    install dir is admin-only — so telling a player to type `huitz join` there
-    produces "The term 'huitz' is not recognized" at the one step that starts
-    their clock. The Desktop icon is the join path; the zipapp invocation is
-    the terminal fallback.
+    A Windows box has no `huitz` command at all (no PATH shim, admin-only
+    install dir): name the Desktop icon; the zipapp invocation is the
+    terminal fallback.
     """
     if _is_windows():
         return f'double-click "{JOIN_ICON_NAME}" on the Desktop'
@@ -149,8 +147,7 @@ def _install_config_path() -> str:
 
 def _report_json_from_config(config_path: str) -> str | None:
     """report.json path from a readable agent_config.json, else the known
-    install-dir default (root can read the sealed dir even when the config
-    parse is unnecessary — the known path is the same file)."""
+    install-dir default."""
     try:
         with open(config_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -162,9 +159,8 @@ def _report_json_from_config(config_path: str) -> str | None:
     return DEFAULT_REPORT_JSON["nt" if os.name == "nt" else "posix"]
 
 def _desktop_report_paths() -> list:
-    """report.json mirror candidates: Documents/huitzilopochtli/ (current)
-    then Desktop/ (legacy templates); this user before other real accounts
-    (uid 1000-59999 + login-shell heuristic)."""
+    """report.json mirror candidates: Documents/huitzilopochtli/, then Desktop/
+    (legacy); this user before other real accounts."""
     out = []
     home = os.path.expanduser("~")
 
@@ -196,9 +192,8 @@ def _desktop_report_paths() -> list:
     return out
 
 def locate_snapshot(explicit: str | None = None) -> tuple:
-    """Return (path_or_None, searched). With `explicit`, that path is the
-    only candidate; otherwise: $HUITZ_REPORT, the install dir (root path),
-    then Desktop copies (any user's)."""
+    """Return (path_or_None, searched). With `explicit` that path only;
+    otherwise $HUITZ_REPORT, the install dir, then Desktop copies."""
     if explicit:
         if os.path.isdir(explicit):
             explicit = os.path.join(explicit, "report.json")
@@ -226,10 +221,7 @@ def locate_snapshot(explicit: str | None = None) -> tuple:
     return None, searched
 
 def _ranked_unjoined() -> bool:
-    """True for a ranked box with no identity file yet (never joined).
-
-    Lets the reading verbs name `huitz join` as the fix instead of a
-    grade/wait that cannot work pre-join."""
+    """True for a ranked box with no identity file yet (never joined)."""
     try:
         import agent.config
         config = agent.config.load_config(_install_config_path())
@@ -239,15 +231,12 @@ def _ranked_unjoined() -> bool:
             and not os.path.isfile(config.identity_path))
 
 def _installed_handbook() -> tuple:
-    """(readme_text, accent) from the installed signed manifest.
-
-    The handbook ships in the manifest, so readme works on a fresh box
-    before any snapshot exists."""
+    """(readme_text, accent) from the installed signed manifest."""
     try:
         import agent.config
-        import agent.__main__ as agent_main
+        import agent.manifest
         config = agent.config.load_config(_install_config_path())
-        manifest = agent_main._load_manifest(
+        manifest = agent.manifest.load_manifest(
             config.manifest_path, config.authoring_public_key_path,
             allow_unsigned=config.allow_unsigned_manifest)
     except Exception:
@@ -298,9 +287,8 @@ def _pts_plain(points: int) -> str:
 
 def _leader_line(sty: Style, sym: Symbols, title: str, right_plain: str,
                  right_styled: str, width: int, indent: int = 4) -> str:
-    """`title .......... right` with dot leaders filling to `width`.
-
-    Width math uses visible lengths only (`right_styled` may carry SGR)."""
+    """`title .......... right` with dot leaders filling to `width`. Width
+    math uses visible lengths only (`right_styled` may carry SGR)."""
     lead_width = (width - indent - agent.term.visible_len(title)
                   - len(right_plain) - 2)
     if lead_width < 3:
@@ -356,9 +344,15 @@ def render_scorecard(snap: dict, sty: Style, sym: Symbols, width: int,
     # Split the headline so accrual is never mistaken for hardening progress:
     hard = snap.get("hardening_points")
     svc = snap.get("service_points")
+    for_pts = snap.get("forensics_points")
     if mode != "honor" and isinstance(hard, int) and isinstance(svc, int):
-        lines.append("  " + sty.color(
-            f"{hard} hardening  +  {svc} service uptime", "muted"))
+        if isinstance(for_pts, int) and not isinstance(for_pts, bool) and for_pts > 0:
+            lines.append("  " + sty.color(
+                f"{hard} hardening  +  {for_pts} forensics  +  {svc} service uptime",
+                "muted"))
+        else:
+            lines.append("  " + sty.color(
+                f"{hard} hardening  +  {svc} service uptime", "muted"))
     if mode != "honor":
         bits = []
         rank = snap.get("rank")
@@ -381,9 +375,7 @@ def render_scorecard(snap: dict, sty: Style, sym: Symbols, width: int,
         if (isinstance(run_ends_at, (int, float))
                 and not isinstance(run_ends_at, bool)):
             lines.append("  " + sty.color(
-                f"run ends {_fmt_clock(run_ends_at)} UTC"
-                f"  ·  agent stops collecting {_fmt_clock(run_ends_at - 300)}"
-                f" UTC",
+                f"run ends {_fmt_clock(run_ends_at)} UTC",
                 "muted"))
     lines.append("")
 
@@ -509,10 +501,8 @@ def _board_sections(snap: dict, sty: Style, sym: Symbols, width: int) -> list:
     return lines
 
 def _sla_section(snap: dict, sty: Style, sym: Symbols, width: int) -> list:
-    """Ranked-only scored-service state; no per-check hardening results.
-
-    Service names are already public (player-facing); a failed hardening
-    check is never rendered here."""
+    """Ranked-only scored-service state; no per-check hardening results — a
+    failed hardening check is never rendered here."""
     lines = []
     sla = snap.get("sla_status") or []
     if sla:
@@ -550,8 +540,7 @@ def _default_answers_path() -> str:
                         "Forensics-Questions.txt")
 
 def _display_answer(content: str, ordinal: int) -> str | None:
-    """The team's answer as the CLI should show it: an untouched underscore
-    placeholder reads as blank."""
+    """The team's answer as the CLI should show it; a placeholder reads blank."""
     answer, _found = agent.answers.extract_answer(content, ordinal)
     if answer and agent.answers.ANSWER_PLACEHOLDER_RE.match(answer):
         return None
@@ -574,8 +563,7 @@ def _dir_owner(path: str):
     return None if st.st_uid == 0 else (st.st_uid, st.st_gid)
 
 def _write_answers_file(path: str, content: str) -> None:
-    """Replace the answers file, preserving mode + ownership (root editing a
-    user's file must not seize it)."""
+    """Replace the answers file, preserving mode + ownership."""
     directory = os.path.dirname(os.path.abspath(path)) or "."
     if not os.path.isdir(directory):
         try:
@@ -653,8 +641,7 @@ def _read_answers(path: str) -> str:
     return content
 
 def _answer_status(entry: dict, current: str | None) -> tuple:
-    """(label, styled) describing the relationship between the file's current
-    answer and the last grade's verdict."""
+    """(label, styled): the file's current answer vs the last grade's verdict."""
     graded = entry.get("graded")
     if current:
         if entry.get("answered"):
@@ -756,8 +743,7 @@ def render_forensics(snap: dict, sty: Style, sym: Symbols, width: int,
 def set_forensics_answer(snap: dict, ordinal: int, text: str | None,
                          answers_override: str | None,
                          instream, outstream) -> int:
-    """Answer question `ordinal`. text=None means interactive prompt.
-    Returns an exit code."""
+    """Answer question `ordinal`; text=None prompts. Returns an exit code."""
     entries = _forensics_entries(snap)
     index = next((i for i, e in enumerate(entries)
                   if _entry_ordinal(e, i) == ordinal), None)
@@ -909,8 +895,7 @@ def _readme_blocks(text: str) -> list:
 
 def render_readme(text: str, sty: Style, sym: Symbols, width: int) -> str:
     """The handbook, typeset for a terminal: paragraphs re-wrap to width,
-    fences keep every line (wrapped, never ellipsized); deliberately a small
-    markdown subset — fancier belongs in the themed README.html."""
+    fences keep every line; deliberately a small markdown subset."""
     out = []
     for block in _readme_blocks(text):
         kind = block[0]
@@ -963,8 +948,7 @@ def render_readme(text: str, sty: Style, sym: Symbols, width: int) -> str:
 
 def _pager_argv() -> list | None:
     """The pager command line for an interactive terminal, or None to print
-    flat. $PAGER wins verbatim (given -R when it looks like less); otherwise
-    the built-in preference is `less -R`, then `more`."""
+    flat. $PAGER wins verbatim; otherwise `less -R`, then `more`."""
     env = os.environ.get("PAGER", "").strip()
     if env:
         try:
@@ -1016,8 +1000,8 @@ def cmd_readme(argv: list, outstream) -> int:
     except CliError:
         if explicit:
             raise
-        # No snapshot yet (unjoined ranked box): the handbook is already on
-        # disk inside the signed manifest.
+        # No snapshot yet (unjoined ranked box): the handbook is in the
+        # signed manifest.
         text, accent = _installed_handbook()
         if not text:
             raise
@@ -1172,9 +1156,8 @@ def cmd_watch(argv: list, outstream, instream) -> int:
 _OVERDUE_NOTE_AFTER_S = 120  # ~two missed 60s grades before we call it stalled
 
 def _overdue_suffix(mode: str, overdue_s: float) -> str:
-    """What to say when the next grade is more than a couple of intervals
-    late: an eternal "checking…" reads as a frozen CLI, so name the likely
-    cause."""
+    """What to say when the next grade is late: an eternal "checking…" reads
+    as a frozen CLI, so name the likely cause."""
     label = "re-grade" if mode == "honor" else "check-in"
     return (f" ({label} overdue by {agent.term.fmt_mmss(overdue_s)} — "
             "timer/agent stalled?)")
@@ -1209,8 +1192,9 @@ def cmd_grade(argv: list, outstream) -> int:
                        "  sudo huitz grade")
 
     import agent.config
+    import agent.manifest
     import agent.platform.detect
-    import agent.__main__ as agent_main
+    import agent.runtime
 
     config_path = opts.get("--config") or _install_config_path()
     try:
@@ -1224,17 +1208,17 @@ def cmd_grade(argv: list, outstream) -> int:
             "watch` to follow along.")
 
     try:
-        manifest = agent_main._load_manifest(
+        manifest = agent.manifest.load_manifest(
             config.manifest_path, config.authoring_public_key_path,
             allow_unsigned=config.allow_unsigned_manifest)
     except (OSError, ValueError) as e:
         raise CliError(f"cannot load manifest: {e}") from e
     ctx = agent.platform.detect.detect()
-    agent_main._prepare_forensics(
+    agent.runtime.prepare_forensics(
         manifest, os.path.dirname(os.path.abspath(config_path)))
 
     try:
-        score, delta, snap = agent_main.honor_grade(config, manifest, ctx)
+        score, delta, snap = agent.runtime.honor_grade(config, manifest, ctx)
     except agent.runlock.AlreadyRunning as e:
         raise CliError(str(e)) from e
     except (OSError, ValueError) as e:
@@ -1310,9 +1294,7 @@ def cmd_join(argv: list, outstream, instream) -> int:
           f"· {result.get('competition_name', 'competition')}", file=outstream)
     ends = result.get("run_ends_at")
     if ends:
-        print(f"run ends at {_fmt_clock(ends)} UTC "
-              f"(the agent stops collecting "
-              f"{_fmt_clock(ends - 300)} UTC)", file=outstream)
+        print(f"run ends at {_fmt_clock(ends)} UTC", file=outstream)
     if "--no-start" in opts:
         print("the agent was not started (--no-start); run it to begin "
               "check-ins.", file=outstream)
@@ -1324,9 +1306,8 @@ def cmd_join(argv: list, outstream, instream) -> int:
 def cmd_help(outstream) -> int:
     print(USAGE, file=outstream)
     if _is_windows():
-        # The verbs above are spelled with a command this box does not have:
-        # Windows installs put no `huitz` on PATH (packaging/README.md), so
-        # help has to say what to type instead or every verb reads as broken.
+        # Windows installs put no `huitz` on PATH (packaging/README.md): help
+        # must say what to type instead or every verb reads as broken.
         print("On this Windows box there is no `huitz` command — run the same "
               "verbs as\n"
               f'  python "{_agent_pyz()}" <verb> [args]\n'

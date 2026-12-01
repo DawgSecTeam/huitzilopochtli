@@ -43,13 +43,10 @@ def test_finished_player_stays_finished():
 
 
 def test_removed_player_is_stopped_on_sight():
-    # A tombstone owns no box: the run stops with the terminal status the
-    # agent already treats as final.
     assert run_state_for(_player("removed"), _comp(), NOW) == (True, "disqualified")
 
 
 def test_paused_or_draft_competition_holds_no_run_open():
-    # Comp not live (draft/paused/ended paths): runs stop, even a DQ one.
     assert run_state_for(_player("disqualified"), _comp("draft"), NOW) == (True, "ended")
 
 
@@ -71,15 +68,12 @@ def test_scheduled_end_in_the_future_keeps_the_run_running():
 
 
 def test_run_owns_clock_loses_to_scheduled_end_only_when_later():
-    # A run whose own clock expired first is still the ordinary "finished"
-    # (wall + access window); the scheduled end only caps later runs.
     assert run_state_for(_player(ends_at=NOW - 2),
                          _comp(scheduled_end_at=NOW - 1), NOW) \
         == (True, "finished")
 
 
 def test_scheduled_end_ignored_on_ended_or_draft_competition():
-    # Those paths already stop the run as "ended"; the schedule adds nothing.
     assert run_state_for(_player(), _comp("ended", scheduled_end_at=NOW - 1), NOW) \
         == (True, "ended")
     assert run_state_for(_player(), _comp("draft", scheduled_end_at=NOW - 1), NOW) \

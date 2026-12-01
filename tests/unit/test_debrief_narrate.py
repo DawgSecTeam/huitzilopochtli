@@ -29,7 +29,6 @@ def test_model_output_rejected_on_digits(digest):
             ' "why_matters": [{"id": "banner", "text": "missed one"}],'
             ' "focus": [], "assessment": "ok", "protocol": "ok"}')
     out = narrate_mod.narrate(digest, model="test", transport=lambda *a, **kw: text)
-    # digit-bearing prose never survives validation -> template fallback
     assert "Solved 3 checks" not in out["summary"]
 
 

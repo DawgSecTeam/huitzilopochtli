@@ -13,7 +13,6 @@ import pytest
 from boxbuilder import nakon
 
 
-# --- resolve_nakon_dir ----------------------------------------------------
 def test_resolve_nakon_dir_explicit(tmp_path):
     fake = tmp_path / "nakon"
     (fake / "nakon").mkdir(parents=True)
@@ -35,7 +34,6 @@ def test_resolve_nakon_dir_missing(tmp_path, monkeypatch):
         nakon.resolve_nakon_dir()
 
 
-# --- build_bundle / deploy_bundle via a fake nakon ------------------------
 def _install_fake_nakon(tmp_path, monkeypatch, *, build_json=None, deploy_json=None,
                         exit_code=0):
     """Create a fake `python3 -m nakon` by pointing NAKON_DIR at a dir whose
@@ -76,7 +74,6 @@ def test_build_bundle_parses_summary(tmp_path, monkeypatch):
     cfg.write_text("{}")
     info = nakon.build_bundle(ndir, str(cfg))
     assert info["bundle_id"] == "abc123"
-    # path is made absolute (relative to nakon_dir).
     assert os.path.isabs(info["path"])
     assert info["path"].endswith("bundles/abc123")
 
@@ -88,7 +85,6 @@ def test_build_bundle_handles_log_lines_before_json(tmp_path, monkeypatch):
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("")
     (pkg / "cli.py").write_text("# marker\n")
-    # Note: this fake prints TWO lines on stdout, JSON last.
     (pkg / "__main__.py").write_text(
         'import sys,json; '
         'print("stray log line"); '
@@ -126,19 +122,9 @@ def test_deploy_bundle_parses_outcome(tmp_path, monkeypatch):
 
 
 def test_deploy_bundle_handles_pretty_multiline_json(tmp_path, monkeypatch):
-    """Real nakon `cmd_deploy --json` (pre-fix) printed
-    `json.dumps(outcomes_to_dict(...), indent=2, sort_keys=True)` -- pretty,
-    multi-line -- unlike `build`'s compact single line. The fake harness used
-    by the tests above always emits compact JSON for both build and deploy,
-    so it never reproduced that shape and gave false confidence.
-
-    This test installs a fake nakon whose deploy branch emits the REAL
-    pre-fix pretty-printed shape (captured from a live `nakon deploy --json`
-    run; see scratchpad `nakon_deploy_raw_stdout.log`) and asserts
-    `deploy_bundle()` still parses it via the `json.loads(stdout.strip())`
-    fallback after `json.loads(stdout.splitlines()[-1])` fails on the
-    trailing `"}"` line.
-    """
+    """Real nakon `cmd_deploy --json` (pre-fix) printed `json.dumps(outcomes_to_dict(...),
+    indent=2, sort_keys=True)` -- pretty, multi-line -- unlike `build`'s compact single
+    line."""
     deploy_json = {
         "bundle_id": "e3b66c7ba68065e4db456188c108d560eedc0a2e3bac5e5ca939bd5ff6714dfd",
         "failures": 0,
@@ -194,7 +180,7 @@ def test_deploy_bundle_strict_failure_raises(tmp_path, monkeypatch):
     ndir = _install_fake_nakon(
         tmp_path, monkeypatch,
         deploy_json={"ok": False, "failures": 1, "machines": [], "log_dir": None},
-        exit_code=1,  # nakon exits 1 under --strict on failure
+        exit_code=1,
     )
     cfg = tmp_path / "cfg.json"
     cfg.write_text("{}")
@@ -202,7 +188,6 @@ def test_deploy_bundle_strict_failure_raises(tmp_path, monkeypatch):
         nakon.deploy_bundle(ndir, "/bundle", str(cfg), strict=True)
 
 
-# --- address reconciliation -----------------------------------------------
 AGENT_CONFIG = {
     "machines": [
         {"id": 1, "name": "web01", "ip": "192.0.2.5", "os": "linux",
@@ -218,12 +203,10 @@ def test_derive_deploy_config_uses_provider_address(tmp_path):
         user="provideruser", password="providerpass", port=2222,
     )
     m = derived["machines"][0]
-    # Address comes from the PROVIDER, not the agent config.
     assert m["ip"] == "198.51.100.99"
     assert m["user"] == "provideruser"
     assert m["password"] == "providerpass"
     assert m["port"] == 2222
-    # Vulns come from the AGENT config.
     assert m["configurations"] == ["nginx", "ssh-root-login"]
     assert m["name"] == "web01"
     assert m["os"] == "linux"

@@ -45,7 +45,7 @@ def _compile_result(tmp_path, mode):
         "engine_record": str(ad / "engine_record.json"),
     }
     if mode == "honor":
-        (ad / "rubric.json").write_text("{}")   # valid JSON: install encodes it
+        (ad / "rubric.json").write_text("{}")
         cr["rubric"] = str(ad / "rubric.json")
     return cr
 
@@ -75,24 +75,16 @@ def test_install_honor_places_files_and_enables_init(tmp_path, fake_provider_fac
     assert "agent.pyz" in placed
     assert "manifest.signed.json" in placed
     assert "authoring_public_key.b64" in placed
-    assert RUBRIC_BASENAME in placed           # honor-specific
+    assert RUBRIC_BASENAME in placed
     assert "agent_config.json" in placed
-    # All under INSTALL_DIR.
     assert all(p.startswith(f"{INSTALL_DIR}/") for p in result["files"])
-    # init was actually enabled via the handle.
     assert handle.init_kind == "systemd"
-    # The first-login motd banner is installed -- reported via result["motd"]
-    # (it lives in /etc/update-motd.d, deliberately outside the install dir).
     assert result["motd"] == "/etc/update-motd.d/90-huitzilopochtli"
     assert any("install -m 755 /tmp/huitzilopochtli-stage.abc123/huitzilopochtli-motd.sh" in c
                for c in handle.runs)
-    # mkdir happened.
     assert any(f"mkdir -p {INSTALL_DIR}" in c for c in handle.runs)
-    # The install dir was sealed root-only after the puts (the SFTP puts run
-    # as the SSH user, so the seal must come after them).
     assert any(f"chown -R root:root {INSTALL_DIR}" in c for c in handle.runs)
     assert any(f"chmod 700 {INSTALL_DIR}" in c for c in handle.runs)
-    # The rubric lands 0600 -- it's the answer key.
     modes = {remote: mode for _, remote, mode in handle.puts}
     assert modes[f"{INSTALL_DIR}/{RUBRIC_BASENAME}"] == 0o600
 
@@ -110,7 +102,6 @@ def test_install_honor_agent_config_shape(tmp_path, fake_provider_factory):
 
 def test_install_ranked_places_files_without_rubric(tmp_path, fake_provider_factory,
                                                      fake_provider, monkeypatch):
-    # Stub the engine client so we don't need a live engine here.
     from boxbuilder import engine as eng_mod
     monkeypatch.setattr(eng_mod, "upload_scenario", lambda *a, **k: {"ok": True})
     monkeypatch.setattr(eng_mod, "mint_enrollment_token",
@@ -124,7 +115,7 @@ def test_install_ranked_places_files_without_rubric(tmp_path, fake_provider_fact
     assert result["ok"] is True
     assert result["mode"] == "ranked"
     placed = {os.path.basename(p) for p in result["files"]}
-    assert RUBRIC_BASENAME not in placed      # stays off-box in ranked
+    assert RUBRIC_BASENAME not in placed
     assert "agent.pyz" in placed
     assert result["ranked"]["scenario_uploaded"] is True
     assert result["ranked"]["enrollment_token"] == "STUB-TOKEN-123"
@@ -148,7 +139,6 @@ def test_install_ranked_agent_config_has_token(tmp_path, fake_provider_factory, 
 
 def test_install_reads_state_when_no_compile_result(tmp_path, fake_provider_factory):
     cr = _compile_result(tmp_path, "honor")
-    # Persist it as build-state.json, then call install_box without compile_result.
     (tmp_path / "build-state.json").write_text(json.dumps(cr))
     result = install_box(
         _spec("honor"), artifacts_dir=str(tmp_path),
@@ -160,7 +150,7 @@ def test_install_reads_state_when_no_compile_result(tmp_path, fake_provider_fact
 def test_install_requires_provider(tmp_path):
     cr = _compile_result(tmp_path, "honor")
     spec = _spec("honor")
-    spec.provider = {}  # no provider
+    spec.provider = {}
     with pytest.raises(ValueError, match="provider"):
         install_box(spec, artifacts_dir=str(tmp_path), compile_result=cr,
                     init_kind="none", log=lambda *a: None)
@@ -179,7 +169,7 @@ def test_install_chowns_install_dir_for_non_root_user(tmp_path, fake_provider_fa
     )
     assert result["ok"] is True
     handle = fake_provider.last_handle
-    assert any("id -u" in c and "id -g" in c for c in handle.runs)   # uid:gid lookup
+    assert any("id -u" in c and "id -g" in c for c in handle.runs)
     assert any(f"chown 1000:1000 {INSTALL_DIR}" in c for c in handle.runs)
 
 
@@ -202,7 +192,6 @@ def test_install_skips_chown_when_root_user(tmp_path, fake_provider_factory, fak
 
 def test_install_ranked_requires_admin_token(tmp_path, fake_provider_factory, monkeypatch):
     monkeypatch.delenv("HUITZILOPOCHTLI_ADMIN_TOKEN", raising=False)
-    # resolve_admin_token returns "" -> upload_scenario raises EngineError.
     cr = _compile_result(tmp_path, "ranked")
     with pytest.raises(eng_mod.EngineError, match="admin token"):
         install_box(_spec("ranked"), artifacts_dir=str(tmp_path), compile_result=cr,

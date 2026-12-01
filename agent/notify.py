@@ -173,9 +173,8 @@ def _play_file(path: str, user: str | None, uid: int | None) -> None:
 
 def _notify(summary: str, body: str, urgency: str,
             user: str, uid: int) -> None:
-    """Desktop toast via the session bus. notify-send first (libnotify-bin),
-    falling back to a raw org.freedesktop.Notifications.Notify call through
-    dbus-send, which exists wherever dbus does."""
+    """Desktop toast via the session bus: notify-send (libnotify-bin), then a
+    raw org.freedesktop.Notifications.Notify call through dbus-send."""
     argv = ["notify-send", "-a", "Huitzilopochtli", "-u", urgency, summary, body]
     if _run(_as_user(user, uid, argv), _NOTIFY_TIMEOUT_S):
         return
@@ -229,10 +228,9 @@ def announce(delta: int, total: int, title: str = "",
         print(f"WARNING: score-change notification failed: {e}", file=sys.stderr)
 
 def _announce_windows(kind: str, summary: str, body: str) -> None:
-    """Sound via winsound (plays the embedded WAV bytes directly -- no temp
-    file, stdlib), then a best-effort toast through the Windows Runtime
-    notification API via PowerShell (works unmodified on stock PowerShell
-    5.1; fails silently where the toast stack is unavailable)."""
+    """Sound via winsound (embedded WAV bytes, no temp file), then a toast
+    through the Windows Runtime notification API via PowerShell; fails
+    silently where the toast stack is unavailable."""
     try:
         import winsound
         winsound.PlaySound(agent.sounds.wave_bytes(kind),

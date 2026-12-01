@@ -1,0 +1,542 @@
+from engine.web.core import *  # noqa: F401,F403
+from engine.web import core as _core
+from engine.web.core import __all__ as _all
+globals().update({n: getattr(_core, n) for n in _all})
+from engine.web.public import _players_joined, _board_table  # noqa
+
+
+def login_page(error: str = "", csrf: str = "") -> str:
+    # csrf is a pre-session token (cookie-paired by the server): it defends
+    # against login-CSRF even though no session exists yet.
+    csrf_input = (f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                  if csrf else "")
+    # "Sign in to continue" is the normal state, not a failure: only a real
+    # refusal gets the red treatment.
+    neutral = error.strip().rstrip(".") == "Sign in to continue"
+    note = ""
+    if error:
+        note = callout("info" if neutral else "error", esc(error))
+    body = f"""<section class="login-page">
+<h1>Admin sign-in</h1>
+<p class="meta">Operator access to competitions, pools and the audit log.</p>
+{note}
+<form method="post" action="/admin/login" class="stack">
+{csrf_input}
+<label>Username<input name="username" autocomplete="username" autofocus required></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+<button class="btn primary" type="submit">Sign in</button>
+</form></section>"""
+    return layout("Admin login", body, admin=False, body_class="login-body")
+
+
+def admin_dashboard_page(comps: list, players_by_comp: dict,
+                         csrf: str, msg: str = "",
+                         pool_warn: Optional[dict] = None,
+                         pool_counts: Optional[dict] = None) -> str:
+    pool_warn = pool_warn or {}
+    pool_counts = pool_counts or {}
+
+    def row(c) -> str:
+        n = players_by_comp.get(c.id, 0)
+        warn = pool_warn.get(c.id)
+        warn_line = (f'<div class="fullflag">{esc(warn)}</div>' if warn else "")
+        counts = pool_counts.get(c.workshop_pool_code) \
+            if c.workshop_pool_code else None
+        pool_cell = (meter(counts["available"], counts["total"]) +
+                     f' <span class="num">{esc(counts["available"])}/{esc(counts["total"])}</span>'
+                     if counts else '<span class="muted">&mdash;</span>')
+        schedule_note = ""
+        if c.status in ("draft", "live") and c.scheduled_end_at:
+            schedule_note = (f'<div class="muted small">ends '
+                             f'{esc(_fmt_short_ts(c.scheduled_end_at))}</div>')
+        players_cell = (f'{esc(n)}/{esc(c.max_players)}'
+                        if c.max_players and c.max_players > 0 else f'{esc(n)}')
+        remove_btn = ""
+        if c.status == "ended":
+            remove_btn = (f'<form method="post" action="/admin/api/competitions/'
+                          f'{esc(c.id)}/delete" class="inline" '
+                          f'data-confirm="Remove this competition and its player '
+                          f'records? This cannot be undone.">'
+                          f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                          f'<button class="btn danger sm">Remove</button></form>')
+        vis = ('Show leaderboard' if c.leaderboard_hidden else 'Hide leaderboard')
+        return f"""<tr data-href="/admin/competitions/{esc(c.id)}"><td class="name" data-th="Name"><a href="/admin/competitions/{esc(c.id)}">{esc(c.name)}</a><div class="muted small">/c/{esc(c.slug)} &middot; {esc(c.scenario_name)}</div>{warn_line}</td>
+<td data-th="Status">{comp_status_tag(c.status)}</td><td class="num r" data-th="Players">{players_cell}</td>
+<td class="num r" data-th="Pool ready">{pool_cell}</td>
+<td class="num r" data-th="Duration">{esc(_fmt_duration(c.duration_s))}{schedule_note}</td><td class="r" data-th="Actions"><div class="row-actions"><a class="btn sm primary" href="/admin/competitions/{esc(c.id)}">Open</a><a class="btn sm ghost" href="/c/{esc(c.slug)}">Player view</a><form method="post" action="/admin/api/competitions/{esc(c.id)}/leaderboard-visibility" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><input type="hidden" name="hidden" value="{0 if c.leaderboard_hidden else 1}"><button class="btn sm ghost" type="submit">{vis}</button></form>{remove_btn}</div></td></tr>"""
+
+    def group(title: str, items: list) -> str:
+        if not items:
+            return ""
+        return (f'<div class="group-title"><h2>{esc(title)}</h2><span>{len(items)}</span></div>'
+                '<div class="tbl-card"><div class="table-wrap"><table><thead><tr>'
+                '<th scope="col">Name</th><th scope="col">Status</th>'
+                '<th class="r" scope="col">Players</th><th class="r" scope="col">Pool ready</th>'
+                '<th class="r" scope="col">Duration</th>'
+                '<th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>'
+                f'<tbody>{"".join(row(c) for c in items)}</tbody></table></div></div>')
+
+    live = [c for c in comps if c.status == "live"]
+    drafts = [c for c in comps if c.status == "draft"]
+    ended = [c for c in comps if c.status not in ("live", "draft")]
+    online = sum(players_by_comp.get(c.id, 0) for c in live)
+    new_btn = button("New competition", kind="primary", href="/admin/competitions/new")
+    if comps:
+        inner = (stats(stat("Live", len(live)), stat("Drafts", len(drafts)),
+                       stat("Ended", len(ended)), stat("Players in live runs", online)) +
+                 group("Live", live) + group("Drafts", drafts) + group("Ended", ended))
+    else:
+        inner = empty_state("No competitions yet",
+                            "Create a draft, pick its boxes, then start it when teams are ready.",
+                            new_btn)
+    body = f"""{page_header("Admin console", meta="Each live competition holds its own VM pool.", actions=new_btn)}
+{callout("ok", esc(msg)) if msg else ""}
+<div id="dash" data-poll="30000">{inner}</div>"""
+    return layout("Admin", body, admin=True, current="admin")
+
+
+def _audit_detail_cell(details_json) -> str:
+    """Detail column: the logged JSON as ``key value`` pairs, raw on hover (the
+    payload's shape is the logger's choice, not a schema)."""
+    if not details_json:
+        return '<span class="muted">&mdash;</span>'
+    try:
+        parsed = json.loads(details_json)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict) and parsed:
+        pairs = []
+        for key in sorted(parsed):
+            value = parsed[key]
+            text = (value if isinstance(value, str)
+                    else json.dumps(value, sort_keys=True))
+            pairs.append(f"{esc(key)} {esc(text)}")
+        shown = " &middot; ".join(pairs)
+    else:
+        shown = esc(details_json)
+    return f'<span class="small" title="{esc(details_json)}">{shown}</span>'
+
+
+def admin_audit_page(rows: list, comps: list, *, competition_id: str = "",
+                     limit: int = 200, limit_max: int = 1000,
+                     scan: Optional[int] = None, unknown_filter: str = "",
+                     player_names: Optional[dict] = None) -> str:
+    player_names = player_names or {}
+    by_id = {c.id: c for c in comps}
+    opts = ['<option value="">All competitions</option>']
+    for c in comps:
+        selected = " selected" if c.id == competition_id else ""
+        opts.append(f'<option value="{esc(c.slug)}"{selected}>{esc(c.name)}</option>')
+    out = []
+    for r in rows:
+        comp = by_id.get(r.competition_id)
+        if comp is not None:
+            target = (f'<a href="/admin/competitions/{esc(comp.id)}">'
+                      f'{esc(comp.name)}</a>'
+                      f'<div class="muted small">/c/{esc(comp.slug)}</div>')
+        elif r.competition_id:
+            target = f'<span class="small">{esc(r.competition_id)}</span>'
+        else:
+            target = '<span class="muted">&mdash;</span>'
+        if r.player_id:
+            target += (f'<div class="muted small">player '
+                       f'{esc(player_names.get(r.player_id) or r.player_id)}</div>')
+        actor = esc(r.actor)
+        if r.remote_addr:
+            actor += f'<div class="muted small">{esc(r.remote_addr)}</div>'
+        out.append(f"""<tr><td class="num" data-th="Time">{esc(_fmt_ts(r.ts))}</td><td data-th="Actor">{actor}</td>
+<td data-th="Action"><code>{esc(r.action)}</code></td><td data-th="Competition">{target}</td>
+<td data-th="Detail">{_audit_detail_cell(r.details_json)}</td></tr>""")
+    empty = ("No matching audit entries." if competition_id or unknown_filter
+             else "Nothing logged yet.")
+    meta = "Newest first &middot; times are engine-local"
+    if scan is not None:
+        meta += f" &middot; filter searched the newest {esc(scan)} entries"
+    filters = f"""<form method="get" action="/admin/audit" class="filter-form">
+<label class="small">Competition<select name="competition">{"".join(opts)}</select></label>
+<label class="small">Rows<input class="input-md" name="limit" type="number" min="1" max="{esc(limit_max)}" value="{esc(limit)}"></label>
+<button class="btn" type="submit">Apply</button></form>"""
+    body = f"""{page_header("Audit log", meta=meta, crumbs=crumbs(("Dashboard", "/admin"), ("Audit log", "")))}
+{callout("warn", f'No competition matches <code>{esc(unknown_filter)}</code>.') if unknown_filter else ''}
+<section class="card"><div class="card-head">
+{filters}</div>
+<div class="table-wrap"><table><thead><tr><th scope="col">Time (local)</th><th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Competition</th><th scope="col">Detail</th></tr></thead><tbody>{"".join(out) or f'<tr><td colspan="5" class="empty">{empty}</td></tr>'}</tbody></table></div></section>"""
+    return layout("Audit log", body, admin=True, current="audit")
+
+
+def admin_new_competition_page(scenarios: list, csrf: str, error: str = "",
+                               values: Optional[dict] = None) -> str:
+    vals = values or {}
+    selected_scens = set(vals.get("scenario") or [])
+    opts, unusable = [], []
+    for row in scenarios:
+        name, version, _path = row[0], row[1], row[2]
+        problem = row[3] if len(row) > 3 else None
+        # The version stays in the value as invisible plumbing; it is never
+        # rendered as a label.
+        raw_val = f"{name}|{version}"
+        val = f'{esc(name)}|{esc(version)}'
+        checked = " checked" if raw_val in selected_scens else ""
+        if problem:
+            opts.append(f'<label class="opt off"><input type="checkbox" name="scenario" '
+                        f'value="{val}" disabled><span class="t"><span class="n">{esc(name)}'
+                        f'</span><span class="help">Pool not configured</span></span></label>')
+            unusable.append(f'<li><strong>{esc(name)}</strong>: {esc(problem)}</li>')
+        else:
+            opts.append(f'<label class="opt"><input type="checkbox" name="scenario" '
+                        f'value="{val}"{checked}><span class="t"><span class="n">{esc(name)}'
+                        f'</span></span></label>')
+    unusable_block = callout(
+        "warn", f'{len(unusable)} box{"es" if len(unusable) != 1 else ""} in the folder '
+        'cannot start a competition until their pool is configured.',
+        details=f'<ul class="muted">{"".join(unusable)}</ul>',
+        summary="Show why") if unusable else ""
+    lineup = ("".join(opts) or '<p class="empty">No ranked scenarios found.</p>')
+    name_val = esc(vals.get("name", ""))
+    max_players_val = esc(vals.get("max_players", "32"))
+    max_team_val = esc(vals.get("max_team_members", "10"))
+    duration_val = esc(vals.get("duration_min", "120"))
+    auto_end_checked = " checked" if vals.get("auto_end") in ("1", "on", "true", True) else ""
+    accent_val = esc(sanitize_accent(vals.get("accent")) if vals.get("accent") else "#5f4a38")
+    body = f"""<div class="form-page wide">
+{page_header("New competition", crumbs=crumbs(("Dashboard", "/admin"), ("New competition", "")))}
+{callout("error", esc(error)) if error else ""}
+<form method="post" action="/admin/competitions/new" class="stack roomy">
+<input type="hidden" name="csrf" value="{esc(csrf)}">
+<fieldset><legend>Basics</legend>
+<label>Name<input name="name" required placeholder="Friday Night Ranked" autofocus value="{name_val}"></label>
+</fieldset>
+<fieldset><legend>Box lineup</legend>
+<span class="help" id="help-scenario">Ranked scenarios from the engine's committed box folder (boxes/). Pick more than one for a multi-box competition: every team joins one box per selected scenario with the same code, on one shared clock. Pick at least one.</span>
+<div class="opt-list" role="group" aria-describedby="help-scenario">{lineup}</div>
+{unusable_block}
+</fieldset>
+<fieldset><legend>Rules</legend>
+<div class="form-grid form-cols">
+<label>Max teams<input name="max_players" type="number" min="1" value="{max_players_val}" aria-describedby="help-max-players"><span class="help" id="help-max-players">Each seat is one team; teammates share it through its team link without consuming seats.</span></label>
+<label>Max members per team<input name="max_team_members" type="number" min="1" value="{max_team_val}" aria-describedby="help-max-members"><span class="help" id="help-max-members">People allowed on one team, the captain counted.</span></label>
+<label>Run duration (minutes)<input name="duration_min" type="number" min="1" value="{duration_val}"></label>
+</div>
+<label class="check"><input type="checkbox" name="auto_end" value="1"{auto_end_checked} aria-describedby="help-auto-end"><span class="txt">End automatically once joins are closed and every run has finished<span class="help" id="help-auto-end">Releases the competition's VM pool without an operator pressing End. Off by default; you can flip it on the competition page.</span></span></label>
+</fieldset>
+<fieldset><legend>Appearance</legend>
+<label>Accent color<input name="accent" type="color" value="{accent_val}"></label>
+</fieldset>
+<div class="form-bar"><a class="btn ghost" href="/admin">Cancel</a><button class="btn primary" type="submit">Create draft</button></div>
+</form></div>"""
+    return layout("New competition", body, admin=True, current="new")
+
+
+ADMIN_COMP_TABS = ("overview", "teams", "boxes", "settings", "activity")
+
+
+def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
+                           csrf: str, msg: str = "", error: str = "",
+                           warm: Optional[dict] = None,
+                           pool: Optional[dict] = None,
+                           public_base: str = "",
+                           predeploy_warn: str = "",
+                           team_members: Optional[dict] = None,
+                           lineup: Optional[list] = None,
+                           tab: str = "overview",
+                           audit_rows: Optional[list] = None) -> str:
+    if tab not in ADMIN_COMP_TABS and tab != "all":
+        tab = "overview"
+    now = time.time()
+    warm = warm or {"status": "idle"}
+    pool = pool or {"status": "unknown"}
+    players = [p for p in players if p.status != "removed"]
+    rows = []
+    for p in players:
+        row = next((r for r in board.get("leaderboard", []) if r["player_id"] == p.player_id), {})
+        if row:
+            score = _score_cell(row)
+        elif p.status == "invited":
+            score = '<span class="small muted">not started</span>'
+        else:
+            score = '<span class="muted">—</span>'
+        last = row.get("last_checkin")
+        stale = (p.status == "running" and (not last or now - float(last) > 120))
+        checkin = (f'<span class="{"stale" if stale else ""}">{esc(_rel_ts(last))}</span>'
+                   if (last or p.status == "running") else '<span class="muted">—</span>')
+        neutral, danger = [], []
+        if p.status == "invited" and not p.box_id:
+            neutral.append(f'<form method="post" action="/admin/players/{esc(p.player_id)}/retry-claim" class="inline">'
+                           f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                           f'<button class="btn">Retry VM</button></form>')
+        if p.status == "invited":
+            neutral.append(f'<form method="post" action="/admin/players/{esc(p.player_id)}/reissue" class="inline">'
+                           f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                           f'<button class="btn">Reissue code</button></form>')
+        if p.status in ("running", "finished"):
+            danger.append(f'<form method="post" action="/admin/players/{esc(p.player_id)}/disqualify" class="inline"'
+                          f' data-confirm="Disqualify: keeps their box and clock, drops them from the board. Continue?">'
+                          f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                          f'<button class="btn danger">Disqualify</button></form>')
+        if p.status == "disqualified":
+            # §7.1: disqualification is a board exclusion and the run is still
+            # alive, so the row offers Reinstate and Remove (the only verb that
+            # releases the box and frees the seat).
+            neutral.append(f'<form method="post" action="/admin/players/{esc(p.player_id)}/reinstate" class="inline">'
+                           f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                           f'<button class="btn">Reinstate</button></form>')
+        if p.status in ("invited", "running", "finished", "disqualified"):
+            danger.append(f'<form method="post" action="/admin/players/{esc(p.player_id)}/remove" class="inline"'
+                          f' data-confirm="Remove this player from the competition?">'
+                          f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                          f'<button class="btn danger">Remove</button></form>')
+        if p.box_id and p.claim_uid:
+            neutral.append(f'<form method="post" action="/admin/players/{esc(p.player_id)}/release_box" class="inline"'
+                           f' data-confirm="Release (destroy) this player\'s box now? Their run is over even if their clock says otherwise. Continue?">'
+                           f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                           f'<button class="btn">Release box</button></form>')
+        sep = '<span class="act-sep" aria-hidden="true"></span>' if neutral and danger else ""
+        actions = "".join(neutral) + sep + "".join(danger)
+        actions_cell = '<span class="muted">—</span>'
+        if actions:
+            actions_cell = (f'<div class="menu-wrap"><button type="button" class="btn" '
+                            f'data-menu-btn aria-haspopup="true" aria-expanded="false">'
+                            f'Actions <span aria-hidden="true">▾</span></button>'
+                            f'<div class="menu" hidden>{actions}</div></div>')
+        claim_note = (f'<div class="small error">{esc(p.claim_error)}</div>'
+                      if getattr(p, "claim_error", None) else "")
+        handles = [handle for handle, _added
+                   in ((team_members or {}).get(p.player_id) or [])]
+        team_note = ""
+        if handles:
+            team_note = (f'<div class="muted small">{len(handles) + 1}/'
+                         f'{max(1, comp.max_team_members)} members: '
+                         f'{esc(p.display_name)} (captain), '
+                         f'{esc(", ".join(handles))}</div>')
+        box_count = (board.get("competition") or {}).get("box_count", 1)
+        if box_count > 1:
+            got = len(row.get("boxes") or [])
+            team_note += (f'<div class="muted small">{got}/{box_count} '
+                          f'boxes joined</div>')
+        rows.append(f"""<tr><td data-th="Player"><div class="pname"><strong>{esc(p.display_name)}</strong>{player_badge(p.status)}</div>{team_note}{claim_note}</td>
+<td class="r" data-th="Score">{score}</td>
+<td data-th="Services">{_service_dots(row.get('services'))}</td>
+<td class="num r" data-th="Check-in">{checkin}</td>
+<td class="small" data-th="Actions">{actions_cell}</td></tr>""")
+    controls = []
+    if comp.status == "draft":
+        controls.append(f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/start" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn primary">Start competition</button></form>')
+        controls.append(f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/end" class="inline" data-confirm="Discard this draft and release any pre-deployed boxes?"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn danger">Discard draft</button></form>')
+    if comp.status == "live":
+        if comp.join_open:
+            controls.append(f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/close-join" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn">Close joins</button></form>')
+        else:
+            controls.append(f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/open-join" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn">Reopen joins</button></form>')
+        # Overtime: nudging the run deadline is engine-side metadata (boxes and
+        # scoring do not change), so it is a plain form like the other controls.
+        controls.append(f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/extend" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><label class="small">Extend (min)<input class="input-sm" name="minutes" type="number" min="1" max="360" value="15"></label><button class="btn">Extend</button></form>')
+        controls.append(f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/end" class="inline" data-confirm="End the competition for everyone?"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn danger">End competition</button></form>')
+    if comp.status == "ended":
+        controls.append(f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/rerun" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn primary">Rerun competition</button></form>')
+        controls.append(f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/delete" class="inline" data-confirm="Remove this competition and its player records? This cannot be undone."><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn danger">Remove competition</button></form>')
+    join_path = f"/c/{comp.slug}/join"
+    join_url = f"{public_base.rstrip('/')}{join_path}" if public_base else join_path
+    csv_btn = (f'<a class="btn" href="/admin/api/competitions/{esc(comp.id)}'
+               f'/export.csv">Export CSV</a>'
+               if comp.status in ("live", "ended") else "")
+    warm_block = ""
+    if comp.status != "ended":
+        requested = int(warm.get("requested") or 0)
+        available = int(warm.get("available") or 0)
+        total = int(warm.get("total") or 0)
+        waited = warm.get("waited_s")
+        state = warm.get("status")
+        if state == "running":
+            note = f'<p class="meta">Pre-deploying {requested} boxes…</p>'
+        elif state == "queued":
+            note = ('<p class="meta">Queued: another competition is filling its '
+                    'pool first (the portal provisions one pool at a time).</p>')
+        elif state == "ready":
+            done = warm.get("finished_at")
+            note = ('' if done is not None and now - float(done) > 10
+                    else callout("ok", "Box pre-deployment completed."))
+        elif state in ("timeout", "error"):
+            note = callout("error", esc(warm.get("error") or "Pre-deploy did not finish."))
+        else:
+            note = ('<p class="meta">Nothing pre-deployed yet: the portal clones '
+                    'each box when its player joins. Warm the pool first to move '
+                    'that wait off the join.</p>')
+        default_count = min(max(1, int(comp.max_players or 8)), 64)
+        # A competition with nothing to clone from must not offer a button
+        # whose only outcome is a failed job.
+        blocked = bool(predeploy_warn)
+        stale_pin = (pool.get("status") == "unpinned"
+                     and bool(comp.workshop_pool_code))
+        if blocked:
+            pool_line = callout("warn", esc(predeploy_warn))
+        elif pool.get("status") == "ok":
+            pool_line = (f"<p class=\"meta\">{int(pool.get('available') or 0)} of "
+                         f"{int(pool.get('total') or 0)} boxes ready to claim</p>")
+        elif stale_pin:
+            pool_line = callout(
+                "warn",
+                "The pool this competition used is gone from the portal; "
+                "the next pre-deploy or join clones a fresh one from the "
+                "scenario template.")
+        elif pool.get("status") == "unpinned":
+            pool_line = '<p class="meta">No boxes pre-deployed yet.</p>'
+        elif pool.get("status") == "unavailable":
+            pool_line = '<p class="meta">Pool count unavailable right now.</p>'
+        else:
+            pool_line = ""
+        if state == "idle" and (blocked or stale_pin
+                                or pool.get("status") not in ("unpinned",
+                                                               "unknown")):
+            note = ""
+        button = (f'<button class="btn" type="submit" disabled title="{esc(predeploy_warn)}">Pre-deploy</button>'
+                  if blocked else '<button class="btn" type="submit">Pre-deploy</button>')
+        warm_block = f"""<section class="card"><div class="card-head"><h2>Pre-deploy boxes</h2></div>
+<div id="warm" data-poll="10000">{pool_line}{note}
+<form method="post" action="/admin/api/competitions/{esc(comp.id)}/warm" class="warm-form">
+<input type="hidden" name="csrf" value="{esc(csrf)}">
+<label class="small">Boxes <input class="input-md" name="count" type="number" min="1" max="64" value="{default_count}"></label>
+{button}</form></div></section>"""
+    schedule_value = "—"
+    schedule_controls = ""
+    if comp.status in ("draft", "live"):
+        scheduled = comp.scheduled_end_at
+        cancel_btn = ""
+        if scheduled:
+            cancel_btn = (
+                f' <form method="post" action="/admin/api/competitions/'
+                f'{esc(comp.id)}/schedule-end" class="inline">'
+                f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                f'<input type="hidden" name="ends_at" value="">'
+                f'<button class="btn">Cancel</button></form>')
+            schedule_value = (f'{esc(_fmt_ts(scheduled))} · in '
+                              f'{_countdown_span(scheduled - now)}'
+                              f'{cancel_btn}')
+        confirm_attr = (' data-confirm="End the competition automatically at '
+                        'the picked time? Runs still in progress stop and '
+                        'boxes are torn down. Continue?"'
+                        if comp.status == "live" else "")
+        schedule_controls = (
+            f'<form method="post" action="/admin/api/competitions/'
+            f'{esc(comp.id)}/schedule-end" class="inline"{confirm_attr}>'
+            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+            f'<label class="small">Ends at '
+            f'<input type="datetime-local" name="ends_at" step="60" '
+            f'aria-describedby="help-scheduled-end" '
+            f'value="{_fmt_dt_input(scheduled) if scheduled else ""}" '
+            f'min="{_fmt_dt_input(now)}"></label> '
+            f'<button class="btn">{"Update" if scheduled else "Schedule end"}</button>'
+            f'</form>')
+    elif comp.scheduled_end_at:
+        schedule_value = esc(_fmt_ts(comp.scheduled_end_at))
+    auto_end_btn = ""
+    if comp.status in ("draft", "live"):
+        verb = "Disable" if comp.auto_end else "Enable"
+        auto_end_btn = (
+            f' <form method="post" action="/admin/api/competitions/'
+            f'{esc(comp.id)}/toggle-auto-end" class="inline">'
+            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+            f'<button class="btn">{verb}</button></form>')
+    # --- assemble: sticky header + one tab body -----------------------------
+    base = f"/admin/competitions/{esc(comp.id)}"
+    danger_zone_items = [c for c in controls
+                         if "Remove competition" in c or "Discard draft" in c]
+    header_controls = [c for c in controls if c not in danger_zone_items]
+    n_players = len(players)
+    comp_row = board.get("competition") or {}
+    pool_total = int(pool.get("total") or 0) if pool.get("status") == "ok" else 0
+    pool_avail = int(pool.get("available") or 0) if pool.get("status") == "ok" else 0
+    if comp.status == "live" and comp.scheduled_end_at:
+        left = _scheduled_end_line(comp, now) or ""
+    else:
+        left = ""
+    tab_items = [
+        ("overview", "Overview", base),
+        ("teams", f"Teams ({n_players})", f"{base}/teams"),
+        ("boxes", "Boxes &amp; pool", f"{base}/boxes"),
+        ("settings", "Settings", f"{base}/settings"),
+        ("activity", "Activity", f"{base}/activity"),
+    ]
+    # tab labels are trusted literals; escape-free by construction
+    tabs_html = ('<nav class="tabs" aria-label="Sections">' + "".join(
+        f'<a href="{h}"{" aria-current=page" if k == tab else ""}>{l}</a>'
+        for k, l, h in tab_items) + '</nav>')
+    head = (f'<div class="sticky-head">' + page_header(
+        comp.name, badge=comp_status_tag(comp.status),
+        meta=(f'/c/{esc(comp.slug)} · {esc(" + ".join(lineup or [comp.scenario_name]))}'
+              f' · <span class="joinline"><code>{esc(join_url)}</code>'
+              f'{_copy_btn(join_url, "Copy")}{csv_btn}</span>'),
+        actions="".join(header_controls),
+        crumbs=crumbs(("Dashboard", "/admin"), (comp.name, ""))) + tabs_html + '</div>')
+    flash = ((callout("ok", esc(msg)) if msg else "") +
+             (callout("error", esc(error)) if error else ""))
+
+    bodies = []
+    # tab="all" stacks every section (print/test view); normal use is one tab.
+    for t in (ADMIN_COMP_TABS if tab == "all" else (tab,)):
+        if t == "overview":
+            fill = (meter(pool_avail, pool_total) + f' {pool_avail}/{pool_total}'
+                    if pool_total else '<span class="muted">&mdash;</span>')
+            board_rows = (board.get("leaderboard") or [])[:10]
+            inner = (
+                stats(
+                    stat("Status", esc(comp_status_label(comp.status)), left),
+                    stat("Teams", f'{n_players}' + (f'<span class="muted"> / {esc(comp.max_players)}</span>'
+                                                    if comp.max_players else ""),
+                         "joins open" if comp.join_open and comp.status == "live" else
+                         ("joins closed" if comp.status == "live" else "")),
+                    stat("Run length", esc(_fmt_duration(comp.duration_s))),
+                    stat("Pool ready", fill)) +
+                f'<div id="board" data-poll="5000">' +
+                card("Leaderboard", _board_table(board_rows), meta="top 10",
+                     cls="board") + '</div>')
+        elif t == "teams":
+            inner = f"""<div id="roster" data-poll="15000">
+    <section class="card"><div class="card-head"><h2>Teams</h2><span class="meta">{_players_joined(n_players, comp.max_players)}</span>
+    </div>
+    <div class="table-wrap"><table class="roster"><thead><tr><th scope="col">Player</th><th class="r" scope="col">Score</th><th scope="col">Services</th><th class="r" scope="col">Check-in</th><th scope="col">Actions</th></tr></thead><tbody>{''.join(rows) or '<tr><td colspan="5" class="empty" data-th="">No teams yet. Share the join link from the Overview tab.</td></tr>'}</tbody></table></div></section>
+    </div>"""
+        elif t == "boxes":
+            inner = warm_block or empty_state(
+                "Pool released", "This competition has ended, so its VM pool is gone.")
+        elif t == "settings":
+            dz = ""
+            if danger_zone_items:
+                dz = ('<section class="danger-zone"><h2>Danger zone</h2><div class="dz-row">'
+                      '<p>These actions cannot be undone.</p>'
+                      f'<div class="actions">{"".join(danger_zone_items)}</div></div></section>')
+            inner = f"""<section class="card"><div class="card-head"><h2>Settings</h2></div>
+    <div class="facts">
+    <div class="fact"><span class="fact-label">Status</span><span class="fact-value">{esc(comp_status_label(comp.status))} {comp_badge(comp.status)}</span></div>
+    <div class="fact"><span class="fact-label">Players</span><span class="fact-value">{_players_joined(n_players, comp.max_players)}</span></div>
+    <div class="fact"><span class="fact-label">Run duration</span><span class="fact-value">{_fmt_duration(comp.duration_s)} runs</span></div>
+    <div class="fact wide"><span class="fact-label">Scheduled end</span>
+    <span class="fact-value">{schedule_value}{schedule_controls}
+    <span class="help" id="help-scheduled-end">Ends the competition automatically at this time (server clock): every run still in progress stops and boxes are torn down. Competitors see a countdown; Extend moves this along too.</span></span></div>
+    <div class="fact"><span class="fact-label">Auto-end</span><span class="fact-value">{'On' if comp.auto_end else 'Off'}{auto_end_btn}</span></div>
+    <div class="fact wide"><span class="fact-label">Join URL</span>
+    <span class="fact-value"><code>{esc(join_url)}</code> {_copy_btn(join_url, "Copy")}
+    {csv_btn}</span></div>
+    </div></section>{dz}"""
+        else:  # activity
+            out = []
+            for r in (audit_rows or []):
+                out.append(f'<tr><td class="num" data-th="Time">{esc(_fmt_ts(r.ts))}</td>'
+                           f'<td data-th="Actor">{esc(r.actor)}</td>'
+                           f'<td data-th="Action"><code>{esc(r.action)}</code></td>'
+                           f'<td data-th="Detail">{_audit_detail_cell(r.details_json)}</td></tr>')
+            inner = ('<section class="card"><div class="card-head"><h2>Activity</h2>'
+                     '<a class="btn sm ghost" href="/admin/audit?competition='
+                     f'{esc(comp.slug)}">Full audit log</a></div>'
+                     '<div class="table-wrap"><table><thead><tr><th scope="col">Time</th>'
+                     '<th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Detail</th>'
+                     f'</tr></thead><tbody>{"".join(out) or "<tr><td colspan=4 class=empty data-th=>Nothing logged for this competition yet.</td></tr>"}'
+                     '</tbody></table></div></section>')
+        bodies.append(inner)
+    inner = "".join(bodies)
+    body = head + flash + inner
+    # Mutating forms carry ?tab= so the server returns you to this tab. Only
+    # same-origin admin action URLs are touched.
+    if tab != "all":
+      body = re.sub(r'action="(/admin/(?:api/competitions|players)/[^"?]+)"',
+                  lambda m: f'action="{m.group(1)}?tab={tab}"', body)
+    return layout(comp.name, body, comp=comp, admin=True, current="admin")

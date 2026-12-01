@@ -1,32 +1,16 @@
 """Vendored pure-Python Ed25519. See architecture.md §7.
 
-Source: the original public-domain pure-Python Ed25519 reference
-implementation published by the Ed25519 authors (Daniel J. Bernstein, Niels
-Duif, Tanja Lange, Peter Schwabe, Bo-Yin Yang) at:
-
-    https://ed25519.cr.yp.to/python/ed25519.py
-
-That file is written for Python 2 (byte strings are `str`, bytes are
-manipulated via `ord`/`chr`). This module is a line-for-line-equivalent
-transliteration to Python 3 (`bytes`/`bytearray` instead of `str`, no
-`ord`/`chr` needed since indexing `bytes` already yields `int` in Python 3).
-The field arithmetic, point representation, signing and verification
-algorithm are unchanged from the reference — only the byte/string plumbing
-was adapted for Python 3. Released into the public domain by the original
-authors; this adaptation carries the same public-domain status.
+Transliterated to Python 3 from the public-domain reference implementation by
+Bernstein, Duif, Lange, Schwabe and Yang (https://ed25519.cr.yp.to/python/
+ed25519.py); field arithmetic, point representation and algorithms unchanged.
+Same public-domain status as the reference.
 
 NOTE: like the reference implementation this code is NOT constant-time; it
 signs with long-term box keys (§7 pins it anyway for portability). Risk
 scales with who can run timed code on the box — accepted per §7.
 
 Do not modify the arithmetic below; it is pinned to the reference above.
-
-Public surface (used only by signing.py — nothing else should import this
-module directly):
-
-    def keypair() -> tuple[bytes, bytes]: ...        # (private_key, public_key)
-    def sign(private_key: bytes, msg: bytes) -> bytes: ...
-    def verify(public_key: bytes, msg: bytes, sig: bytes) -> bool: ...
+Public surface (used only by signing.py): keypair(), sign(), verify().
 """
 
 import functools
@@ -52,6 +36,7 @@ def inv(x):
 
 
 d = -121665 * inv(121666) % q
+_2d = (2 * d) % q
 I = expmod(2, (q - 1) // 4, q)
 
 
@@ -80,14 +65,58 @@ def edwards(P, Q):
     return [x3 % q, y3 % q]
 
 
+def _ext_add(P, Q):
+    """Extended Twisted Edwards addition (RFC 8032 §5.1.4): zero inversions."""
+    X1, Y1, Z1, T1 = P
+    X2, Y2, Z2, T2 = Q
+    A = (Y1 - X1) * (Y2 - X2) % q
+    B_ = (Y1 + X1) * (Y2 + X2) % q
+    C = T1 * _2d * T2 % q
+    D = Z1 * 2 * Z2 % q
+    E = B_ - A
+    F = D - C
+    G = D + C
+    H_ = B_ + A
+    return (E * F % q, G * H_ % q, F * G % q, E * H_ % q)
+
+
+def _ext_dbl(P):
+    """Extended Twisted Edwards doubling (RFC 8032 §5.1.4): zero inversions."""
+    X1, Y1, Z1, _ = P
+    A = X1 * X1 % q
+    B_ = Y1 * Y1 % q
+    C = 2 * Z1 * Z1 % q
+    H_ = A + B_
+    xys = (X1 + Y1)
+    E = H_ - xys * xys % q
+    G = A - B_
+    F = C + G
+    return (E * F % q, G * H_ % q, F * G % q, E * H_ % q)
+
+
+def _scalarmult_ext(P, e):
+    if e == 0:
+        return (0, 1, 1, 0)
+    px = P[0] % q
+    py = P[1] % q
+    base = (px, py, 1, (px * py) % q)
+    acc = (0, 1, 1, 0)
+    k = e
+    while k > 0:
+        if k & 1:
+            acc = _ext_add(acc, base)
+        k >>= 1
+        if k:
+            base = _ext_dbl(base)
+    return acc
+
+
 def scalarmult(P, e):
     if e == 0:
         return [0, 1]
-    Q = scalarmult(P, e // 2)
-    Q = edwards(Q, Q)
-    if e & 1:
-        Q = edwards(Q, P)
-    return Q
+    X, Y, Z, _ = _scalarmult_ext(P, e)
+    zinv = inv(Z)
+    return [(X * zinv) % q, (Y * zinv) % q]
 
 
 def encodeint(y):
@@ -114,7 +143,14 @@ def bit(h, i):
     return (h[i // 8] >> (i % 8)) & 1
 
 
+def _check_private_key(sk) -> bytes:
+    if not isinstance(sk, (bytes, bytearray)) or len(sk) != b // 8:
+        raise ValueError("private-key length is wrong (expected 32-byte seed)")
+    return bytes(sk)
+
+
 def publickey(sk):
+    sk = _check_private_key(sk)
     h = H(sk)
     a = 2 ** (b - 2) + sum(2 ** i * bit(h, i) for i in range(3, b - 2))
     A = scalarmult(B, a)
@@ -127,9 +163,10 @@ def Hint(m):
 
 
 def signature(m, sk, pk):
+    sk = _check_private_key(sk)
     h = H(sk)
     a = 2 ** (b - 2) + sum(2 ** i * bit(h, i) for i in range(3, b - 2))
-    r = Hint(h[b // 8 : b // 4] + m)
+    r = Hint(h[b // 8 : b // 4] + m) % l
     R = scalarmult(B, r)
     S = (r + Hint(encodepoint(R) + pk + m) * a) % l
     return encodepoint(R) + encodeint(S)
@@ -189,20 +226,21 @@ def checkvalid(s, m, pk):
     S = decodeint(s[b // 8 : b // 4])
     if S >= l:
         raise ValueError("signature S component >= l (malleable)")
-    h = Hint(encodepoint(R) + pk + m)
-    (x1, y1) = scalarmult(B, S)
-    (x2, y2) = edwards(R, scalarmult(A, h))
-    if x1 != x2 or y1 != y2:
+    h = Hint(encodepoint(R) + pk + m) % (8 * l)
+    X1, Y1, Z1, _ = _scalarmult_ext(B, S)
+    rx = R[0] % q
+    ry = R[1] % q
+    R_ext = (rx, ry, 1, (rx * ry) % q)
+    X2, Y2, Z2, _ = _ext_add(R_ext, _scalarmult_ext(A, h))
+    if (X1 * Z2 - X2 * Z1) % q != 0 or (Y1 * Z2 - Y2 * Z1) % q != 0:
         raise ValueError("signature does not pass verification")
 
 
 
 
 def keypair() -> tuple:
-    """Return (private_key, public_key) as raw bytes.
-
-    private_key is a freshly generated 32-byte seed (`sk` in the reference
-    implementation); public_key is the corresponding 32-byte encoded point.
+    """Return (private_key, public_key) as raw bytes: a fresh 32-byte seed and
+    the corresponding 32-byte encoded point.
     """
     private_key = os.urandom(b // 8)
     public_key = publickey(private_key)
@@ -218,7 +256,8 @@ def _cached_public_key(private_key: bytes) -> bytes:
 
 def sign(private_key: bytes, msg: bytes) -> bytes:
     """Sign `msg` with `private_key`, returning a 64-byte signature."""
-    return signature(msg, private_key, _cached_public_key(private_key))
+    sk = _check_private_key(private_key)
+    return signature(msg, sk, _cached_public_key(sk))
 
 
 def verify(public_key: bytes, msg: bytes, sig: bytes) -> bool:
@@ -231,7 +270,6 @@ def verify(public_key: bytes, msg: bytes, sig: bytes) -> bool:
 
 
 def public_key_from_private(private_key: bytes) -> bytes:
-    """Re-derive the public key from a private key (seed). Ed25519 public
-    keys are always deterministically derivable from the seed, so no
-    separate key material needs to be generated or tracked alongside it."""
-    return publickey(private_key)
+    """Re-derive the public key from a private key (seed): Ed25519 public keys
+    are always deterministically derivable from the seed."""
+    return publickey(_check_private_key(private_key))

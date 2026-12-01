@@ -106,7 +106,7 @@ stale version of any entry is refused.
 Fields: **name** (slug derived; the API also takes an explicit one — that is
 `/c/<slug>`), **scenario** (or a **scenarios** lineup), **max players** (hard
 cap; each seat is one team, so this caps teams), **max members per team**
-(the named roster cap per seat), **run duration** (each seat's clock starts
+(per-seat team size, the captain counted), **run duration** (each seat's clock starts
 at its first box bind; no pause), **accent**. There is **no pool field**: the
 first claim provisions a private dispenser pool from the scenario's `pool:`
 block (§3.1) — one pool **per lineup entry** in a multi-box competition.
@@ -364,13 +364,20 @@ does with it:
   clones the same template; a mismatch is refused loudly.
 - **Ending a competition** (admin End or the next sweep) releases its VMs and
   deletes its pool(s). Pools this engine did not provision are left alone;
-  only the pin is cleared.
+  only the pin is cleared. A multi-box pool provisioned before the per-entry
+  warm fix under the legacy slug name is still recognised as this
+  competition's (its name is anchored on the competition slug) and is torn
+  down normally, not orphaned.
 - The only admin operation is read-only visibility plus **clearing** a pinned
   pool (`POST /admin/api/competitions/<id>/pool` with an empty `pool_code`) so
   the next claim provisions afresh. A competition can never be pointed at an
   arbitrary existing pool.
 - **Pre-deploy** (the competition page's *Pre-deploy boxes* card) warms the
-  pool ahead of the joins. It can only work with something to clone from: a
+  pool ahead of the joins. In a multi-box competition it warms **every lineup
+  entry**, each under its own portal name
+  (`huitz-ranked-<competition-slug>-<scenario-slug>`), so no entry is left
+  cold behind the first; the card reports summed ready/target plus a
+  per-entry breakdown. It can only work with something to clone from: a
   pin the portal still lists, or the scenario's `pool:` block. With neither,
   the admin console flags the competition row, the card states the reason, and
   the click is refused before any job starts — the card clears itself on the

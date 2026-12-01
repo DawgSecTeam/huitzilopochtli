@@ -7,12 +7,13 @@ hrefs are limited to http(s)/mailto/relative URLs.
 import html
 import re
 
-from agent.report_page import accent_css, masthead_html, page_shell
+from common.html_shell import accent_css, masthead_html, page_shell
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _HR_RE = re.compile(r"^-{3,}$|^\*{3,}$")
 _UL_RE = re.compile(r"^[-*]\s+(.*)$")
 _OL_RE = re.compile(r"^\d+[.)]\s+(.*)$")
+_BQ_RE = re.compile(r"^>\s?(.*)$")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _EM_RE = re.compile(r"\*([^*\n]+?)\*")
 _CODE_RE = re.compile(r"`([^`]+)`")
@@ -62,6 +63,8 @@ def markdown_to_html(md_text: str) -> str:
     out = []
     para = []
     list_tag = None
+    list_items = []
+    quote_buf = []
     code_buf = None
 
     def close_para():
@@ -71,10 +74,21 @@ def markdown_to_html(md_text: str) -> str:
             para = []
 
     def close_list():
-        nonlocal list_tag
+        nonlocal list_tag, list_items
         if list_tag:
+            out.append(f"<{list_tag}>")
+            for item_lines in list_items:
+                out.append(f"<li>{_inline(' '.join(item_lines))}</li>")
             out.append(f"</{list_tag}>")
             list_tag = None
+            list_items = []
+
+    def close_quote():
+        nonlocal quote_buf
+        if quote_buf:
+            inner = markdown_to_html("\n".join(quote_buf))
+            out.append(f"<blockquote>{inner}</blockquote>")
+            quote_buf = []
 
     for raw in md_text.replace("\r\n", "\n").split("\n"):
         if code_buf is not None:
@@ -93,12 +107,21 @@ def markdown_to_html(md_text: str) -> str:
         if stripped.startswith("```"):
             close_para()
             close_list()
+            close_quote()
             code_buf = []
             continue
         if not stripped:
             close_para()
             close_list()
+            close_quote()
             continue
+        m = _BQ_RE.match(stripped)
+        if m:
+            close_para()
+            close_list()
+            quote_buf.append(m.group(1))
+            continue
+        close_quote()
         m = _HEADING_RE.match(stripped)
         if m:
             close_para()
@@ -116,18 +139,19 @@ def markdown_to_html(md_text: str) -> str:
             close_para()
             if list_tag != "ul":
                 close_list()
-                out.append("<ul>")
                 list_tag = "ul"
-            out.append(f"<li>{_inline(m.group(1))}</li>")
+            list_items.append([m.group(1)])
             continue
         m = _OL_RE.match(stripped)
         if m:
             close_para()
             if list_tag != "ol":
                 close_list()
-                out.append("<ol>")
                 list_tag = "ol"
-            out.append(f"<li>{_inline(m.group(1))}</li>")
+            list_items.append([m.group(1)])
+            continue
+        if list_tag and list_items:
+            list_items[-1].append(stripped)
             continue
         close_list()
         para.append(stripped)
@@ -136,6 +160,7 @@ def markdown_to_html(md_text: str) -> str:
         out.append("<pre><code>" + html.escape("\n".join(code_buf)) + "</code></pre>")
     close_para()
     close_list()
+    close_quote()
     return "\n".join(out)
 
 

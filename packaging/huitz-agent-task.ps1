@@ -1,8 +1,6 @@
-# Huitzilopochtli agent task action (Windows), §17. The HuitzilopochtliAgent
-# scheduled task (registered by huitzilopochtli-agent-win.ps1) runs this each
-# 5-minute cycle: grade once, mirror the report into Public Documents — the
-# Windows analog of the service's ExecStart + sync-report.sh. The shortcut
-# points at that mirror; the Desktop stays forensics-file + shortcuts.
+﻿# Huitzilopochtli agent task action (Windows), §17. Run each 5-minute cycle by
+# the HuitzilopochtliAgent task: grade once, mirror the report into Public
+# Documents — the Windows analog of the service's ExecStart + sync-report.sh.
 
 $ErrorActionPreference = 'Continue'
 $dir = 'C:\ProgramData\huitzilopochtli'
@@ -13,9 +11,11 @@ $config = Join-Path $dir 'agent_config.json'
 # the C:\Program* entries are fallbacks for boxes sealed before the move.
 $pyExe = $null
 foreach ($cand in @((Get-Command python -ErrorAction SilentlyContinue).Source,
-                    'C:\Python312\python.exe',
+                    'C:\Python312\python.exe', 'C:\Program Files\Python312\python.exe',
                     'C:\Program\python.exe', 'C:\Program1\python.exe')) {
-    if ($cand -and (Test-Path $cand)) { $pyExe = $cand; break }
+    if ($cand -and ($cand -notmatch 'WindowsApps') -and (Test-Path -LiteralPath $cand)) {
+        $pyExe = $cand; break
+    }
 }
 if ($pyExe) {
     & $pyExe (Join-Path $dir 'agent.pyz') $config

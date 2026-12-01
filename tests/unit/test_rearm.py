@@ -31,10 +31,6 @@ def _write_config(tmp_path, identity_path):
 
 
 def test_reset_identity_removes_enrolled_marker(tmp_path):
-    # BUG-R1: --reset-identity removed identity + queue but NOT the `.enrolled`
-    # marker, so the regenerated box_id/keypair skipped /enroll on next boot
-    # and was rejected by the engine with 403 "unknown box" forever. reset
-    # identity must clear the marker too.
     identity_path = tmp_path / "identity"
     identity_path.write_bytes(b"fake identity")
     (tmp_path / "identity.enrolled").write_bytes(b"1")
@@ -52,8 +48,6 @@ def test_reset_identity_removes_enrolled_marker(tmp_path):
 
 
 def test_rearm_without_reset_identity_preserves_marker(tmp_path):
-    # Default rearm (a same-session retry) must NOT rotate identity: the
-    # identity file and its .enrolled marker are preserved.
     identity_path = tmp_path / "identity"
     identity_path.write_bytes(b"fake identity")
     (tmp_path / "identity.enrolled").write_bytes(b"1")
@@ -67,9 +61,6 @@ def test_rearm_without_reset_identity_preserves_marker(tmp_path):
 
 
 def test_rearm_removes_score_baseline(tmp_path):
-    # The score baseline (agent/notify.py) lives next to the cached report;
-    # leaving it behind would make the first post-rearm grade look like a
-    # gain/loss against a stale session and fire a spurious alert.
     (tmp_path / "score_state.json").write_text('{"total": 50}')
     config_path = _write_config(tmp_path, tmp_path / "identity")
 
@@ -87,9 +78,6 @@ def test_rearm_reports_missing_score_baseline(tmp_path):
 
 
 def test_rearm_removes_report_snapshot(tmp_path):
-    # The CLI snapshot (agent/snapshot.py report.json) lives next to the
-    # cached report; `huitz score` renders whatever snapshot it finds, so a
-    # survivor here would keep showing the dead session's grade.
     (tmp_path / "report.json").write_text('{"snapshot_version": 1}')
     config_path = _write_config(tmp_path, tmp_path / "identity")
 

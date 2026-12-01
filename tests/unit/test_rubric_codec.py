@@ -17,7 +17,7 @@ def test_encoded_is_ascii_without_plaintext():
     rubric = {"entries": [{"id": "ssh-root-login-disabled",
                            "display": "Root login is disabled"}]}
     raw = rubric_codec.encode_rubric(rubric)
-    raw.decode("ascii")  # base64 -> safe to cat anywhere
+    raw.decode("ascii")
     for needle in (b"ssh-root-login", b"Root login", b'"entries"', b"{"):
         assert needle not in raw
 
@@ -41,6 +41,5 @@ def test_deterministic_encoding():
     """Same input, same bytes -- re-installs don't churn the on-box file."""
     rubric = {"b": 2, "a": 1}
     assert rubric_codec.encode_rubric(rubric) == rubric_codec.encode_rubric(rubric)
-    # Key order is canonicalized.
     assert rubric_codec.encode_rubric(rubric) == rubric_codec.encode_rubric(
         json.loads(json.dumps(rubric)))

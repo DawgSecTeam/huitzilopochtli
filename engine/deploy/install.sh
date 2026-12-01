@@ -68,7 +68,7 @@ HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD=${HUITZ_WORKSHOP_ADMIN_PASSWORD:-}
 # (manual join), but you want both.
 HUITZILOPOCHTLI_WORKSHOP_SECRET=${HUITZ_WORKSHOP_SECRET:-}
 HUITZILOPOCHTLI_SWEEP_INTERVAL_S=${HUITZ_SWEEP_INTERVAL_S:-15}
-HUITZILOPOCHTLI_PUBLIC_URL=${HUITZ_PUBLIC_URL:-http://127.0.0.1:8080}
+HUITZILOPOCHTLI_PUBLIC_URL=${HUITZ_PUBLIC_URL:-}
 HUITZILOPOCHTLI_POOLS_FILE=$ETC_DIR/pools.yaml
 # Optional override for the scenario source folder (default: <app dir>/boxes).
 #HUITZILOPOCHTLI_BOXES_DIR=/opt/huitzilopochtli/engine/boxes
@@ -105,7 +105,7 @@ systemctl enable --now huitzilopochtli-engine.service
 systemctl enable --now huitzilopochtli-backup.timer
 
 ufw allow 22/tcp >/dev/null || true
-ufw allow 8080/tcp >/dev/null || true
+ufw allow "${HUITZ_PORT:-8080}/tcp" >/dev/null || true
 ufw --force enable >/dev/null || true
 
 sleep 1

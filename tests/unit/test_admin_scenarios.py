@@ -85,7 +85,6 @@ def test_broken_box_is_reported_and_skipped(tmp_path, monkeypatch):
     (boxes / "broken").mkdir()
     (boxes / "broken" / "scenario.yaml").write_text("{not: [valid")
     (boxes / "unbuildable").mkdir()
-    # A string version fails record validation (must be a non-negative int).
     (boxes / "unbuildable" / "scenario.yaml").write_text(_ranked_yaml("Bad", "2"))
     rows = scenario_mod.list_admin_scenarios()
     assert [(n, v) for n, v, _src in rows] == [("Good", 1)]
@@ -132,7 +131,6 @@ def test_sync_mirrors_folder_and_purges_other_versions(tmp_path, monkeypatch):
     (boxes / "alpha").mkdir()
     (boxes / "alpha" / "scenario.yaml").write_text(_ranked_yaml("Demo", 2))
     store = _store(tmp_path)
-    # A stale upload of an older version, plus an orphan scenario.
     scenario_mod.save_scenario_record(
         store, {"schema_version": SCHEMA_VERSION, "scenario_name": "Demo",
                 "scenario_version": 1, "entries": []}, {}, [])
@@ -144,18 +142,13 @@ def test_sync_mirrors_folder_and_purges_other_versions(tmp_path, monkeypatch):
 
     assert errors == []
     assert store.get_scenario("Demo", 2) is not None
-    assert store.get_scenario("Demo", 1) is None  # stale version purged
-    assert store.get_scenario("Orphan", 3) is None  # undeclared name purged
+    assert store.get_scenario("Demo", 1) is None
+    assert store.get_scenario("Orphan", 3) is None
 
 
 def test_sync_keeps_a_version_a_live_competition_still_serves(tmp_path,
                                                               monkeypatch):
-    """A version bump must not strand a run that is already under way.
-
-    Several competitions can be live at once; create/start/rerun still refuse
-    a non-current version, but the serving cache holds the pinned one until
-    that competition ends.
-    """
+    """A version bump must not strand a run that is already under way."""
     boxes = _boxes(tmp_path, monkeypatch)
     (boxes / "alpha").mkdir()
     (boxes / "alpha" / "scenario.yaml").write_text(_ranked_yaml("Demo", 2))
@@ -193,8 +186,6 @@ def test_sync_keeps_last_good_record_for_a_broken_box(tmp_path, monkeypatch):
     (boxes / "alpha" / "scenario.yaml").write_text(_ranked_yaml("Demo", 1))
     store = _store(tmp_path)
     assert scenario_mod.sync_box_scenarios(store) == []
-    # The author breaks the file mid-edit: the name is still declared, so the
-    # last good record stays servable and the error surfaces on the picker.
     (boxes / "alpha" / "scenario.yaml").write_text("scenario: {broken")
     errors = scenario_mod.sync_box_scenarios(store)
     assert any("broken" in e for e in errors)

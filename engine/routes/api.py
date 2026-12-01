@@ -1,0 +1,195 @@
+"""Machine-to-machine JSON API routes (/join, /enroll, /checkin, admin API)."""
+import dataclasses
+import enum
+import json
+import math
+import secrets
+import sys
+import time
+
+from common.schema import Bundle
+from engine import checkin, competition, enrollment, scenario as scenario_mod
+from engine.checkin import CheckinError, handle_checkin
+from engine.enrollment import EnrollError, handle_enroll
+
+
+def _jsonable(obj):
+    """Turn dataclasses / enums into JSON-serializable primitives."""
+    if isinstance(obj, enum.Enum):
+        return obj.value
+    if dataclasses.is_dataclass(obj):
+        return {k: _jsonable(v) for k, v in dataclasses.asdict(obj).items()}
+    if isinstance(obj, list):
+        return [_jsonable(i) for i in obj]
+    if isinstance(obj, dict):
+        return {k: _jsonable(v) for k, v in obj.items()}
+    return obj
+
+
+class ApiRoutesMixin:
+    """Wire-protocol and admin JSON API endpoints."""
+
+    def _handle_admin_upload_scenario(self):
+        """JSON-only scenario import, kept for tooling; uploads only seed the serving
+        cache (the admin picker lists the box folder exclusively)."""
+        ok, status, msg = self._admin_authorized()
+        if not ok:
+            self._send_json(status, {"error": msg})
+            return
+        try:
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                raise ValueError("body must be an object")
+            rubric = body["rubric"]
+            adversary = body.get("adversary", {})
+            if not isinstance(rubric, dict):
+                raise ValueError("rubric must be an object")
+            if not isinstance(adversary, dict):
+                raise ValueError("adversary must be an object")
+            scenario_name = rubric["scenario_name"]
+            scenario_version = rubric["scenario_version"]
+        except Exception:
+            self._send_json(
+                400,
+                {"error": "malformed body; expected engine_record.json shape "
+                          "{rubric: {..., scenario_name, scenario_version}, "
+                          "adversary: {...}}"},
+            )
+            return
+        errors = scenario_mod.validate_scenario_record(
+            rubric, adversary, body.get("services", []), body.get("pool"))
+        if errors:
+            self._send_json(400, {"error": "invalid scenario record", "details": errors})
+            return
+        try:
+            services = body.get("services", [])
+            pool = body.get("pool")
+            scenario_mod.save_scenario_record(self.store, rubric, adversary,
+                                              services,
+                                              pool if isinstance(pool, dict) and pool
+                                              else None)
+        except Exception:
+            print("ERROR: could not persist scenario record", file=sys.stderr)
+            self._send_json(500, {"error": "could not persist scenario record"})
+            return
+        self._send_json(200, {"ok": True, "scenario_name": scenario_name,
+                              "scenario_version": scenario_version})
+
+
+    def _handle_join(self):
+        try:
+            body = self._read_json_body()
+        except Exception:
+            self._send_json(400, {"error": "malformed JSON body"})
+            return
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "malformed JSON body"})
+            return
+        sig = self._sig_header()
+        if self._box_header_mismatches(body.get("box_id")):
+            self._send_json(400, {"error": "X-HUITZILOPOCHTLI-Box does not match body box_id"})
+            return
+        status, payload = competition.handle_join(
+            self.store, body, sig, self.server_secret,
+            next_checkin_s=self.next_checkin_s)
+        if status == 200:
+            self.store.add_audit("system", "box_join", details_json=json.dumps(
+                {"box_id": body.get("box_id"), "player_id": payload.get("player_id")}),
+                remote_addr=self.client_address[0] if self.client_address else None)
+        else:
+            print(f"join rejected ({status}): box={body.get('box_id')!r} "
+                  f"scenario={body.get('scenario_name')!r} "
+                  f"error={payload.get('error')!r}", flush=True)
+        self._send_json(status, payload)
+
+    def _handle_enroll(self):
+        try:
+            body = self._read_json_body()
+        except Exception:
+            self._send_json(400, {"error": "malformed JSON body"})
+            return
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "malformed JSON body"})
+            return
+        sig = self._sig_header()
+        if self._box_header_mismatches(body.get("box_id")):
+            self._send_json(400, {"error": "X-HUITZILOPOCHTLI-Box does not match body box_id"})
+            return
+        try:
+            result = enrollment.handle_enroll(
+                self.store, body, sig, next_checkin_s=self.next_checkin_s)
+        except EnrollError as e:
+            self._send_json(e.status_code, {"error": e.message})
+            return
+        self._send_json(200, result)
+
+    def _handle_checkin(self):
+        try:
+            body = self._read_json_body()
+        except Exception:
+            self._send_json(400, {"error": "malformed JSON body", "last_seq": None})
+            return
+        try:
+            bundle = Bundle.from_dict(body)
+        except Exception:
+            self._send_json(400, {"error": "malformed bundle", "last_seq": None})
+            return
+        sig = self._sig_header()
+        if self._box_header_mismatches(bundle.box_id):
+            self._send_json(
+                400, {"error": "X-HUITZILOPOCHTLI-Box does not match body box_id",
+                      "last_seq": None},
+            )
+            return
+
+        try:
+            response = handle_checkin(
+                self.store, bundle, sig, None, self.server_secret, None,
+                next_checkin_s=self.next_checkin_s,
+            )
+        except CheckinError as e:
+            self._send_json(
+                e.status_code, {"error": e.message, "last_seq": e.last_seq}
+            )
+            return
+        except Exception as e:
+            # The 500 body stays generic: the exception text can carry rubric
+            # content (§2.4).
+            print(f"ERROR: check-in for box {bundle.box_id!r} failed: {e!r}",
+                  file=sys.stderr)
+            self._send_json(
+                500, {"error": "internal error during check-in", "last_seq": None}
+            )
+            return
+        self._send_json(200, response)
+
+    def _handle_admin_create_token(self):
+        ok, status, msg = self._admin_authorized()
+        if not ok:
+            self._send_json(status, {"error": msg})
+            return
+        try:
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                raise ValueError("body must be an object")
+            scenario_name = body["scenario_name"]
+            if not isinstance(scenario_name, str) or not scenario_name.strip():
+                raise ValueError("scenario_name must be a non-empty string")
+            ttl_s = body.get("ttl_s", 3600)
+            # json.loads accepts NaN/Infinity: Infinity would mint a token that
+            # never expires, NaN would break the NOT NULL insert.
+            if (isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float))
+                    or not math.isfinite(ttl_s) or ttl_s <= 0):
+                raise ValueError("ttl_s must be a positive finite number")
+            expires_at = time.time() + ttl_s
+        except Exception:
+            self._send_json(400, {"error": "malformed body; expected {scenario_name, ttl_s?: number}"})
+            return
+        token = secrets.token_urlsafe(32)
+        self.store.create_token(token, scenario_name, expires_at)
+        self._send_json(
+            200, {"token": token, "scenario_name": scenario_name, "expires_at": expires_at}
+        )
+
+
+

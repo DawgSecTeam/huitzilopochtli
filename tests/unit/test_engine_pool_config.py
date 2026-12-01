@@ -80,13 +80,7 @@ def test_scan_uses_the_per_box_pool_map(tmp_path, monkeypatch):
 
 def test_scan_reports_an_unset_placeholder_as_an_unusable_scenario(
         tmp_path, monkeypatch):
-    """An unresolvable pool marks the scenario unusable -- it does not delete it.
-
-    The scan used to drop the box from the folder pass entirely, which turned
-    the admin picker into a 400 and made the API claim the box folder held no
-    such scenario. Now the scenario is listed, its pool is None, and the
-    reason rides on it so the page can say what to fix.
-    """
+    """An unresolvable pool marks the scenario unusable -- it does not delete it."""
     root = tmp_path / "boxes"
     root.mkdir()
     _box(root)
@@ -103,7 +97,7 @@ def test_scan_reports_an_unset_placeholder_as_an_unusable_scenario(
     assert found and "Pool Box" in found
     version, _path, record = found["Pool Box"]
     assert version == 1
-    assert record[3] is None  # pool unusable: nothing to clone from
+    assert record[3] is None
     problem = scenario.pool_problem("Pool Box")
     assert problem and "unset environment variable" in problem
 
@@ -123,12 +117,7 @@ def test_malformed_pool_map_is_a_scan_error(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
 def test_unreadable_pool_map_says_who_must_read_it(tmp_path, monkeypatch):
-    """A root-owned 0600 pools file must name the readable-by problem.
-
-    The engine runs as an unprivileged user; when the file exists but that
-    user cannot read it, the error has to say so -- a bare errno left
-    operators staring at a perfectly valid file.
-    """
+    """A root-owned 0600 pools file must name the readable-by problem."""
     root = tmp_path / "boxes"
     root.mkdir()
     _box(root)
@@ -146,12 +135,7 @@ def test_unreadable_pool_map_says_who_must_read_it(tmp_path, monkeypatch):
 
 
 def test_stamp_moves_on_mode_and_owner_changes(tmp_path, monkeypatch):
-    """chmod/chown move neither mtime nor size -- the stamp must see them.
-
-    An unreadable-chmod of the pools file mid-run is the real deployment
-    failure; the scan cache only revalidates when source_stamp() moves, so
-    mode and owner have to ride the key.
-    """
+    """chmod/chown move neither mtime nor size -- the stamp must see them."""
     pools = _pools(tmp_path, {"Pool Box": {
         "template_vm_id": 4242, "template_vm_access_method": "ssh",
         "template_vm_username": "u", "template_vm_password": "p",

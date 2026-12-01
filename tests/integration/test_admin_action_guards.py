@@ -90,12 +90,8 @@ def test_unknown_admin_verbs_are_refused_without_audit(tmp_path):
                                  {}, auth)
             assert status == 400, (verb, status, body)
             assert "unknown competition action" in body, (verb, body)
-        assert _audit_rows(db) == before  # refused verbs write no audit row
+        assert _audit_rows(db) == before
 
-        # "open-join" used to be in the bogus list above: close-join had no
-        # counterpart, so a competition closed too early could never accept
-        # joins again. It is a real verb now (see
-        # test_ranked_general_use_gaps.test_open_join_verb_restores_join_open).
         status, body = _http("POST",
                              base + f"/admin/api/competitions/{comp_id}/close-join",
                              {}, auth)
@@ -105,11 +101,10 @@ def test_unknown_admin_verbs_are_refused_without_audit(tmp_path):
                              {}, auth)
         assert status == 200, body
         assert json.loads(body)["competition"]["join_open"] is True
-        before = _audit_rows(db)  # the toggles above did write rows
+        before = _audit_rows(db)
 
-        # Same guard on the player side.
         status, body = _http("POST", base + "/admin/players/nope/teleport", {}, auth)
-        assert status == 404, body  # unknown player answers 404 first
+        assert status == 404, body
         assert _audit_rows(db) == before
     finally:
         proc.terminate()
@@ -117,11 +112,9 @@ def test_unknown_admin_verbs_are_refused_without_audit(tmp_path):
 
 
 def test_disqualify_keeps_the_box_and_remove_releases_it(tmp_path):
-    """§7.1 (boss directive): disqualification is a board exclusion, not an
-    eviction -- no release fires, the audit row records that the player
-    keeps playing, and Reinstate walks them back onto the board. Remove is
-    the only verb that hands the VM back (exactly once, this player's uid).
-    """
+    """§7.1 (boss directive): disqualification is a board exclusion, not an eviction -- no
+    release fires, the audit row records that the player keeps playing, and Reinstate walks
+    them back onto the board."""
     import http.client
     import urllib.parse
     proc, base, db = _engine(tmp_path)
@@ -142,16 +135,11 @@ def test_disqualify_keeps_the_box_and_remove_releases_it(tmp_path):
         assert resp.status == 303
         conn.close()
 
-        # The claim finishes after the join response; wait for the uid.
         player = _wait_db(db, "SELECT * FROM players WHERE display_name=?",
                           ("Cheater",), "claim_uid")
         assert player["claim_uid"]
         pid = player["player_id"]
 
-        # §7.1 speaks to a seat with a box and a clock: stamp the bind (the
-        # state `huitz join` writes) before exercising the admin verbs --
-        # disqualify is refused for a seat that never bound one, and
-        # reinstating such a seat used to fabricate a running status.
         bconn = sqlite3.connect(db)
         bconn.execute(
             "INSERT INTO boxes (box_id, public_key, scenario_name, "
@@ -168,7 +156,6 @@ def test_disqualify_keeps_the_box_and_remove_releases_it(tmp_path):
         releases_before = sum(1 for r in _Workshop.requests
                               if r[0] == "/api/release")
 
-        # Disqualify: status flips, nothing is released, audit says so.
         status, body = _http("POST",
                              base + f"/admin/players/{pid}/disqualify", {}, auth)
         assert status == 200, body
@@ -193,7 +180,6 @@ def test_disqualify_keeps_the_box_and_remove_releases_it(tmp_path):
         assert json.loads(audit["details_json"]) == {"released_vm": False,
                                                      "keeps_playing": True}
 
-        # Reinstate: the run was never stopped, so it resumes ranked play.
         status, body = _http("POST", base + f"/admin/players/{pid}/reinstate",
                              {}, auth)
         assert status == 200, body
@@ -202,12 +188,10 @@ def test_disqualify_keeps_the_box_and_remove_releases_it(tmp_path):
         assert json.loads(audit["details_json"]) == {"released_vm": False,
                                                      "keeps_playing": False}
 
-        # Reinstate is only for the disqualified.
         status, _ = _http("POST", base + f"/admin/players/{pid}/reinstate",
                           {}, auth)
         assert status == 409
 
-        # Disqualify again, then Remove: the box hands back exactly once.
         status, _ = _http("POST", base + f"/admin/players/{pid}/disqualify",
                           {}, auth)
         assert status == 200
@@ -216,7 +200,6 @@ def test_disqualify_keeps_the_box_and_remove_releases_it(tmp_path):
         assert status == 200, body
         releases = [r for r in _Workshop.requests if r[0] == "/api/release"]
         assert len(releases) == releases_before + 1, _Workshop.requests
-        # the release carried THIS player's claim uid
         assert releases[-1][2].get("uid") == player["claim_uid"]
         row, audit = _row_and_audit("player_remove")
         assert row["status"] == "removed"
@@ -225,8 +208,6 @@ def test_disqualify_keeps_the_box_and_remove_releases_it(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
-
-
 
 
 def test_release_box_destroys_the_run_vm_without_tombstoning(tmp_path):
@@ -255,14 +236,10 @@ def test_release_box_destroys_the_run_vm_without_tombstoning(tmp_path):
         assert resp.status == 303
         conn.close()
 
-        # The claim finishes after the join response; wait for the uid.
         player = _wait_db(db, "SELECT * FROM players WHERE display_name=?",
                           ("Gone",), "claim_uid")
         assert player["claim_uid"]
         pid = player["player_id"]
-        # release_box is for a held, bound box (a bound run); the join flow
-        # alone leaves the claim unbound until the agent joins, so bind the
-        # box the way the agent would (bind starts the player's run clock).
         now = time.time()
         sconn = sqlite3.connect(db)
         sconn.execute(
@@ -291,14 +268,13 @@ def test_release_box_destroys_the_run_vm_without_tombstoning(tmp_path):
             "ORDER BY ts DESC LIMIT 1",
             ("player_release_box", pid)).fetchone()
         sconn.close()
-        assert row["status"] == "running"       # not tombstoned
-        assert row["box_id"] == "box-gone"      # history survives the release
+        assert row["status"] == "running"
+        assert row["box_id"] == "box-gone"
         assert row["claim_uid"] is None and row["claim_url"] is None
         assert row["box_released_at"] is not None
         assert json.loads(audit["details_json"]) == {"released_vm": True,
                                                      "keeps_playing": False}
 
-        # Nothing left to release: a second call refuses.
         status, body = _http("POST", base + f"/admin/players/{pid}/release_box",
                              {}, auth)
         assert status == 409, body

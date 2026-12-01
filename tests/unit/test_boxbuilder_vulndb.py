@@ -57,7 +57,6 @@ def test_run_vulndb_cli_accepts_pretty_printed_json(monkeypatch, tmp_path):
 
 
 def test_resolve_vulndb_cli_dir_missing_raises(monkeypatch, tmp_path):
-    # Point VULNDB_CLI_DIR at an empty dir so neither candidate matches.
     monkeypatch.setenv("VULNDB_CLI_DIR", str(tmp_path / "nope"))
     with pytest.raises(vulndb.VulndbError, match="vulndb-cli repo not found"):
         vulndb.resolve_vulndb_cli_dir()
@@ -93,8 +92,8 @@ def test_ensure_vuln_seeds_only_selected_and_idempotent(fake_vulndb):
     selected = [
         "insecure-file-mode",
         {"name": "passwordless-sudo", "vars": {"unused": "test"}},
-        "passwordless-sudo",  # duplicate request is only ensured once
-        "not-a-bundled-seed",  # existing/shared catalog names are untouched here
+        "passwordless-sudo",
+        "not-a-bundled-seed",
     ]
     assert vulndb.ensure_vuln_seeds(base_url, selected) == [
         "insecure-file-mode", "passwordless-sudo",
@@ -187,7 +186,7 @@ def test_ensure_attachment_uploads_and_returns_content_addressed_filename(fake_v
 
     filename = vulndb.ensure_attachment(base_url, config, str(f))
     assert filename.endswith("-wallpaper.png")
-    assert len(filename.split("-", 1)[0]) == 16  # sha256[:16] prefix
+    assert len(filename.split("-", 1)[0]) == 16
 
 
 def test_ensure_attachment_idempotent_same_content(fake_vulndb, tmp_path):
@@ -197,8 +196,6 @@ def test_ensure_attachment_idempotent_same_content(fake_vulndb, tmp_path):
     f.write_bytes(b"identical bytes")
 
     filename1 = vulndb.ensure_attachment(base_url, config, str(f))
-    # Re-fetch the row (as boxbuilder/theme.py would across compiles) so the second call
-    # sees the attachment the first call just created.
     refreshed = vulndb.list_configurations(base_url)
     row = [c for c in refreshed if c["name"] == "theme-wallpaper"][0]
     filename2 = vulndb.ensure_attachment(base_url, row, str(f))

@@ -1,11 +1,8 @@
-# Periodic re-grade for honor-mode boxes only: the honor agent runs once and
-# exits, and the service's Restart=on-failure does not restart a clean exit
-# (see huitzilopochtli-agent.service), so without this timer report.html
-# would stay an install-time snapshot — report.html's meta-refresh
-# (architecture.md §13) expects exactly these periodic rewrites. Ranked's
-# agent already loops forever; install_init() enables this only for honor.
-# OnUnitActiveSec is deliberately short: re-grading is cheap local checks,
-# and a fix should show up on the report within about a minute.
+# Periodic re-grade for honor-mode boxes only (install_init enables it only for
+# honor; ranked loops forever). Honor grades once and exits, and
+# Restart=on-failure does not restart a clean exit — without this timer
+# report.html stays an install-time snapshot, but its meta-refresh (§13)
+# expects these rewrites. OnUnitActiveSec is short: re-grading is cheap.
 
 [Unit]
 Description=Periodic re-grade for the Huitzilopochtli scoring agent (honor mode)

@@ -1,5 +1,5 @@
 # Development/test dependencies only. The shipped agent (`agent/` + `common/`)
-# remains stdlib-only; engine adds stdlib sqlite3.
+# remains stdlib-only (plus vendored Ed25519); engine adds stdlib sqlite3 + PyYAML.
 pytest>=8.0
 PyYAML>=6.0
 requests>=2.31

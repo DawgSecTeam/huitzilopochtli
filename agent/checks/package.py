@@ -1,7 +1,6 @@
 """`package` check type. See architecture.md §9.2, §9.3.
 
-collect_params: {"package": str}.
-Evidence.raw shape: {"installed": bool, "version": str | None}.
+collect_params: {"package": str}. Evidence.raw: {"installed", "version"}.
 """
 import time
 

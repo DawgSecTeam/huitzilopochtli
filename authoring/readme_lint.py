@@ -1,8 +1,7 @@
 """Readme spoiler lint: keeps the player-facing handbook off the answer key.
 
-Runs at compile time (authoring/compile.py) and returns (errors, warnings):
-forensics answers always error, tier-5 findings error only in ranked builds,
-lesser leaks warn. Writing rules: HANDBOOK_GUIDE.md. A net, not a judge.
+Runs at compile time and returns (errors, warnings): forensics answers always
+error, tier-5 findings error only in ranked builds, lesser leaks warn.
 """
 import html as _html
 import re
@@ -208,7 +207,6 @@ def _mutation_commands(readme_text: str) -> list:
 _WIN_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s'\"`|<>*:]+(?:\\[^\s'\"`|<>*:]+)+")
 _POSIX_PATH_RE = re.compile(r"/[\w.@+-]+(?:/[\w.@+-]+){2,}")
 
-# Canonical OS locations a handbook may legitimately name.
 _GENERIC_PATHS = {
     "c:\\windows\\sysvol",
     "c:\\windows\\sysvol\\domain\\policies",
@@ -350,7 +348,7 @@ def _planted_identifiers(parsed: dict, readme_norm: str) -> list:
             if isinstance(value, str):
                 flag(value, f"collect.{key} of {cid}")
         expect = check.get("expect") or {}
-        if expect.get("user_absent"):
+        if expect.get("user_absent") or expect.get("tag") == "user_absent":
             flag(str(expect.get("username", "")), f"expect.username of {cid}")
         solution = check.get("solution")
         items = solution if isinstance(solution, list) else ([solution] if solution else [])
@@ -368,7 +366,7 @@ def _end_state_paraphrases(parsed: dict, readme_norm: str) -> list:
     findings = []
     seen = set()
     for check in parsed.get("checks") or []:
-        display = check.get("display")
+        display = check.get("_ranked_title") or check.get("display")
         if not isinstance(display, str):
             continue
         words = _norm(_DIFFICULTY_PREFIX_RE.sub("", display)).split()
@@ -424,11 +422,12 @@ def _prose_mutations(readme_text: str) -> list:
         if _FENCE_RE.match(line):
             in_fence = not in_fence
             continue
-        if in_fence or _INLINE_SPAN_RE.search(line):
+        if in_fence:
             continue
-        if _PROSE_MUTATION_EXCLUSION_RE.search(line):
+        stripped_spans = _INLINE_SPAN_RE.sub("item", line)
+        if _PROSE_MUTATION_EXCLUSION_RE.search(line) or _PROSE_MUTATION_EXCLUSION_RE.search(stripped_spans):
             continue
-        if _PROSE_MUTATION_RE.search(line):
+        if _PROSE_MUTATION_RE.search(stripped_spans):
             findings.append(
                 f"readme leak: prose fix instruction in the handbook: {line.strip()[:80]!r} "
                 "— the handbook teaches inspection, not fixes"

@@ -86,12 +86,7 @@ def _player_row(db, name):
 
 
 def test_join_seats_the_cookie_before_provisioning(tmp_path):
-    """A slow pool must not hold the join response (and its cookie) hostage.
-
-    The regression: provisioning ran inside the POST, so a cold portal
-    outlasted the browser and the seat was born unreachable. The response now
-    returns immediately with the cookie; the claim finishes afterwards.
-    """
+    """A slow pool must not hold the join response (and its cookie) hostage."""
     try:
         proc, base, db, auth = _setup(tmp_path)
         _create_and_start(base, auth)
@@ -108,25 +103,21 @@ def test_join_seats_the_cookie_before_provisioning(tmp_path):
         # ahead of it (pool provision answers fast; only the claim waits).
         assert took < 2.0, f"join POST waited for provisioning ({took:.2f}s)"
 
-        # The public competition page names the waiting seat while the VM is
-        # still being prepared, instead of looking like it never joined.
         status, page = _http("GET", f"{base}/c/{SLUG}")
         assert status == 200 and "1 waiting for a VM" in page, page[:400]
         status, body = _http(
             "GET", f"{base}/api/public/competitions/{SLUG}")
         assert json.loads(body)["waiting_count"] == 1
 
-        # The run dashboard (the join's redirect target) knows the seat by
-        # cookie only, and says provisioning retries in the background.
         status, page = _http("GET", base + "/", headers={"Cookie": cookie})
         assert status == 200 and "will appear here automatically" in page
 
         _Workshop.claim_delay = 0.0
         row = _player_row(db, "Slow")
         state = _wait_claim_url(base, row["player_id"],
-                                "http://portal.example/r/u1")
+                                "http://portal.example/r/u1",
+                                headers={"Cookie": cookie})
         assert state["box_bound"] is False
-        # Same dashboard now surfaces the ready link.
         status, page = _http("GET", base + "/", headers={"Cookie": cookie})
         assert status == 200 and "Open my VM" in page
     finally:
@@ -144,15 +135,14 @@ def test_seat_recovery_relinks_a_lost_browser(tmp_path):
     try:
         _create_and_start(base, auth)
         port = _port(base)
-        resp, _lost = _join(port, "Ada")  # the cookie never lands in reality
+        resp, _lost = _join(port, "Ada")
         assert resp.status == 303
         row = _player_row(db, "Ada")
         assert row is not None
         _wait_claim_url(base, row["player_id"],
-                        "http://portal.example/r/u1")
+                        "http://portal.example/r/u1",
+                        headers=auth)
 
-        # Re-joining from the cookie-less browser names the held seat and
-        # offers the recovery form (name prefilled, distinct action).
         status, page, _ = _post_form(port, f"/c/{SLUG}/join", {"name": "Ada"})
         assert status == 409, page[:300]
         assert "already reserved in Rec Comp" in page
@@ -160,14 +150,12 @@ def test_seat_recovery_relinks_a_lost_browser(tmp_path):
         assert f'action="/c/{SLUG}/recover"' in page
         assert 'value="Ada"' in page
 
-        # Recovery re-binds the cookie to the SAME seat (no second slot) and
-        # the dashboard comes back with the VM link.
         status, _body, headers = _post_form(
             port, f"/c/{SLUG}/recover", {"name": "Ada", "recover": "1"})
         assert status == 303, _body[:300]
         assert headers.get("location") == "/"
         cookie = (headers.get("set-cookie") or "").split(";", 1)[0]
-        assert cookie == f"huitz_player={row['player_id']}", cookie
+        assert cookie.startswith(f"huitz_player={row['player_id']}."), cookie
         status, page = _http("GET", base + "/", headers={"Cookie": cookie})
         assert status == 200 and "You're in Rec Comp" in page
         assert "Open my VM" in page
@@ -188,12 +176,7 @@ def test_seat_recovery_relinks_a_lost_browser(tmp_path):
 
 
 def test_seat_recovery_never_takes_over_a_live_run(tmp_path):
-    """"Only an invited (never-bound) seat is recoverable by name.
-
-    A name alone must never reattach a running box: that seat sits out the
-    recovery path (the organizer frees it), and the 409 page stops offering
-    the affordance.
-    """
+    """"Only an invited (never-bound) seat is recoverable by name."""
     proc, base, db, auth = _setup(tmp_path)
     try:
         _create_and_start(base, auth)
@@ -219,18 +202,15 @@ def test_seat_recovery_never_takes_over_a_live_run(tmp_path):
         })
         assert status == 200, body
 
-        # The live seat: the join form names it but offers no recovery.
         status, page, _ = _post_form(port, f"/c/{SLUG}/join", {"name": "Bob"})
         assert status == 409 and "already reserved in Rec Comp" in page
         assert "/recover" not in page, page[:400]
 
-        # ... and the endpoint itself refuses, history-proof.
         status, _body, headers = _post_form(
             port, f"/c/{SLUG}/recover", {"name": "Bob", "recover": "1"})
         assert status == 403
         assert headers.get("set-cookie") is None
 
-        # Unknown names are indistinguishable from held ones (no leak).
         status, _body, headers = _post_form(
             port, f"/c/{SLUG}/recover", {"name": "Nobody", "recover": "1"})
         assert status == 403

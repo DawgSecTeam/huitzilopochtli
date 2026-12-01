@@ -1,0 +1,269 @@
+:root{--font-sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--font-serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;
+--pad-card:var(--s4) var(--s5);--pad-cell:var(--s2) var(--s3);
+--control:32px;--gap-stack:var(--s4);--margin-trail:var(--s7);--header-h:56px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--font-sans);
+--accent-text:var(--accent-dk);--accent-fill:var(--accent-fill-dk)}
+html[data-theme=light] body{--accent-text:var(--accent-lt);--accent-fill:var(--accent-fill-lt)}
+h1,h2,.brand,.bigscore,.bigtime,.err-code{font-family:var(--font-serif)}
+h1,h2{letter-spacing:-.005em;margin:0}
+h1{font-size:clamp(1.45rem,3vw,1.95rem)}h2{font-size:1.05rem}
+a{color:var(--accent-text);text-decoration:none}a:hover{text-decoration:underline}
+:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+.wrap{max-width:1200px;margin:0 auto;padding:0 var(--s5)}
+main.wrap{display:flex;flex-direction:column;gap:var(--gap-stack);padding:var(--s6) var(--s5) var(--s7)}
+.skip{position:absolute;left:-9999px;top:0;z-index:200}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.skip:focus-visible{left:var(--s2);top:var(--s2);background:var(--surface);border:1px solid var(--line-2);padding:var(--s2) var(--s3);color:var(--ink);font-weight:700;font-size:.8rem;text-transform:uppercase;letter-spacing:.07em;text-decoration:none}
+.top{position:sticky;top:0;z-index:20;background:var(--header);border-bottom:1px solid var(--line-2)}
+.top .wrap{display:flex;align-items:center;justify-content:space-between;gap:var(--s5);min-height:var(--header-h)}
+.brand{font-weight:700;color:var(--ink);font-size:1.08rem}
+nav{display:flex;gap:var(--s5);align-items:center}
+nav form{display:flex}
+/* Every nav entry reserves the same 4px underline slot, so the aria-current
+bar changes nothing about the row's alignment (no baseline jump on active).
+line-height:1 keeps every entry the same box height; the form is flex so the
+logout button skips the anonymous line-box strut that pushed it low. */
+nav a,nav button{color:var(--ink-2);font-weight:600;font-size:.76rem;letter-spacing:.09em;text-transform:uppercase;background:none;border:0;padding:0 0 4px;cursor:pointer;font-family:var(--font-sans);transition:color .12s ease;line-height:1}
+nav a:hover,nav button:hover{color:var(--ink);text-decoration:none}
+nav a[aria-current]{color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent-text)}
+/* Borderless glyph: padding:0 drops the nav underline slot (it carries no
+text), and the 2px nudge matches the text entries' optical center — their own
+4px underline padding rides the glyphs 2px above box center. */
+.icon-btn{display:inline-flex;align-items:center;justify-content:center;width:var(--control);height:var(--control);border:0;border-radius:0;background:transparent;color:var(--ink-2);cursor:pointer;padding:0;position:relative;top:-2px}
+.icon-btn:hover{color:var(--ink)}
+.icon-btn svg{width:1rem;height:1rem}
+html[data-theme=dark] .ic-moon{display:none}html[data-theme=light] .ic-sun{display:none}
+.section-title{margin:var(--s6) 0 calc(-1 * var(--s2));color:var(--muted);font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.12em}
+.hero{padding:var(--s2) 0 0}
+.hero .lede{margin:.35rem 0 0;color:var(--muted);max-width:46rem;font-family:var(--font-serif);font-size:1.02rem}
+.page-head,.page-head-row{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--s4);flex-wrap:wrap;padding:var(--s2) 0 0}
+.title-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.meta{margin:.3rem 0 0;color:var(--muted);font-size:.9rem}
+.actions{display:flex;gap:var(--s2);flex-wrap:wrap}
+/* Header action forms follow the row-action / pre-deploy shape: a captioned
+   field keeps its caption above the input and the button base-aligns with the
+   input, so Extend doesn't drop its button onto a third row beside the plain
+   buttons. */
+.actions form{display:inline-flex;align-items:flex-end;gap:var(--s2)}
+/* Status is a colored dot beside the text it describes; the word rides in the
+hover/focus tooltip (data-tip), so color is never the only signal. */
+.sdot{display:inline-block;width:8px;height:8px;border-radius:50%;position:relative;border:0;padding:0;background:transparent;cursor:help;color:var(--muted)}
+.sdot::before{content:"";display:block;width:100%;height:100%;border-radius:50%;background:currentColor}
+.sdot.ok{color:var(--ok)}.sdot.warn{color:var(--warn)}.sdot.danger{color:var(--danger)}
+.sdot.lg{width:10px;height:10px}
+.sdot:hover::after,.sdot:focus-visible::after,.sdot.show::after{content:attr(data-tip);position:absolute;bottom:calc(100% + 7px);left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;line-height:1;padding:5px 8px;white-space:nowrap;z-index:40;pointer-events:none;border-radius:2px}
+/* Near the viewport top (first table rows under the sticky header) the
+   tooltip flips below the dot instead of clipping; JS toggles .below. */
+.sdot.below:hover::after,.sdot.below:focus-visible::after,.sdot.below.show::after{bottom:auto;top:calc(100% + 7px)}
+.sdot:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+.pname{display:flex;align-items:center;gap:var(--s2);min-width:0}
+/* Admin reads: dot + written-out word, same slot either theme. */
+.stwdot{display:inline-flex;align-items:center;gap:var(--s2);font-size:.72rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-2);white-space:nowrap}
+/* Draft is the one status that asks for attention before anything is
+   happening; the word takes the amber so it survives a scan in light mode. */
+.stwdot.warn .word{color:var(--warn)}
+tr[data-href]{cursor:pointer}
+/* One button height everywhere; importance is the fill color, not size. Every
+button rests on a quiet tint and empties to an outline on hover. */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--s2);height:var(--control);padding:0 14px;background:var(--surface-2);color:var(--ink-2);border:1px solid transparent;border-radius:0;font-family:var(--font-sans);font-weight:700;font-size:11.5px;letter-spacing:.07em;text-transform:uppercase;cursor:pointer}
+.btn:hover{background:transparent;border-color:currentColor;color:var(--ink);text-decoration:none;filter:none}
+.btn.primary{color:var(--accent-text);background:var(--accent-fill)}
+.btn.primary:hover{background:transparent;border-color:var(--accent-text);color:var(--accent-text)}
+.btn.danger{color:var(--danger);background:var(--danger-bg)}
+.btn.danger:hover{background:transparent;border-color:var(--danger);color:var(--danger)}
+.btn.copied{color:var(--ok);border-color:var(--ok);background:transparent}
+.btn:active{transform:translateY(1px)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+/* A refused action (no pool to pre-deploy from) must not look pressable. */
+.btn[disabled],.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn[disabled]:hover,.btn:disabled:hover{background:var(--surface-2);border-color:transparent;color:var(--ink-2)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:0;padding:var(--pad-card)}
+.card.narrow{max-width:640px;margin-left:auto;margin-right:auto}
+.card h1{font-size:1.3rem}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s4);min-height:var(--control);margin-bottom:var(--s3)}
+.card-head .meta{margin:0;white-space:nowrap;font-variant-numeric:tabular-nums}
+.center{text-align:center}
+/* The public leaderboard runs straight on the page ground: a head row and the
+   table, no panel behind them (the column headers carry the only hairline). */
+.board-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--s4);min-height:var(--control);margin-bottom:var(--s2)}
+.board .table-wrap{margin:0}
+.row{display:flex;align-items:center;justify-content:space-between;gap:var(--s4);flex-wrap:wrap}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--s4) var(--s5)}
+.fact{display:flex;flex-direction:column;gap:var(--s1);min-width:0}
+.fact-label{color:var(--muted);font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.09em}
+.fact-value{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.fact.wide{grid-column:1 / -1}
+.table-wrap{overflow-x:auto;margin:calc(-1 * var(--s2)) calc(-1 * var(--s3))}
+table{width:100%;border-collapse:collapse}
+th,td{padding:var(--pad-cell);text-align:left;vertical-align:middle;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.09em;white-space:nowrap;border-bottom:1px solid var(--line-2)}
+th.r,td.r{text-align:right}
+tbody tr:hover td{background:var(--surface-2)}
+tbody tr:last-child td{border-bottom:0}
+td.rank{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+.score{font-weight:700;font-variant-numeric:tabular-nums}
+.score-cell{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.num{font-variant-numeric:tabular-nums}
+.svcs{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.svcs .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.svcs .dot.up{background:var(--ok)}.svcs .dot.down{background:var(--danger)}.svcs .dot.pending{background:var(--muted)}
+.svcs .lbl{color:var(--muted);font-size:.8rem;margin-left:4px;font-variant-numeric:tabular-nums}
+.muted{color:var(--muted)}.small{font-size:.82rem}
+.cd{font-variant-numeric:tabular-nums}
+.input-sm{width:4.5rem}.input-md{width:6rem}
+.demo-h1{font-size:1.6rem}
+.empty{color:var(--muted);text-align:center;padding:var(--pad-card)}
+.inline{display:inline}
+.row-actions{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
+.row-actions form{display:inline-flex}
+.act-sep{width:1px;height:16px;background:var(--line-2);flex:none;margin:0 2px}
+/* Per-row action menu (admin roster): one trigger, forms stack inside. */
+.menu-wrap{position:relative;display:inline-block}
+.menu{position:absolute;right:0;top:calc(100% + 4px);z-index:60;min-width:13rem;background:var(--surface);border:1px solid var(--line-2);padding:var(--s1);display:flex;flex-direction:column;gap:2px}
+.menu[hidden]{display:none}
+.menu form{display:flex}
+.menu .btn{width:100%;justify-content:flex-start}
+.menu .act-sep{width:auto;height:1px;margin:2px 0}
+.joinbox{min-width:220px;display:flex;flex-direction:column;gap:var(--s2);align-items:flex-end;text-align:right}
+.comp-list{display:flex;flex-direction:column;gap:var(--s3)}
+.comp-row{display:flex;align-items:center;justify-content:space-between;gap:var(--s5);flex-wrap:wrap}
+.comp-main{flex:1;min-width:260px}
+.comp-title-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.comp-title-line h2{font-size:1.15rem}
+.comp-title-line h2 a{color:var(--ink)}
+.comp-meta{margin:2px 0 0;color:var(--faint);font-size:.86rem}
+.comp-actions{display:flex;gap:var(--s2);flex-wrap:wrap}
+.stack{display:flex;flex-direction:column;gap:var(--s3)}
+label{display:flex;flex-direction:column;gap:.32rem;color:var(--ink-2);font-weight:600;font-size:.92rem}
+input,select,textarea{background:var(--bg);border:1px solid var(--line-2);border-radius:0;color:var(--ink);font:inherit;width:100%}
+input,select{height:var(--control);padding:0 .6rem}
+textarea{padding:.5rem .6rem}
+input[type=color]{padding:.15rem;width:3.2rem;height:var(--control);cursor:pointer}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--accent-text);outline-offset:1px;border-color:var(--accent-text)}
+.help{color:var(--muted);font-size:.8rem;font-weight:400}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3)}
+/* Full-page admin form: one centered column on the bare page ground — no
+   card, no tint; the terminal action sits on a hairline. */
+.form-page{max-width:46rem;margin:0 auto;width:100%}
+.form-lead{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+.form-cols{grid-template-columns:1fr 1fr 1fr;align-items:start}
+.form-foot{display:flex;justify-content:flex-end;border-top:1px solid var(--line);padding-top:var(--s4)}
+/* The pre-deploy row: caption+input sit in one column, the button base-aligns
+with the input (flex-end, both --control tall), so nothing stacks crooked. */
+.warm-form{display:flex;gap:var(--s2);align-items:flex-end;flex-wrap:wrap}
+.warm-form label.grow{flex:1 1 12rem}
+/* The audit filter row is the same shape as the pre-deploy row; one line so
+the page keeps the button/field baseline without a rule of its own. */
+.filter-form{display:flex;gap:var(--s2);align-items:flex-end;flex-wrap:wrap}
+code{background:var(--surface-2);border-radius:0;padding:.08rem .35rem;font-size:.9em;overflow-wrap:anywhere}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:0;padding:var(--pad-card);overflow:auto}
+pre code{background:none;padding:0}
+.codebox{display:flex;align-items:center;justify-content:center;gap:var(--s3);font-size:1.9rem;letter-spacing:.28em;text-align:center;background:var(--bg);border:1px dashed var(--line-2);border-radius:0;padding:var(--pad-card);font-weight:800;max-width:100%}
+.codebox code{background:none;letter-spacing:inherit;padding:0;overflow-wrap:anywhere}
+.vm-actions{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2)}
+.okmsg{color:var(--ok);background:var(--ok-bg);border:1px solid var(--ok);border-radius:0;padding:.6rem .85rem}
+.warnmsg{color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn);border-radius:0;padding:.6rem .85rem}
+.error{color:var(--danger);background:var(--danger-bg);border:1px solid var(--danger);border-radius:0;padding:.6rem .85rem}
+/* Capacity states users must not miss. */
+.fullnote{display:inline-flex;align-items:center;gap:var(--s2);margin:0;color:var(--warn);background:var(--warn-bg);padding:var(--s2) var(--s3);font-size:.78rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;white-space:nowrap}
+.fullflag{color:var(--warn);font-weight:700;text-transform:uppercase;letter-spacing:.06em;font-size:.82em}
+.stale{color:var(--warn)}
+.ungraded{color:var(--warn);font-size:.78rem;font-weight:600}
+.steps{list-style:none;counter-reset:step;padding:0;margin:0}
+.steps>li{position:relative;padding:0 0 1.7rem 2.7rem;margin:0}
+.steps>li:last-child{padding-bottom:.2rem}
+.steps>li::before{counter-increment:step;content:counter(step);position:absolute;left:0;top:-.1rem;width:1.75rem;height:1.75rem;border-radius:0;background:var(--accent);color:var(--on-accent);font-weight:700;font-size:.9rem;display:flex;align-items:center;justify-content:center;font-family:var(--font-sans)}
+.steps>li:not(:last-child)::after{content:"";position:absolute;left:.85rem;top:1.9rem;bottom:.25rem;width:1px;background:var(--line)}
+.steps h2{font-size:1.02rem}
+/* Admin login owns the viewport: no card, vertically centered, wide type.
+   The header is --header-h tall plus its 1px bottom border. */
+body.login-body main.wrap{min-height:calc(100vh - var(--header-h) - 1px);justify-content:center}
+.login-page{width:100%;max-width:36rem;margin:0 auto}
+.login-page h1{font-size:clamp(2.2rem,5vw,3.1rem);line-height:1.05;margin-bottom:var(--s3)}
+.login-page .stack{gap:var(--s4)}
+.err-card{text-align:center;margin-top:var(--margin-trail)}
+.err-code{font-size:2.4rem;font-weight:800;color:var(--muted);margin:.2rem 0}
+.bigscore{font-size:2.6rem;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.15}
+.bigtime{font-size:1.9rem;font-weight:700;font-variant-numeric:tabular-nums}
+.scoresplit{display:flex;gap:var(--s5);color:var(--muted);font-size:.9rem}
+.me-top{align-items:flex-start}
+.me-right{text-align:right}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:.35rem var(--s5);margin:var(--s3) 0 0;border-top:1px solid var(--line);padding-top:var(--s3)}
+.kv dt{color:var(--muted);font-size:.76rem;text-transform:uppercase;letter-spacing:.06em}.kv dd{margin:0;font-variant-numeric:tabular-nums}
+/* The in-competition main page: the viewport is the run. Two columns use the
+   full width instead of one narrow card floating in empty space. */
+.home-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--s5);flex-wrap:wrap;padding:var(--s2) 0 0}
+.home-hero h1{font-size:clamp(2rem,4.5vw,3.2rem);line-height:1.05}
+.home-hero .meta{font-size:.95rem}
+.home-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(300px,.8fr);gap:var(--s4);align-items:start}
+.home-col{display:flex;flex-direction:column;gap:var(--s4);min-width:0}
+.home-card{padding:var(--s5)}
+.home-card h2{font-size:1.15rem}
+.stat-big{font-size:clamp(3rem,7vw,5.2rem);font-weight:800;font-variant-numeric:tabular-nums;line-height:1;font-family:var(--font-serif)}
+.stat-clock{font-size:clamp(2.1rem,4.5vw,3.4rem);font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1;font-family:var(--font-serif)}
+.home-actions{display:flex;gap:var(--s2);flex-wrap:wrap;margin-top:var(--s3)}
+.home-board{grid-column:1 / -1}
+/* Per-service last-10-ticks strip: name, oldest->newest dots, current state. */
+.svc-history{display:flex;flex-direction:column;gap:2px}
+.svc-history-row{display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap;padding:.45rem 0;border-bottom:1px solid var(--line)}
+.svc-history-row:last-child{border-bottom:0}
+.svc-history-name{flex:1 1 170px;min-width:0;font-weight:600;overflow-wrap:anywhere}
+.svc-history .ticks{display:inline-flex;gap:4px;flex:none}
+.tick{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--line-2)}
+.tick.up{background:var(--ok)}.tick.down{background:var(--danger)}
+.tick.void{background:transparent;border:1px solid var(--line-2)}
+.svc-history-state{flex:none;font-size:.7rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);min-width:2.6rem;text-align:right}
+.svc-history-state.up{color:var(--ok)}.svc-history-state.down{color:var(--danger)}
+.home-note{margin:var(--s4) 0 0;color:var(--muted);font-size:.86rem}
+.leave-card{border-color:var(--danger)}
+/* Polling lost its connection: one quiet banner, added by JS only on failure. */
+.poll-err{position:fixed;left:50%;bottom:var(--s4);transform:translateX(-50%);background:var(--danger-bg);color:var(--danger);border:1px solid var(--danger);padding:.5rem .9rem;font-size:.8rem;font-weight:700;letter-spacing:.04em;z-index:90;white-space:nowrap}
+/* Confirm modal for [data-confirm] forms (built once by JS, no inline handlers). */
+.modal-back{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:100;padding:var(--s4)}
+.modal{background:var(--surface);border:1px solid var(--line-2);padding:var(--pad-card);max-width:26rem}
+.modal-msg{margin:0 0 var(--s4);font-weight:600}
+.modal-actions{display:flex;gap:var(--s2);justify-content:flex-end}
+@media(max-width:900px){.home-grid{grid-template-columns:1fr}.home-hero h1{font-size:clamp(1.7rem,6vw,2.6rem)}}
+body.display{background:var(--display-bg)}
+body.display main{display:block;max-width:1200px;padding:2.2rem 2rem}
+.display-head{display:flex;align-items:center;justify-content:center;gap:var(--s5);flex-wrap:wrap;margin-bottom:1.4rem}
+.display-head h1{font-size:2.2rem}
+.display-board{max-width:1100px;margin:0 auto}
+.display-row{display:grid;grid-template-columns:90px 1fr 200px 150px 140px;gap:var(--s5);align-items:center;padding:var(--pad-card);border-bottom:1px solid var(--line);font-size:1.45rem}
+.display-row .rank{font-size:1.9rem}
+.display-row .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.display-row .score{font-size:2rem;font-weight:800;text-align:right;font-variant-numeric:tabular-nums}
+.display-row .time{font-size:1.05rem;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+.display-row .svcs .dot{width:11px;height:11px}
+.display-row .svcs .lbl{display:none}
+.display-meta{text-align:center;color:var(--muted);margin-top:var(--margin-trail)}
+@media(max-width:720px){
+.wrap{padding:0 var(--s4)}
+main.wrap{padding:var(--s4) var(--s4) var(--s6)}
+.top .wrap{flex-wrap:wrap;gap:.5rem;padding-top:.5rem;padding-bottom:.5rem}
+nav{gap:var(--s3)}
+.hero h1{font-size:1.35rem}
+.joinbox{align-items:flex-start;text-align:left}
+.form-grid{grid-template-columns:1fr}
+.codebox{font-size:1.35rem;letter-spacing:.18em;padding:var(--s3) var(--s4)}
+/* Wide tables become stacked cards: each row is a framed card, each cell a
+   label/value pair fed by its data-th attribute. The thead stays in the
+   a11y tree (scope="col" still applies), just visually hidden. */
+.table-wrap table,.table-wrap tbody,.table-wrap tr,.table-wrap td{display:block;width:100%}
+.table-wrap thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.table-wrap tbody tr{border:1px solid var(--line);margin:0 0 var(--s3);padding:var(--s1) 0}
+.table-wrap tbody tr:hover td{background:transparent}
+.table-wrap tbody tr:hover{background:var(--surface-2)}
+.table-wrap td{border:0;border-bottom:1px solid var(--line);padding:.35rem var(--s3);display:flex;align-items:baseline;justify-content:space-between;gap:var(--s3)}
+.table-wrap td:last-child{border-bottom:0}
+.table-wrap td::before{content:attr(data-th);flex:none;color:var(--muted);font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.09em}
+.table-wrap td[data-th=""]::before{content:none}
+.table-wrap td.empty{display:block;text-align:center;padding:var(--pad-card)}
+.table-wrap td.empty::before{content:none}
+.display-row{font-size:.95rem;grid-template-columns:36px 1fr 90px;gap:.6rem}
+.display-row .time,.display-row .svcs,.display-row .svcs-cell{display:none}
+.display-head h1{font-size:1.5rem}
+}

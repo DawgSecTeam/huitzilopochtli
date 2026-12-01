@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Operator teardown for a competition's workshop pool — the fallback for an
-interrupted End path.
-
-    python3 -m engine.cleanup --slug <slug> [--dry-run]
-    python3 -m engine.cleanup --all-ended [--dry-run]
-
-Uses ``claims.cleanup_pool``: clones are matched by exact pool code or the
-anchored ``<pool name>-<digits>`` student id — never a slug prefix (ending
-``demo`` must not destroy ``demo-2``); the pin clears only when a fresh
-listing is empty. ``--all-ended`` sweeps every ended competition holding a pin.
+"""Operator teardown for a competition's workshop pool (the fallback for an
+interrupted End path): ``python3 -m engine.cleanup --slug <slug> [--dry-run]``
+or ``--all-ended``. Clones are matched by exact pool code or the anchored
+``<pool name>-<digits>`` student id -- never a slug prefix (ending ``demo``
+must not destroy ``demo-2``).
 """
 import argparse
 import json
@@ -19,6 +14,12 @@ from engine import claims
 from engine.store import Store
 
 DEFAULT_DB = "/var/lib/huitzilopochtli/engine.db"
+
+
+def _has_any_pool_pin(store: Store, comp) -> bool:
+    if comp.workshop_pool_code:
+        return True
+    return any(code for _name, code, _pname in store.list_competition_pools(comp.id) if code)
 
 
 def main(argv=None) -> int:
@@ -41,10 +42,13 @@ def main(argv=None) -> int:
                               "error": f"no competition {args.slug!r}"}))
             return 1
         if args.dry_run:
+            pools = store.list_competition_pools(comp.id)
             print(json.dumps({
                 "ok": True, "dry_run": True, "slug": comp.slug,
                 "status": comp.status, "pool": comp.workshop_pool_code,
                 "pool_name": claims.pool_name_for(comp),
+                "pools": [{"scenario": n, "pool": c, "pool_name": nm}
+                          for n, c, nm in pools] if len(pools) > 1 else [],
                 "players": [p.display_name for p in store.list_players(comp.id)],
             }))
             return 0
@@ -52,7 +56,7 @@ def main(argv=None) -> int:
         print(json.dumps({"ok": True, "slug": comp.slug, **stats}))
         return 0
     targets = [c for c in store.list_competitions()
-               if c.status == "ended" and c.workshop_pool_code]
+               if c.status == "ended" and _has_any_pool_pin(store, c)]
     if not targets:
         print(json.dumps({"ok": True, "competitions": [],
                           "note": "nothing to clean"}))
@@ -72,8 +76,6 @@ def main(argv=None) -> int:
     for comp in targets:
         stats = claims.cleanup_pool(store, comp)
         results.append({"slug": comp.slug, **stats})
-    # A legacy shared pool is left untouched by design (the pin is cleared),
-    # so only a still-running destroy job makes the sweep "not finished".
     ok = all(not r.get("destroy_pending") for r in results)
     print(json.dumps({"ok": ok, "competitions": results}))
     return 0 if ok else 1

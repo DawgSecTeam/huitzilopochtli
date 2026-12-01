@@ -45,10 +45,6 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 ADMIN_TOKEN = "test-admin-token-xyz"
 
 
-# --------------------------------------------------------------------------
-# small local helpers (no mocking -- these just set up real processes/sockets)
-# --------------------------------------------------------------------------
-
 def _free_port() -> int:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.bind(("127.0.0.1", 0))
@@ -65,9 +61,6 @@ def _closed_port() -> int:
     port = s.getsockname()[1]
     s.close()
     return port
-
-
-
 
 
 def _http_json(url: str, body: dict = None, headers: dict = None, method: str = "GET",
@@ -115,14 +108,12 @@ class _EngineProc:
             stderr=subprocess.STDOUT,
             text=True,
         )
-        # Read combined stdout/stderr immediately to check for startup messages
-        # This needs to be done carefully to avoid blocking
         output_buffer = []
         start_time = time.time()
-        while time.time() - start_time < 30: # Max 30 seconds for startup message
+        while time.time() - start_time < 30:
             line = self.proc.stdout.readline()
-            if not line: # EOF reached
-                if self.proc.poll() is not None: # Process exited
+            if not line:
+                if self.proc.poll() is not None:
                     break
                 time.sleep(0.1)
                 continue
@@ -232,8 +223,6 @@ def _run_agent(config_path: str, env_extra: dict = None) -> subprocess.Popen:
     env["PYTHONUNBUFFERED"] = "1"
     if env_extra:
         env.update(env_extra)
-    # Open stdout/stderr to files for debugging. mode='w+' already opens in
-    # text mode; NamedTemporaryFile has no separate text= kwarg.
     stdout_file_obj = tempfile.NamedTemporaryFile(mode='w+', delete=False)
     stderr_file_obj = tempfile.NamedTemporaryFile(mode='w+', delete=False)
     proc = subprocess.Popen(
@@ -244,9 +233,6 @@ def _run_agent(config_path: str, env_extra: dict = None) -> subprocess.Popen:
         stderr=stderr_file_obj,
         text=True,
     )
-    # Popen dup()s the underlying fd, so closing our handles here doesn't
-    # affect the child; store the paths so _stop_agent can reopen them for
-    # reading later.
     proc._stdout_path = stdout_file_obj.name
     proc._stderr_path = stderr_file_obj.name
     stdout_file_obj.close()
@@ -321,13 +307,6 @@ def _base_config(manifest_path, identity_path, report_path, checkin_interval_s,
     }
 
 
-# --------------------------------------------------------------------------
-# 1+2+3: enroll on first boot, restart without re-enrolling, survive a hard
-# kill mid check-in without desyncing seq. Kept as one flow (not three
-# independent tests) because 2 and 3 both depend on the SAME identity file
-# produced by 1 -- that continuity is the whole point of the regression.
-# --------------------------------------------------------------------------
-
 def test_first_boot_enroll_restart_and_crash_recovery(tmp_path):
     engine = _EngineProc(
         tmp_path, env_extra={"HUITZILOPOCHTLI_CHECKIN_INTERVAL_S": "2"})
@@ -370,7 +349,6 @@ def test_first_boot_enroll_restart_and_crash_recovery(tmp_path):
             checkin_interval_s=1, enrollment_token=token,
         ))
 
-        # --- (1) first boot: no identity file exists yet -> must enroll ---
         # NOTE: the vendored pure-Python Ed25519 impl (common/crypto/ed25519.py)
         # takes roughly 1.5-2s PER sign/verify call, so a single enroll (1
         # sign) + check-in (1 sign + 1 server-side verify) round trip costs
@@ -400,9 +378,6 @@ def test_first_boot_enroll_restart_and_crash_recovery(tmp_path):
             f"(last_seq={first_seq}); stderr={err1!r}"
         )
 
-        # Confirm the box is genuinely known engine-side (enrollment actually
-        # happened, not just a locally-invented identity file) and its
-        # check-in was scored.
         box_row = _query_box(engine.db_path, box_id)
         assert box_row is not None, (
             f"box {box_id} was never enrolled server-side; stderr={err1!r}"
@@ -425,16 +400,12 @@ def test_first_boot_enroll_restart_and_crash_recovery(tmp_path):
             f"which the rubric's equals-'no' matcher should award 10 points for; got {rows[0]}"
         )
 
-        # The ranked report's two-tab detail is present even for a plain
-        # enrolled box (no competition): this path has no rank/event clock, so
-        # the event bar is correctly absent.
         report_html = report_path.read_text()
         assert "data-tabs" in report_html
         assert "Configuration &amp; forensics" in report_html
         assert "Service uptime" in report_html
         assert 'class="event-bar"' not in report_html
 
-        # --- (2) restart against the SAME identity/config: must NOT re-enroll ---
         proc2 = _run_agent(str(config_path))
         try:
             time.sleep(10.0)
@@ -466,18 +437,13 @@ def test_first_boot_enroll_restart_and_crash_recovery(tmp_path):
             f"({second_seq!r}) last_seq"
         )
 
-        # Exactly one box for this scenario throughout -- no phantom re-enroll.
         rows_after_restart = engine.leaderboard(scenario_name)
         assert len(rows_after_restart) == 1, rows_after_restart
 
-        # --- (3) hard kill (SIGKILL) mid check-in, then restart: must NOT desync seq ---
-        # Exercise the crash-during-operation scenario a few times for
-        # reliability (the exact instant of the kill relative to the network
-        # round-trip is not something we synchronize precisely).
         last_seq_before_kill = second_seq
         for attempt in range(3):
             proc3 = _run_agent(str(config_path))
-            time.sleep(8.0)  # let at least one (slow, crypto-bound) check-in cycle land
+            time.sleep(8.0)
             out3, err3 = _stop_agent(proc3, kill=True)
 
             assert "Traceback" not in err3, (
@@ -499,8 +465,6 @@ def test_first_boot_enroll_restart_and_crash_recovery(tmp_path):
             )
             last_seq_before_kill = seq_after_kill
 
-        # One final clean run to confirm the box is still fully functional
-        # (checks in successfully, seq keeps climbing, still one leaderboard row).
         proc4 = _run_agent(str(config_path))
         try:
             time.sleep(10.0)
@@ -520,10 +484,6 @@ def test_first_boot_enroll_restart_and_crash_recovery(tmp_path):
     finally:
         engine.stop()
 
-
-# --------------------------------------------------------------------------
-# 4: SLA accrual over repeated check-ins (a simple SLA-only flow).
-# --------------------------------------------------------------------------
 
 class _AlwaysOkHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -617,10 +577,6 @@ def test_sla_accrual_over_repeated_checkins(tmp_path):
         http_thread.join(timeout=2)
 
 
-# --------------------------------------------------------------------------
-# 5: offline queue-and-forward, then flush once the engine is reachable.
-# --------------------------------------------------------------------------
-
 def test_offline_queue_then_flush(tmp_path):
     engine = _EngineProc(tmp_path)
     try:
@@ -639,17 +595,11 @@ def test_offline_queue_then_flush(tmp_path):
         engine.upload_scenario(rubric)
         token = engine.mint_token(scenario_name)
 
-        # Pre-provision the box directly (this is enrollment machinery, not
-        # the thing under test here) so the offline run below only has to
-        # exercise checkin-queueing, not enrollment-over-a-dead-link.
-        # Enrollment failures are retried every boot until .enrolled marker
-        # exists; /checkin bundles are queued for offline delivery.
         identity_path = tmp_path / "identity.json"
         identity = agent.identity.load_or_create(str(identity_path))
         agent.identity.enroll(
             engine.base_url, token, identity, AGENT_VERSION, scenario_name, 1,
         )
-        # Create .enrolled marker so _ensure_enrolled doesn't retry on agent boot
         marker = str(identity_path) + ".enrolled"
         with open(marker, "w") as f:
             f.write("ok")
@@ -674,8 +624,6 @@ def test_offline_queue_then_flush(tmp_path):
 
         report_path = tmp_path / "report.html"
         config_path = tmp_path / "config.json"
-        # identity already exists on disk -> is_first_boot is False -> no
-        # enrollment_token needed/consulted.
         _write_json(config_path, _base_config(
             manifest_path, identity_path, report_path,
             checkin_interval_s=1, enrollment_token=None,
@@ -697,8 +645,6 @@ def test_offline_queue_then_flush(tmp_path):
             queued_lines = [line for line in f if line.strip()]
         assert len(queued_lines) >= 1, "expected at least one bundle queued while offline"
 
-        # Point the SAME identity at the real, running engine and restart the
-        # agent: the queued bundle(s) should flush and get scored.
         _write_json(manifest_path, _base_manifest(scenario_name, engine.base_url, [check_spec]))
 
         proc2 = _run_agent(str(config_path))

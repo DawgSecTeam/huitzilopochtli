@@ -80,7 +80,6 @@ def _start_server(tmp_path):
         "HUITZILOPOCHTLI_ADMIN_TOKEN": "token",
         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
         "HUITZILOPOCHTLI_BOXES_DIR": str(tmp_path / "boxes"),
-        # Minimum interval: the scheduled-end sweep rides this loop.
         "HUITZILOPOCHTLI_SWEEP_INTERVAL_S": "5",
         "PYTHONUNBUFFERED": "1",
     })
@@ -132,9 +131,8 @@ def test_schedule_end_shows_countdown_and_fires(tmp_path):
                                form={}, headers=AUTH)
         assert status == 200, data
 
-        # Garbage and past times are refused with a usable message.
         status, data, _ = _schedule(port, comp_id, when=None)
-        assert status == 200  # cancelling a not-yet-scheduled end is a no-op ok
+        assert status == 200
         status, data, _ = _req(port, "POST",
                                f"/admin/api/competitions/{comp_id}/schedule-end",
                                form={"ends_at": "not-a-time"}, headers=AUTH)
@@ -147,7 +145,6 @@ def test_schedule_end_shows_countdown_and_fires(tmp_path):
 
         # Schedule the end ~12 s out (whole seconds: the datetime-local
         # wire format carries no sub-second precision) and make it visible
-        # everywhere.
         when = int(time.time()) + 12
         status, data, _ = _schedule(port, comp_id, when)
         assert status == 200, data
@@ -160,25 +157,20 @@ def test_schedule_end_shows_countdown_and_fires(tmp_path):
                                "/api/public/competitions/sched-e2e")
         assert json.loads(data)["scheduled_end_at"] == when
 
-        # The competitor-facing board counts down to it...
         status, page, _ = _req(port, "GET", "/c/sched-e2e")
         assert status == 200
         assert "ends in" in page and "data-remaining" in page
-        # ...and the admin page carries the control + the live countdown.
-        status, page, _ = _req(port, "GET", f"/admin/competitions/{comp_id}",
+        status, page, _ = _req(port, "GET", f"/admin/competitions/{comp_id}/settings",
                                headers=AUTH)
         assert status == 200
         assert "Scheduled end" in page and "datetime-local" in page
 
-        # Cancel clears it again.
         status, data, _ = _schedule(port, comp_id, when=None)
         assert status == 200
         status, data, _ = _req(port, "GET",
                                "/api/public/competitions/sched-e2e")
         assert json.loads(data)["scheduled_end_at"] is None
 
-        # Now schedule for real and wait out the sweeper: no operator, the
-        # competition ends itself at the wall time.
         when = int(time.time()) + 12
         status, data, _ = _schedule(port, comp_id, when)
         assert status == 200, data
@@ -194,7 +186,6 @@ def test_schedule_end_shows_countdown_and_fires(tmp_path):
         assert payload["status"] == "ended", payload
         assert payload["ended_at"] is not None
         assert payload["can_join"] is False
-        # The fired schedule is kept for the record.
         assert payload["scheduled_end_at"] == when
     finally:
         proc.kill()

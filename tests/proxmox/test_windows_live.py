@@ -255,10 +255,6 @@ def _http_status(client):
 def _start_http_server(client):
     if _http_status(client).strip() == "200":
         return
-    # A plain Start-Process child dies when the SSH session closes (Windows
-    # OpenSSH tears down the job). Register the server as a SYSTEM scheduled
-    # task instead so it survives across the separate SSH commands that run
-    # the agent.
     started = _ps(client, (
         f"if (-not (Test-Path '{PYTHON}')) {{ 'NO_PYTHON'; exit 3 }}; "
         f"$action = New-ScheduledTaskAction -Execute '{PYTHON}' "
@@ -297,10 +293,6 @@ def windows_vm(proxmox):
         ph.wait_for_agent(proxmox, vmid, timeout_s=300)
         ip = ph.wait_for_ip(proxmox, vmid, timeout_s=180)
         if prepared:
-            # A prepared Windows template (see tests/README.md) already has
-            # sysadmin, the sshd firewall rule, and Python. Skip qemu-ga
-            # bootstrap/install entirely; qga is this image's least reliable
-            # component and is not needed once the template is prepped.
             client = ph.ssh_connect(
                 ip, "sysadmin", password=ph.TEST_VM_PASSWORD,
                 timeout_s=240)
@@ -351,14 +343,8 @@ def test_all_check_types_on_real_windows_vm(windows_vm, tmp_path):
            "install-path test; the clone-based check-type test runs without it",
 )
 def test_boxbuilder_installs_on_live_windows_host(tmp_path, monkeypatch):
-    """Drive boxbuilder's real ssh-provider install against a prepared Windows
-    box: place+seal files, register the SYSTEM scheduled task, run it once,
-    and verify the first report.
-
-    Opt-in (TEST_WINDOWS_INSTALL_HOST) because it needs a host with sysadmin,
-    the sshd firewall rule, and Python -- exactly what the prepared template
-    provides. It does not clone or destroy anything.
-    """
+    """Drive boxbuilder's real ssh-provider install against a prepared Windows box: place+seal
+    files, register the SYSTEM scheduled task, run it once, and verify the first report."""
     from boxbuilder.pipeline import _input_fingerprint, install_box
     from boxbuilder.spec import BoxSpec
 
@@ -421,7 +407,6 @@ def test_boxbuilder_installs_on_live_windows_host(tmp_path, monkeypatch):
 
         report = ph.sftp_read_bytes(
             client, "C:/ProgramData/huitzilopochtli/report.html").decode("utf-8")
-        # No HTTP server in this test: the 8 non-HTTP checks score 80.
         assert "Total: 80" in report, report
         score = _ps(client,
                     "Test-Path 'C:\\ProgramData\\huitzilopochtli\\.score.dat' | "

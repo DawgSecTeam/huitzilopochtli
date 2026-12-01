@@ -1,7 +1,6 @@
 """`tcp_port` check type — generic service liveness probe.
 
-collect_params: {"host": str, "port": int}.
-Evidence.raw shape: {"open": bool, "error": str | null}.
+collect_params: {"host": str, "port": int}. Evidence.raw: {"open", "error"}.
 """
 import socket
 import time

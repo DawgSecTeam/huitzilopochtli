@@ -1,7 +1,7 @@
 """`permission` check type. See architecture.md §9.2.
 
-collect_params: {"path": str}.
-Evidence.raw shape: {"mode": str (e.g. "0640"), "uid": int, "gid": int, "exists": bool}.
+Evidence.raw shape: {"mode": str (e.g. "0640"), "uid": int, "gid": int,
+"exists": bool}.
 """
 import os
 import stat

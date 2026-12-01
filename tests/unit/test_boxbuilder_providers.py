@@ -97,7 +97,7 @@ def test_ssh_run_shuts_down_stdin_write_side():
 
     class FakeStream:
         def __init__(self, ch):
-            self.channel = ch  # paramiko exposes channel as a property
+            self.channel = ch
             self._writes = []
 
         def write(self, data):
@@ -121,12 +121,12 @@ def test_ssh_run_shuts_down_stdin_write_side():
 
     res, stdin, ch = run_with(sudo=True)
     assert res.ok
-    assert stdin._writes == ["pw\n"]  # sudo password fed over stdin
+    assert stdin._writes == ["pw\n"]
     assert ch.shutdown_write_calls == 1
 
     res2, stdin2, ch2 = run_with(sudo=False)
     assert res2.ok
-    assert stdin2._writes == []  # no password on the non-sudo path
+    assert stdin2._writes == []
     assert ch2.shutdown_write_calls == 1
 
 
@@ -166,8 +166,6 @@ def test_honor_install_enables_the_regrade_timer():
 
 
 def test_ranked_install_removes_an_inherited_honor_timer():
-    # Round-3 (S2): all four ranked guests, cloned from an honor-sealed
-    # template, still ran the honor re-grade timer after a ranked install.
     cmds = _install_init_cmds("ranked")
     assert "enable --now huitzilopochtli-agent.timer" not in cmds
     assert "disable --now huitzilopochtli-agent.timer" in cmds
@@ -183,14 +181,10 @@ def _windows_install(mode, start_agent):
 
 
 def test_ranked_windows_install_places_the_desktop_joiner():
-    # A Windows box has no `huitz` command, so the installer has to ship the
-    # click-instead: the launcher goes up and the installer is told it is a
-    # ranked box (that flag is what creates the Desktop shortcut).
     handle = _windows_install("ranked", start_agent=False)
     placed = [name for name, _ in handle.puts]
     assert "huitz-join-win.pyw" in placed
     assert any("-Ranked" in ps for ps in handle.ps_cmds)
-    # And the agent task must ship disabled -- the join is what starts it.
     assert any("/DISABLE" in ps for ps in handle.ps_cmds)
 
 

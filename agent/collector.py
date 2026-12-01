@@ -1,16 +1,21 @@
 """Concurrent check runner. See architecture.md §9.1.
 
 Each check's deadline is measured from when a worker actually starts it —
-never a global deadline, which could time out unstarted checks. Daemon
-threads; a timed-out check releases its logical slot immediately even if
-the OS thread lingers."""
+never a global deadline. Daemon threads; a timed-out check releases its
+logical slot immediately even if the OS thread lingers."""
 import math
 import os
 import shutil
 import threading
 import time
 
-from common.schema import CheckSpec, CollectorStatus, Evidence
+from common.schema import (
+    CheckSpec,
+    CollectorStatus,
+    Evidence,
+    is_path_requires_entry,
+    is_valid_requires_entry,
+)
 
 import agent.checks.command_json  # noqa: F401
 import agent.checks.db_query  # noqa: F401
@@ -87,9 +92,8 @@ def _unavailable_evidence(spec: CheckSpec, missing: list) -> Evidence:
 def _missing_requires(spec: CheckSpec) -> list:
     """Prerequisites from ``spec.requires`` that this host lacks.
 
-    Bare names resolve on PATH; absolute paths must exist. A malformed
-    entry counts as missing (fail closed: an ungradeable prerequisite is
-    reported ungraded, never as a pass). This function must never raise.
+    Bare names resolve on PATH; absolute paths must exist. A malformed entry
+    counts as missing (fail closed: ungraded, never a pass). Must never raise.
     """
     try:
         missing = []
@@ -98,8 +102,10 @@ def _missing_requires(spec: CheckSpec) -> list:
                 missing.append(repr(entry))
                 continue
             entry = entry.strip()
-            if "/" in entry:
-                if not entry.startswith("/") or not os.path.exists(entry):
+            if not is_valid_requires_entry(entry):
+                missing.append(entry)
+            elif is_path_requires_entry(entry):
+                if not os.path.exists(entry):
                     missing.append(entry)
             elif shutil.which(entry) is None:
                 missing.append(entry)

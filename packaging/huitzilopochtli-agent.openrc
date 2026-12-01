@@ -1,13 +1,9 @@
 #!/sbin/openrc-run
-# Huitzilopochtli agent OpenRC init script (Alpine/musl), functional
-# equivalent of packaging/huitzilopochtli-agent.service (architecture.md
-# §17; install layout: packaging/README.md).
-# Alpine caveat: minimal images ship without python3 — `apk add python3`
-# at provisioning or this service cannot start.
-# The honor agent runs once and exits, so rc-status showing it "stopped"
-# shortly after start is expected (both modes are backgrounded here).
-# No OpenRC re-grade timer exists: for honor-mode periodic re-grades add
-# a cron entry (`* * * * * rc-service huitzilopochtli-agent restart`).
+# Huitzilopochtli agent OpenRC init script (Alpine/musl), functional equivalent
+# of packaging/huitzilopochtli-agent.service (§17; layout: packaging/README.md).
+# Alpine minimal images ship without python3 — `apk add python3` or no start.
+# Honor runs once and exits: rc-status "stopped" shortly after is expected.
+# No OpenRC re-grade timer: add cron `* * * * * rc-service huitzilopochtli-agent restart`.
 
 name="huitzilopochtli-agent"
 description="Huitzilopochtli scoring agent"

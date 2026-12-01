@@ -35,9 +35,6 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 REQUEST_TIMEOUT = 5.0
 
 
-# --- process / networking helpers -------------------------------------------
-
-
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -61,12 +58,7 @@ def _wait_for_health(port: int, timeout: float = 10.0) -> bool:
 
 
 def _spawn_engine(env_overrides: dict, port: int) -> subprocess.Popen:
-    """Spawn `python -m engine.server` with a controlled environment.
-
-    A value of None in env_overrides removes that key from the inherited
-    environment entirely (rather than setting it to the string "None"), so
-    tests can reliably force e.g. HUITZILOPOCHTLI_ADMIN_TOKEN off.
-    """
+    """Spawn `python -m engine.server` with a controlled environment."""
     env = os.environ.copy()
     for key, value in env_overrides.items():
         if value is None:
@@ -103,10 +95,7 @@ def _terminate(proc: subprocess.Popen):
 
 @pytest.fixture
 def engine(tmp_path):
-    """Start a real engine.server subprocess with HUITZILOPOCHTLI_ADMIN_TOKEN set.
-
-    Yields (base_url, admin_token, db_path, proc).
-    """
+    """Start a real engine.server subprocess with HUITZILOPOCHTLI_ADMIN_TOKEN set."""
     db_path = str(tmp_path / "huitzilopochtli.db")
     port = _free_port()
     admin_token = "test-admin-token-abc123"
@@ -164,19 +153,11 @@ def engine_no_admin_token(tmp_path):
         _terminate(proc)
 
 
-# --- scenario-building helper ------------------------------------------------
-
-
 def _build_engine_record(tmp_path, scenario_name: str, expected_value: str = "yes",
                           points: int = 10) -> dict:
-    """Compile a minimal single-check ranked scenario via the real
-    authoring/compile.py pipeline and return the resulting engine_record.json
-    dict (the exact shape POST /admin/scenarios expects:
-    {"rubric": {...}, "adversary": {...}}).
-
-    The check uses the "equals" matcher against evidence.raw["matched"]
-    (the default field), so a checkin can be made to pass/fail deterministically.
-    """
+    """Compile a minimal single-check ranked scenario via the real authoring/compile.py
+    pipeline and return the resulting engine_record.json dict (the exact shape POST
+    /admin/scenarios expects: {"rubric": {...}, "adversary": {...}})."""
     yaml_src = f"""
 scenario:
   name: {scenario_name}
@@ -209,9 +190,6 @@ adversary: {{}}
     import json
     with open(outputs["engine_record"]) as f:
         return json.load(f)
-
-
-# --- enroll/checkin helpers over real HTTP -----------------------------------
 
 
 def _enroll_box(base_url: str, admin_token: str, scenario_name: str, box_id: str):
@@ -258,9 +236,6 @@ def _make_checkin_body(box_id: str, scenario_name: str, seq: int, matched_value:
         scenario_version=1,
         evidence=[
             Evidence(
-                # _build_engine_record compiles the ranked target, which
-                # replaces authored ids with positional chk-NNN; agents
-                # report against those compiled ids.
                 check_id="chk-001",
                 check_type="file_regex",
                 host_id="localhost",
@@ -284,9 +259,6 @@ def _signed_checkin(base_url: str, priv_key: bytes, body: dict):
         headers={"X-HUITZILOPOCHTLI-Sig": base64.b64encode(sig).decode("ascii")},
         timeout=REQUEST_TIMEOUT,
     )
-
-
-# --- 1. admin auth: correct token succeeds -----------------------------------
 
 
 def test_admin_tokens_and_scenarios_succeed_with_correct_token(engine, tmp_path):
@@ -315,24 +287,19 @@ def test_admin_tokens_and_scenarios_succeed_with_correct_token(engine, tmp_path)
     assert resp.json() == {"ok": True, "scenario_name": scenario_name, "scenario_version": 1}
 
 
-# --- BUG-E5: malformed rubric upload must be rejected, not stored ------------
-
-
 def test_admin_scenarios_rejects_invalid_rubric_with_400(engine, tmp_path):
     """POST /admin/scenarios used to store body['rubric'] verbatim with no
     validation, so a malformed rubric landed in the DB and later crashed
     /checkin with an unhandled 500. The handler now runs validate_rubric and
     rejects the upload with 400 + a details list."""
     base_url, admin_token, _db_path, _proc = engine
-    # A rubric missing the required 'matcher' key on its entry (validate_rubric
-    # flags this) AND a bad category -- either is enough to be rejected.
     bad_record = {
         "rubric": {
             "schema_version": 1,
             "scenario_name": "scenario-bad-rubric",
             "scenario_version": 1,
             "entries": [
-                {"check_id": "c1", "category": "bogus", "points": 5}  # no matcher, bad category
+                {"check_id": "c1", "category": "bogus", "points": 5}
             ],
         },
         "adversary": {},
@@ -356,12 +323,9 @@ def test_admin_scenarios_rejects_invalid_adversary_pool_with_400(engine, tmp_pat
     raises ValueError; the handler catches it and maps to a clean 400, mirroring
     the validate_rubric path."""
     base_url, admin_token, _db_path, _proc = engine
-    # A valid rubric paired with an adversary event whose action is empty
-    # (_validate_adversary_pool flags this). Built via _build_engine_record so
-    # the rubric itself is well-formed (isolates the adversary rejection).
     record = _build_engine_record(tmp_path, "scenario-bad-adversary")
     record["adversary"] = {
-        "events": [{"action": "", "window_s": [1, 2]}]  # empty action -> rejected
+        "events": [{"action": "", "window_s": [1, 2]}]
     }
 
     resp = requests.post(
@@ -377,18 +341,11 @@ def test_admin_scenarios_rejects_invalid_adversary_pool_with_400(engine, tmp_pat
 
 
 def test_checkin_with_malformed_stored_rubric_returns_clean_500(engine, tmp_path):
-    """If a bad rubric is already in the DB (e.g. from an older, unvalidated
-    build), /checkin must return a clean JSON 500 rather than an unhandled
-    traceback. We bypass the (now-validating) upload and inject a bad record
-    directly into the scenarios table, then enroll a box against it and
-    check in: the handler maps the parse failure to a clean 500 instead of
-    crashing."""
+    """If a bad rubric is already in the DB (e.g. from an older, unvalidated build), /checkin
+    must return a clean JSON 500 rather than an unhandled traceback."""
     base_url, admin_token, db_path, _proc = engine
     scenario_name = "scenario-corrupt-stored"
 
-    # Inject a malformed rubric straight into the scenarios table the way an
-    # older build (pre-validation) could have left it: a category the enum
-    # rejects, which makes _rubric_from_dict raise ValueError.
     import json as _json
     import sqlite3
     conn = sqlite3.connect(db_path)
@@ -416,8 +373,6 @@ def test_checkin_with_malformed_stored_rubric_returns_clean_500(engine, tmp_path
     finally:
         conn.close()
 
-    # Enroll a box against this scenario, then check in. Enrollment binds the
-    # box to the scenario name and does not need the rubric to parse.
     priv_key, _pub = _enroll_box(base_url, admin_token, scenario_name, box_id="box-corrupt")
     body = _make_checkin_body("box-corrupt", scenario_name, seq=1, matched_value="yes")
 
@@ -427,9 +382,6 @@ def test_checkin_with_malformed_stored_rubric_returns_clean_500(engine, tmp_path
     assert "scenario record is invalid" in body["error"]
     # The parse error quotes rubric content; it must stay engine-side (§2.4).
     assert "not-a-real-category" not in resp.text
-
-
-# --- 2. admin auth: wrong/missing token is rejected with 403 ----------------
 
 
 def test_admin_tokens_rejects_wrong_token(engine, tmp_path):
@@ -473,9 +425,6 @@ def test_admin_scenarios_rejects_wrong_token(engine, tmp_path):
     assert resp.status_code == 403, resp.text
 
 
-# --- 3. admin endpoints disabled (503) when no admin token configured -------
-
-
 def test_admin_endpoints_disabled_with_503_when_no_admin_token_set(
     engine_no_admin_token, tmp_path
 ):
@@ -500,17 +449,9 @@ def test_admin_endpoints_disabled_with_503_when_no_admin_token_set(
     assert resp.status_code == 503, resp.text
 
 
-# --- 4. per-scenario rubric resolution: upload -> checkin against that ------
-#        exact scenario_name resolves the correct (not a global) rubric ----
-
-
 def test_checkin_resolves_rubric_per_scenario_not_globally(engine, tmp_path):
     base_url, admin_token, _db_path, _proc = engine
 
-    # Two distinct scenarios with DIFFERENT expected values / point totals,
-    # uploaded under different names. If the engine used a single global
-    # rubric instead of a true per-scenario lookup, a checkin against
-    # scenario B would score using scenario A's expectations (or vice versa).
     scenario_a = "rubric-scenario-a"
     scenario_b = "rubric-scenario-b"
 
@@ -529,7 +470,6 @@ def test_checkin_resolves_rubric_per_scenario_not_globally(engine, tmp_path):
     priv_a, _pub_a = _enroll_box(base_url, admin_token, scenario_a, box_id="box-a")
     priv_b, _pub_b = _enroll_box(base_url, admin_token, scenario_b, box_id="box-b")
 
-    # box-a submits evidence matching scenario A's expectation ("yes") -> 10 pts.
     body_a = _make_checkin_body(box_id="box-a", scenario_name=scenario_a, seq=1,
                                  matched_value="yes")
     resp = _signed_checkin(base_url, priv_a, body_a)
@@ -538,9 +478,6 @@ def test_checkin_resolves_rubric_per_scenario_not_globally(engine, tmp_path):
     assert score_a["scenario_name"] == scenario_a
     assert score_a["total"] == 10
 
-    # box-b submits evidence matching scenario B's expectation ("no") -> 25 pts.
-    # If the engine wrongly used scenario A's rubric here (expects "yes"),
-    # this would score 0 instead of 25.
     body_b = _make_checkin_body(box_id="box-b", scenario_name=scenario_b, seq=1,
                                  matched_value="no")
     resp = _signed_checkin(base_url, priv_b, body_b)
@@ -550,16 +487,9 @@ def test_checkin_resolves_rubric_per_scenario_not_globally(engine, tmp_path):
     assert score_b["total"] == 25
 
 
-# --- 5. checkin against a never-uploaded scenario -> clean 400 --------------
-
-
 def test_checkin_unknown_scenario_returns_clean_400(engine, tmp_path):
     base_url, admin_token, _db_path, _proc = engine
 
-    # Enroll the box against a scenario name that is registered as an
-    # enrollment-token scenario but for which we deliberately never upload
-    # an /admin/scenarios rubric, so the store's `scenarios` table has no
-    # row for it at checkin time.
     unknown_scenario = "scenario-never-uploaded"
     priv_key, _pub = _enroll_box(base_url, admin_token, unknown_scenario, box_id="box-unknown")
 
@@ -571,9 +501,6 @@ def test_checkin_unknown_scenario_returns_clean_400(engine, tmp_path):
     payload = resp.json()
     assert "no engine record" in payload["error"].lower()
     assert payload.get("last_seq") == 0
-
-
-# --- 6. leaderboard reflects a real checkin's score -------------------------
 
 
 def test_leaderboard_reflects_score_after_checkin(engine, tmp_path):
@@ -591,8 +518,6 @@ def test_leaderboard_reflects_score_after_checkin(engine, tmp_path):
 
     priv_key, _pub = _enroll_box(base_url, admin_token, scenario_name, box_id="board-box-1")
 
-    # Before any checkin, the leaderboard for this scenario should have no
-    # entry for this box.
     resp = requests.get(
         f"{base_url}/leaderboard", params={"scenario": scenario_name}, timeout=REQUEST_TIMEOUT
     )

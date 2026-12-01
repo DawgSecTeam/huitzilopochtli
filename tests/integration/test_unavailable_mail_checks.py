@@ -89,10 +89,8 @@ def engine(tmp_path):
 
 
 def _broadneck_parts() -> dict:
-    """Compile the committed box through the shared pipeline (the engine's
-    own box-folder path). The pool block is deployment data (${VAR}
-    placeholders); this test serves a competition-less check-in, so it is
-    stripped exactly like engine/scenario.py does when expansion fails."""
+    """Compile the committed box through the shared pipeline (the engine's own box-folder
+    path). The pool block is deployment data (${VAR} placeholders);"""
     with open(SCENARIO_PATH, encoding="utf-8") as f:
         parsed = yaml.safe_load(f.read())
     parsed["ranked"].pop("pool", None)
@@ -137,10 +135,9 @@ def _enroll(base_url: str, box_id: str) -> bytes:
 
 
 def test_unavailable_mail_checks_score_zero(engine):
-    """Agent says `unavailable` for every gated mail check on a host with no
-    mail stack: hardening must be 0 -- NOT 62 (the old fail-open mail points)
-    and NOT 84 (the live incident total) -- and the gate count must be stored
-    so the roster and player dashboard can show it."""
+    """Agent says `unavailable` for every gated mail check on a host with no mail stack:
+    hardening must be 0 -- NOT 62 (the old fail-open mail points) and NOT 84 (the live
+    incident total) -- and the gate count must be stored so the roster and player dashboard"""
     base_url, db_path = engine
     parts = _broadneck_parts()
     record = parts["engine_record"]
@@ -200,11 +197,9 @@ def test_unavailable_mail_checks_score_zero(engine):
     assert row is not None, "check-in did not produce a score row"
     total, hardening, services, ungraded = row
 
-    # The incident numbers must be impossible now.
     assert total not in (62, 84)
     assert hardening not in (62, 84)
     assert hardening == 0 and total == 0 and services == 0
     assert int(score["total"]) == 0
-    # Every gated mail check reads as ungraded, not solved, not failed.
     assert ungraded == len(gated)
     assert ungraded >= 17

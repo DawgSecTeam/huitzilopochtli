@@ -55,9 +55,6 @@ def _player(store, comp, name="Ada", *, running=True, ends_in=3600, now=None):
     return store.get_player(player.player_id)
 
 
-# --- parse + schedule ---------------------------------------------------------
-
-
 def test_parse_accepts_datetime_local_and_space_forms():
     now = time.time()
     naive = datetime.datetime.now().replace(second=0, microsecond=0)
@@ -66,7 +63,6 @@ def test_parse_accepts_datetime_local_and_space_forms():
                 (naive + datetime.timedelta(hours=1)).strftime("%Y-%m-%d %H:%M"),
                 (naive + datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")):
         parsed = competition.parse_scheduled_end(raw, now)
-        # Same wall-clock minute (the seconds field is not always carried).
         assert abs(parsed - expected) < 60
 
 
@@ -105,20 +101,17 @@ def test_schedule_end_refuses_ended_and_past(store):
         competition.schedule_end(store, comp, time.time() + 7200)
 
 
-# --- the sweeper's auto-End ---------------------------------------------------
-
-
 def test_sweep_ends_due_competition_and_stops_its_runs(store):
     now = time.time()
     comp = _comp(store)
     running = _player(store, comp, "Ada", now=now)
-    _player(store, comp, "Bob", now=now, running=False)  # invited: no clock
+    _player(store, comp, "Bob", now=now, running=False)
     comp = competition.schedule_end(store, comp, now + 60)
 
     cleanups = []
     ended = competition.sweep_scheduled_ends(
         store, now=now + 30, cleanup=lambda s, c: cleanups.append(c) or {})
-    assert ended == []  # not due yet
+    assert ended == []
     assert store.get_competition(comp.id).status == "live"
 
     ended = competition.sweep_scheduled_ends(
@@ -130,7 +123,7 @@ def test_sweep_ends_due_competition_and_stops_its_runs(store):
     assert done.status == "ended" and done.ended_at is not None
     ada = store.get_player(running.player_id)
     assert ada.status == "finished" and ada.finished_at is not None
-    assert ada.ends_at <= now + 120  # run stopped at the receipt clock
+    assert ada.ends_at <= now + 120
     actions = [r.action for r in store.list_audit()]
     assert "competition_scheduled_end" in actions
 
@@ -140,8 +133,6 @@ def test_sweep_leaves_future_draft_and_ended_alone(store):
     live = competition.schedule_end(store, _comp(store, slug="live-one"),
                                     now + 7200)
     draft = _comp(store, slug="draft-one", start=False)
-    # A stale schedule on a never-started draft (planted directly: the API
-    # refuses past times).
     store.update_competition(draft.id, scheduled_end_at=now - 10)
     ended = _comp(store, slug="ended-one")
     store.end_competition(ended.id)
@@ -164,11 +155,7 @@ def test_sweep_survives_a_failing_cleanup(store):
     ended = competition.sweep_scheduled_ends(store, now=now, cleanup=boom)
     assert [e["slug"] for e in ended] == [comp.slug]
     assert "pool_error" in ended[0]
-    # The competition itself is still ended: the VM work retries elsewhere.
     assert store.get_competition(comp.id).status == "ended"
-
-
-# --- boards and payloads obey the same wall time ------------------------------
 
 
 def test_leaderboard_caps_remaining_and_flips_status_at_scheduled_end(store):
@@ -181,10 +168,8 @@ def test_leaderboard_caps_remaining_and_flips_status_at_scheduled_end(store):
     row = board["leaderboard"][0]
     assert row["player_id"] == player.player_id
     assert row["status"] == "running"
-    assert row["remaining_s"] == 540  # capped at the scheduled end
+    assert row["remaining_s"] == 540
 
-    # Past the scheduled moment (before the sweep persisted the end) the run
-    # reads as finished with nothing left on the clock.
     board = competition.leaderboard_payload(store, comp, now=now + 700)
     row = board["leaderboard"][0]
     assert row["status"] == "finished" and row["remaining_s"] == 0
@@ -207,7 +192,6 @@ def test_effective_run_end_prefers_the_earlier_deadline(store):
     assert competition.effective_run_end(comp, player) == now + 3600
     comp = competition.schedule_end(store, comp, now + 600)
     assert competition.effective_run_end(comp, player) == now + 600
-    # An ended competition no longer reschedules anything: the freeze won.
     store.end_competition(comp.id)
     comp = store.get_competition(comp.id)
     player = store.get_player(player.player_id)

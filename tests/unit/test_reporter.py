@@ -20,9 +20,6 @@ def _score(**overrides):
 
 
 def test_no_theme_arg_and_explicit_none_are_identical(monkeypatch):
-    # render_report embeds time.time() (countdown/now), so two renders at
-    # real wall-clock can differ across a second boundary — freeze the
-    # clock so the assertion compares the theme argument, not timing.
     import time as _t
     monkeypatch.setattr(_t, "time", lambda: 1_790_000_000.0)
     score = _score()
@@ -33,7 +30,7 @@ def test_no_theme_uses_scenario_name_and_has_no_accent_block():
     out = render_report(_score(), Mode.HONOR, None)
     assert "<h1>Test Scenario</h1>" in out
     assert ":root { --accent:" not in out
-    assert '<div class="masthead">' in out  # masthead wrapper always present
+    assert '<div class="masthead">' in out
 
 
 def test_theme_title_overrides_scenario_name():
@@ -81,7 +78,6 @@ def test_theme_invalid_accent_is_dropped_defensively():
 def test_pass_fail_colors_never_themed():
     """The up/down semantic colors must stay fixed regardless of accent."""
     out = render_report(_score(), Mode.HONOR, None, theme={"accent": "#000000"})
-    # semantic colors stay fixed (light-theme green/red); see agent/report_page.py
     assert "#1a7f37" in out
     assert "#cf222e" in out
     assert ".up" in out and ".down" in out
@@ -98,8 +94,6 @@ def test_ranked_confirmed_with_theme():
     assert "last confirmed by engine" in out
     assert ":root { --accent: #c8102e; --accent-text: " in out
 
-
-# --- Honor positive-only + countdown (CyberPatriot-style) -----------------
 
 def test_honor_hides_failed_and_uses_display_title():
     from common.schema import CheckSpec, Manifest
@@ -141,7 +135,6 @@ def test_honor_penalty_only_when_active():
                       host_id="localhost", collect_params={}, display_title="Perm bad", display_max_points=5),
         ], theme=None,
     )
-    # pen-ok intact (0 pts) should not surface; pen-bad incurred (-5) should
     score = ScoreBreakdown(
         scenario_name="Test Scenario", scenario_version=1, total=-5,
         results=[
@@ -166,7 +159,6 @@ def test_honor_countdown_and_progress_present():
     assert 'class="progress"' in out
     assert "<script>" in out
     assert "setInterval" in out
-    # SLA table must be suppressed in honor (untimed)
     assert "SLA status" not in out
     assert "Honor mode" in out
 
@@ -191,17 +183,12 @@ def test_ranked_is_positive_only():
     assert "ok reason" not in out
     assert "Point-in-time results" not in out
     assert "Category" not in out and "Reason" not in out
-    # Ranked still gets its own two-tab shell (config + service uptime).
     assert "Configuration &amp; forensics" in out
     assert "Service uptime" in out
 
 
 def test_ranked_total_shows_the_hardening_service_split():
-    """A 514-pt total beside a 150-pt board read as broken aggregation.
-
-    The engine scores total = hardening + SLA accrual; the rendered report
-    must show both parts (round 6 finding 2).
-    """
+    """A 514-pt total beside a 150-pt board read as broken aggregation."""
     score = ScoreBreakdown(
         scenario_name="Test Scenario", scenario_version=1, total=514,
         results=[CheckResult(check_id="c1", category=Category.VULN,
@@ -228,8 +215,6 @@ def test_ranked_countdown_when_next_checkin_known():
     assert "Next check-in in" in out
 
 
-# --- Countdown embeds a render-anchored deadline, not a page-load anchor ----
-
 def test_honor_countdown_embeds_render_anchored_deadline(monkeypatch):
     """The report is a static file re-executed on every reload/meta-refresh,
     so the deadline must be baked in at render time ("N seconds left as of
@@ -237,7 +222,7 @@ def test_honor_countdown_embeds_render_anchored_deadline(monkeypatch):
     on every reload."""
     monkeypatch.setattr("agent.reporter.time.time", lambda: 1030.0)
     out = render_report(_score(computed_at=1000.0), Mode.HONOR, None)
-    assert "endMs=1030000+40*1000" in out  # render instant + (70s interval - 30s since scoring)
+    assert "endMs=1030000+40*1000" in out
     assert "targetMs" not in out
 
 
@@ -247,7 +232,7 @@ def test_ranked_countdown_embeds_render_anchored_deadline(monkeypatch):
     engine/box skew, and the baked anchor is box-local like the browser's."""
     monkeypatch.setattr("agent.reporter.time.time", lambda: 1700000007.0)
     out = render_report(_score(), Mode.RANKED, 1700000000.0, next_checkin_s=123)
-    assert "endMs=1700000007000+116*1000" in out  # 123s - 7s since server confirmation
+    assert "endMs=1700000007000+116*1000" in out
 
 
 def test_stale_render_reads_expired_at_load(monkeypatch):
@@ -258,8 +243,6 @@ def test_stale_render_reads_expired_at_load(monkeypatch):
     out = render_report(_score(), Mode.RANKED, 1700000000.0, next_checkin_s=60)
     assert "endMs=1700000300000+0*1000" in out
 
-
-# --- Score-change banner (score_delta; the visual twin of the siren/chime) --
 
 def test_no_delta_arg_renders_no_banner():
     out = render_report(_score(), Mode.HONOR, None)
@@ -303,9 +286,6 @@ def test_delta_banner_renders_in_ranked_mode_too():
     assert "+7 pts since the last grading pass" in out
 
 
-# --- Ranked event bar + tabbed detail (rank / clock / uptime history) -------
-
-
 def _ranked_services_score(histories, states=None, total=40):
     """Score with two SLA services, each carrying a recent tick history."""
     states = states or ["UP"] * len(histories)
@@ -339,7 +319,6 @@ def test_ranked_event_bar_has_time_remaining_and_position():
     assert 'class="event-bar"' in out
     assert "Time remaining" in out and 'id="event-countdown"' in out
     assert "Scoreboard position" in out and "2" in out and "of 6" in out
-    # The event bar is the ranked report's first content after any banner.
     assert out.index('class="event-bar"') < out.index('class="score-header"')
 
 
@@ -365,13 +344,11 @@ def test_ranked_detail_is_two_tabs_with_uptime_history():
     assert "Configuration &amp; forensics" in out
     assert "Service uptime" in out
     assert 'id="panel-config"' in out and 'id="panel-uptime"' in out
-    # First tab is selected/visible; the uptime panel is hidden until clicked.
     assert 'aria-selected="true"' in out
     assert 'id="panel-uptime" role="tabpanel"' in out and "hidden" in out
-    # Current status + a fixed 10-slot tick history for each service.
     assert "Degraded" in out
     assert 'class="tick up"' in out and 'class="tick down"' in out
-    assert out.count('class="tick void"') == 14  # 6 + 8 unfilled leading slots
+    assert out.count('class="tick void"') == 14
     assert "last 10" in out
     assert "Web service" in out and "DNS service" in out
 
@@ -409,17 +386,11 @@ def test_honor_report_has_no_event_bar_or_tabs():
 
 
 def test_accent_text_variant_is_contrast_guarded_on_paper():
-    # A dark-enough accent passes through untouched...
     out = render_report(_score(), Mode.HONOR, None, theme={"accent": "#C8102E"})
     assert "--accent: #C8102E; --accent-text: #C8102E;" in out
-    # ...a too-light accent keeps --accent for fills but blends --accent-text
-    # toward ink until it clears 4.5:1 on the paper ground (links stay brand-
-    # colored instead of the old hardcoded blue).
     out = render_report(_score(), Mode.HONOR, None, theme={"accent": "#FFD700"})
     assert "--accent: #FFD700; --accent-text: #847416;" in out
     assert "a { color: var(--accent-text, #0b63ce);" in out
-    # No accent at all: no :root override block is emitted (the CSS var
-    # fallbacks still apply, so links keep the default blue).
     out = render_report(_score(), Mode.HONOR, None)
     assert ":root { --accent:" not in out
 

@@ -21,11 +21,11 @@ class FakeHandle:
         self.user = user
         self.password = password
         self.port = port
-        self.runs = []        # list of cmd strings
-        self.puts = []        # list of (local, remote, mode)
+        self.runs = []
+        self.puts = []
         self.init_kind = None
         self.exported = None
-        self._run_replies = {}  # substring -> (stdout, exit_status)
+        self._run_replies = {}
 
     def set_run_reply(self, substr, stdout="", exit_status=0):
         self._run_replies[substr] = (stdout, exit_status)
@@ -38,12 +38,8 @@ class FakeHandle:
                 out, rc = s, r
                 break
         else:
-            # install_box now resolves the connecting user's uid:gid (id -u; id -g)
-            # so it can chown the install dir for non-root SSH users; give it a
-            # plausible uid:gid by default.
             if "id -u" in cmd and "id -g" in cmd:
                 out, rc = "1000\n1000", 0
-            # BoxHandle.stage_path's private staging dir.
             elif cmd.startswith("mktemp -d /tmp/huitzilopochtli-stage."):
                 out, rc = "/tmp/huitzilopochtli-stage.abc123\n", 0
         from boxbuilder.providers.base import RunResult
@@ -90,10 +86,8 @@ class FakeProvider:
 
 
 def install_fake_nakon(tmp_path, monkeypatch, *, build_json=None, deploy_json=None):
-    """Install a fake `python3 -m nakon` whose `build --json` / `deploy --json`
-    print canned JSON. None defaults to a minimal valid object (not `null`):
-    boxbuilder now rejects non-object JSON with NakonError, so a `null` default
-    would mask a mis-wired test as a "nakon emitted garbage" failure."""
+    """Install a fake `python3 -m nakon` whose `build --json` / `deploy --json` print canned
+    JSON."""
     ndir = tmp_path / "nakon"
     pkg = ndir / "nakon"
     pkg.mkdir(parents=True)
@@ -132,13 +126,7 @@ def install_fake_nakon(tmp_path, monkeypatch, *, build_json=None, deploy_json=No
 
 
 def install_fake_vulndb_cli(tmp_path, monkeypatch, *, initial=None):
-    """Install a fake `python3 -m vulndb_cli` with persistent catalog state.
-
-    Handles `list --json`, `create --file -`, and `upload <ref> <file>` — the commands
-    boxbuilder/vulndb.py uses — persisting to a JSON state file so separate subprocess
-    invocations see each other's writes. Sets $VULNDB_CLI_DIR. Returns the state-file path
-    (a Path) so tests can assert on catalog contents.
-    """
+    """Install a fake `python3 -m vulndb_cli` with persistent catalog state."""
     vdir = tmp_path / "vulndb-cli"
     pkg = vdir / "vulndb_cli"
     pkg.mkdir(parents=True)

@@ -3,8 +3,14 @@ import base64
 import time
 
 from common import canon
+from common.version import AGENT_VERSION
 from engine import verify_gate
 from engine.store import Store
+from engine.wire import (
+    WireError,
+    agent_version_compatible as _agent_version_compatible,
+    is_valid_sqlite_int,
+)
 
 
 DEFAULT_CHECKIN_INTERVAL_S = 60
@@ -19,50 +25,45 @@ _REQUIRED_FIELDS = {
 }
 
 
-class EnrollError(Exception):
+class EnrollError(WireError):
     """Raised for rejected enroll requests; carries HTTP status and message."""
 
     def __init__(self, status_code: int, message: str):
-        super().__init__(message)
-        self.status_code = status_code
-        self.message = message
+        super().__init__(status_code, message)
 
 
-def handle_enroll(store: Store, body: dict, sig: bytes) -> dict:
+def handle_enroll(store: Store, body: dict, sig: bytes,
+                  next_checkin_s: int = DEFAULT_CHECKIN_INTERVAL_S) -> dict:
     """Verify the request is signed by the public_key it carries (proof of
-    private-key possession), look up the token via store.get_token, and:
-      - malformed/unknown token -> raise EnrollError(400, ...)
-      - bad signature -> raise EnrollError(403, ...)
-      - already consumed -> raise EnrollError(409, ...)
-      - expired -> raise EnrollError(410, ...)
-      - else: atomically consume the token + create the box via
-        store.enroll_box_atomic(...) and return an EnrollResponse-shaped
-        dict {"ok": True, "box_id": ..., "checkin_interval_s": ...}.
-    """
+    private-key possession), then atomically consume the token and create the
+    box. Rejections carry an explicit status: bad/unknown token 400, bad
+    signature 403, already consumed 409, expired 410."""
     if not isinstance(body, dict):
         raise EnrollError(400, "malformed body: expected a JSON object")
     for key, expected_type in _REQUIRED_FIELDS.items():
         if key not in body:
             raise EnrollError(400, f"malformed body: missing {key}")
         if key == "scenario_version":
-            # isinstance(x, int) accepts bool; guard it explicitly.
             if isinstance(body[key], bool) or not isinstance(body[key], int):
                 raise EnrollError(400, "malformed body: scenario_version has wrong type")
-            if not 0 <= body[key] <= 2 ** 63 - 1:
+            if not is_valid_sqlite_int(body[key]):
                 raise EnrollError(400, "malformed body: scenario_version out of range")
         elif not isinstance(body[key], expected_type):
             raise EnrollError(400, f"malformed body: {key} has wrong type")
     if not body["box_id"] or len(body["box_id"]) > 128:
         raise EnrollError(400, "malformed body: box_id length out of range")
+    if not _agent_version_compatible(body["agent_version"]):
+        raise EnrollError(
+            400,
+            f"incompatible agent_version {body['agent_version']!r} "
+            f"(engine expects major version {AGENT_VERSION.split('.')[0]})",
+        )
 
     try:
         public_key = base64.b64decode(body["public_key"], validate=True)
     except Exception:
         raise EnrollError(400, "malformed body: public_key is not valid base64")
 
-    # Cheap token checks before signature work: verification costs seconds of
-    # pure-Python CPU, so an unauthenticated caller with no valid token must
-    # never reach it. enroll_box_atomic re-checks token state under the lock.
     token = store.get_token(body["enrollment_token"])
     if token is None:
         raise EnrollError(400, "unknown token")
@@ -104,5 +105,5 @@ def handle_enroll(store: Store, body: dict, sig: bytes) -> dict:
     return {
         "ok": True,
         "box_id": body["box_id"],
-        "checkin_interval_s": DEFAULT_CHECKIN_INTERVAL_S,
+        "checkin_interval_s": max(1, int(next_checkin_s)),
     }

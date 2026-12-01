@@ -1,13 +1,10 @@
 """`registry_value` check type (Windows). See architecture.md §9.2.
 
-collect_params: {"hive": str ("HKLM"|"HKCU"|"HKCR"|"HKU"|"HKCC"),
-                 "key": str (subkey path, raw string, no leading backslash),
-                 "value": str (value name, "" for the default value)}.
-Evidence.raw shape: {"present": bool, "value": str|int|None, "type": str|None}.
-
-64-bit view preferred, 32-bit fallback (stable regardless of agent bitness).
-A missing key/value is OK evidence with present=false, never ERROR —
-"must not exist" checks then match on present/value and fail closed correctly.
+collect_params: {"hive", "key" (no leading backslash), "value" ("" for the
+default)}. Evidence.raw: {"present", "value", "type"}. 64-bit view preferred,
+32-bit fallback (stable regardless of agent bitness). A missing key/value is OK
+evidence with present=false, never ERROR — "must not exist" checks then fail
+closed correctly.
 """
 import time
 
@@ -29,15 +26,25 @@ def _read_value(hive, key_path: str, value_name: str):
         import winreg
     except ImportError:
         raise RuntimeError("registry_value requires Windows (winreg)")
-    for access in (winreg.KEY_READ | winreg.KEY_WOW64_64KEY, winreg.KEY_READ):
+    masks = (
+        winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        winreg.KEY_READ | winreg.KEY_WOW64_32KEY,
+    )
+    last_os_error = None
+    for idx, access in enumerate(masks):
         try:
             with winreg.OpenKey(hive, key_path, 0, access) as key:
                 value, type_id = winreg.QueryValueEx(key, value_name)
                 return True, _json_safe(value), _type_name(type_id)
         except FileNotFoundError:
-            return False, None, None
-        except OSError:
-            continue  # e.g. WOW64 access denied on some keys -- retry 32-bit
+            if idx == len(masks) - 1 and last_os_error is None:
+                return False, None, None
+            continue
+        except OSError as exc:
+            last_os_error = exc
+            continue  # e.g. WOW64 access denied on 64-bit view -- retry 32-bit
+    if last_os_error is not None:
+        raise last_os_error
     return False, None, None
 
 

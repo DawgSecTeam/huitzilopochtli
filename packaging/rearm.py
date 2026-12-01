@@ -6,15 +6,24 @@ so a take-home box replays without a redeploy. Run ON the box:
 box as a NEW entity at the engine — a far bigger action than a session retry.
 """
 import argparse
+import json
 import os
-import sys
+import shutil
+import tempfile
 
-_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-_REPO_ROOT = os.path.dirname(_THIS_DIR)
-if _REPO_ROOT not in sys.path:
-    sys.path.insert(0, _REPO_ROOT)
 
-import agent.config  # noqa: E402
+def _load_rearm_config(config_path: str) -> tuple[str, str | None]:
+    """Read report_path and identity_path directly from agent_config.json
+    using stdlib json so rearm.py works standalone on deployed boxes."""
+    with open(config_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or not data.get("report_path"):
+        raise ValueError(f"config {config_path!r}: missing 'report_path'")
+    report_path = str(data["report_path"])
+    identity_path = data.get("identity_path")
+    if identity_path is not None:
+        identity_path = str(identity_path)
+    return report_path, identity_path
 
 
 def _enrolled_marker_path(identity_path: str) -> str:
@@ -51,25 +60,28 @@ def _maybe_remove(path: str) -> bool:
             return False
 
 
+def _interactive_homes() -> list:
+    if os.name == "nt":
+        return [os.environ.get("PUBLIC", r"C:\Users\Public")]
+    homes = []
+    try:
+        import pwd
+        for entry in pwd.getpwall():
+            if 1000 <= entry.pw_uid < 60000:
+                shell = entry.pw_shell or ""
+                if shell.endswith(("/nologin", "/false")):
+                    continue
+                homes.append(entry.pw_dir)
+    except (ImportError, KeyError):
+        pass
+    return homes
+
+
 def _remove_user_mirrors() -> list:
     """Delete the per-user Documents/Desktop report mirrors: the CLI searches
     them first, so a survivor keeps showing the dead session's grade."""
     removed = []
-    if os.name == "nt":
-        homes = [os.environ.get("PUBLIC", r"C:\Users\Public")]
-    else:
-        homes = []
-        try:
-            import pwd
-            for entry in pwd.getpwall():
-                if 1000 <= entry.pw_uid < 60000:
-                    shell = entry.pw_shell or ""
-                    if shell.endswith(("/nologin", "/false")):
-                        continue
-                    homes.append(entry.pw_dir)
-        except (ImportError, KeyError):
-            pass
-    for home in homes:
+    for home in _interactive_homes():
         for rel in (
             os.path.join("Documents", "huitzilopochtli", "report.html"),
             os.path.join("Documents", "huitzilopochtli", "report.json"),
@@ -82,26 +94,47 @@ def _remove_user_mirrors() -> list:
     return removed
 
 
+def _remove_forensics_and_adversary_state() -> list:
+    """Delete per-player Forensics-Questions.txt files and adversary state."""
+    removed = []
+    for home in _interactive_homes():
+        f_path = os.path.join(home, "Desktop", "Forensics-Questions.txt")
+        if _maybe_remove(f_path):
+            removed.append(f_path)
+    adv_dir = (
+        os.path.join(tempfile.gettempdir(), "huitzilopochtli-adversary")
+        if os.name == "nt"
+        else "/var/lib/huitzilopochtli/adversary"
+    )
+    if os.path.isdir(adv_dir):
+        try:
+            shutil.rmtree(adv_dir)
+            removed.append(adv_dir)
+        except OSError:
+            pass
+    return removed
+
+
 def rearm(install_dir: str, config_path: str, reset_identity: bool) -> list:
     """Perform the reset, returning a list of human-readable action strings."""
     actions = []
 
-    config = agent.config.load_config(config_path)
+    report_path, identity_path = _load_rearm_config(config_path)
 
-    if _maybe_remove(config.report_path):
-        actions.append(f"removed cached report: {config.report_path}")
+    if _maybe_remove(report_path):
+        actions.append(f"removed cached report: {report_path}")
     else:
-        actions.append(f"no cached report to remove at: {config.report_path}")
+        actions.append(f"no cached report to remove at: {report_path}")
 
     # The score baseline must go with the report: a replayed session starts
     # silent (no baseline -> no spurious penalty alarm on the first re-grade).
-    score_state = _score_state_path(config.report_path)
+    score_state = _score_state_path(report_path)
     if _maybe_remove(score_state):
         actions.append(f"removed score baseline: {score_state}")
     else:
         actions.append(f"no score baseline to remove at: {score_state}")
 
-    snapshot = _snapshot_path(config.report_path)
+    snapshot = _snapshot_path(report_path)
     if _maybe_remove(snapshot):
         actions.append(f"removed report snapshot: {snapshot}")
     else:
@@ -111,13 +144,13 @@ def rearm(install_dir: str, config_path: str, reset_identity: bool) -> list:
         actions.append(f"removed user report mirror: {removed}")
 
     if reset_identity:
-        if config.identity_path:
-            queue_path = config.identity_path + ".queue"
-            if _maybe_remove(config.identity_path):
-                actions.append(f"removed identity file: {config.identity_path}")
+        if identity_path:
+            queue_path = identity_path + ".queue"
+            if _maybe_remove(identity_path):
+                actions.append(f"removed identity file: {identity_path}")
             else:
                 actions.append(
-                    f"no identity file to remove at: {config.identity_path}"
+                    f"no identity file to remove at: {identity_path}"
                 )
             if _maybe_remove(queue_path):
                 actions.append(f"removed queued check-in bundles: {queue_path}")
@@ -125,14 +158,14 @@ def rearm(install_dir: str, config_path: str, reset_identity: bool) -> list:
                 actions.append(f"no queued check-in bundles at: {queue_path}")
             for suffix in (".queue.fail", ".queue.dead", ".directives",
                            ".directives.tmp"):
-                path = config.identity_path + suffix
+                path = identity_path + suffix
                 if _maybe_remove(path):
                     actions.append(f"removed state file: {path}")
             # The .enrolled marker goes too: _ensure_enrolled short-circuits
             # on it, so a leftover would make the brand-new box_id/keypair
             # skip /enroll and be rejected 403 forever (packaging/README.md
             # §17 reset flow).
-            enrolled_marker = _enrolled_marker_path(config.identity_path)
+            enrolled_marker = _enrolled_marker_path(identity_path)
             if _maybe_remove(enrolled_marker):
                 actions.append(f"removed enrollment marker: {enrolled_marker}")
             else:
@@ -142,10 +175,12 @@ def rearm(install_dir: str, config_path: str, reset_identity: bool) -> list:
                 "--reset-identity given but config has no identity_path "
                 "(honor mode has none); nothing to do"
             )
+        for removed_item in _remove_forensics_and_adversary_state():
+            actions.append(f"removed session artifact: {removed_item}")
     else:
-        if config.identity_path:
+        if identity_path:
             actions.append(
-                f"preserved identity/seq (not touching {config.identity_path}); "
+                f"preserved identity/seq (not touching {identity_path}); "
                 "pass --reset-identity to also rotate box identity"
             )
 

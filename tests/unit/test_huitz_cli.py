@@ -32,8 +32,6 @@ from common.schema import (
 )
 
 
-# --- fixtures -----------------------------------------------------------------
-
 class _FakeStream(io.StringIO):
     def __init__(self, tty=False):
         super().__init__()
@@ -105,15 +103,10 @@ def _honor_snapshot(tmp_path, **kw):
     return str(tmp_path / "report.json"), snap
 
 
-# --- answers ------------------------------------------------------------------
-
 class TestAnswers:
     TEMPLATE = answers.render_template([(1, "Who?"), (2, "What?")])
 
     def test_extract_blank_placeholder_reads_unanswered(self):
-        # Placeholder semantics match the collector exactly: the raw
-        # underscores come back (not None); the check module and the
-        # answer_equals matcher treat them as unanswered.
         answer, found = answers.extract_answer(self.TEMPLATE, 1)
         assert found and answers.ANSWER_PLACEHOLDER_RE.match(answer)
 
@@ -122,7 +115,6 @@ class TestAnswers:
             answers.blank_line(), "Answer: hal9000", 1)
         answer, found = answers.extract_answer(content, 1)
         assert found and answer == "hal9000"
-        # the other question is untouched (still the placeholder)
         answer2, found2 = answers.extract_answer(content, 2)
         assert found2 and answers.ANSWER_PLACEHOLDER_RE.match(answer2)
 
@@ -139,7 +131,6 @@ class TestAnswers:
         new, found = answers.set_answer(self.TEMPLATE, 2, "203.0.113.7")
         assert found
         assert "Answer: 203.0.113.7" in new
-        # Q1's block is byte-identical
         assert "Q1: Who?" in new and "Answer: " + "_" * 44 in new
         assert "Q2: What?" in new
 
@@ -153,7 +144,6 @@ class TestAnswers:
             l for l in self.TEMPLATE.splitlines() if l.strip() != "Answer:") + "\n"
         new, found = answers.set_answer(stripped, 1, "repaired")
         assert found
-        # re-inserted under Q1, before Q2
         assert new.index("Answer: repaired") < new.index("Q2:")
 
     def test_set_answer_preserves_trailing_newline_state(self):
@@ -162,15 +152,8 @@ class TestAnswers:
         assert not answers.set_answer(no_final_newline, 1, "x")[0].endswith("\n")
 
 
-# --- board ---------------------------------------------------------------------
-
 class TestRankedSplit:
-    """total = hardening + SLA accrual, derived once (round 6 finding 2).
-
-    Live symptom: `huitz score` printed "514 pts" beside a 150-pt board and
-    read as broken aggregation. The engine scores the sum; the box must show
-    the two parts so accrual is never mistaken for hardening progress.
-    """
+    """total = hardening + SLA accrual, derived once (round 6 finding 2)."""
 
     def _ranked(self, total, accruals):
         s = _score(
@@ -204,7 +187,6 @@ class TestRankedSplit:
             next_checkin_s=60)
         assert snap["hardening_points"] == 10
         assert snap["service_points"] == 30
-        # and the snapshot validator accepts it
         snapshot.validate(snap, "mem") if hasattr(snapshot, "validate") else None
 
     def test_ranked_header_shows_hardening_and_service(self):
@@ -228,15 +210,15 @@ class TestBoard:
     def test_forensics_excluded_from_fixed_and_max(self):
         b = board_mod.build_board(_score(), _manifest())
         assert all("attacker" not in v.title for v in b.fixed)
-        assert b.vulns_total == 2          # c1, c2 — f1 is forensics
-        assert b.max_possible == 20        # 10 + 10, forensics' 20 excluded
+        assert b.vulns_total == 2
+        assert b.max_possible == 20
         assert b.forensics_earned == 1
         assert b.forensics[0].ordinal == 1
         assert b.forensics[0].answers_path == "/tmp/FQ.txt"
 
     def test_progress_by_points_and_count_fallback(self):
         b = board_mod.build_board(_score(), _manifest())
-        assert b.progress_pct == 50        # 10 earned / 20 max
+        assert b.progress_pct == 50
         only_failed = _score(results=[
             CheckResult(check_id="c2", category=Category.VULN, awarded_points=0,
                         passed=False, reason="x"),
@@ -299,7 +281,6 @@ class TestBoard:
         assert b.forensics_submitted == 0
 
     def test_dict_manifest_form(self):
-        # engine-side callers may hold parsed JSON, not dataclasses
         m = _manifest()
         d = {
             "scenario_name": m.scenario_name, "theme": {"title": "Dict Title"},
@@ -317,8 +298,6 @@ class TestBoard:
         assert b.title == "Dict Title" and b.vulns_total == 1
 
 
-# --- snapshot -------------------------------------------------------------------
-
 class TestSnapshot:
     def test_honor_snapshot_has_no_results(self):
         snap = snapshot.build_snapshot(
@@ -326,7 +305,7 @@ class TestSnapshot:
             delta=-5, computed_at=100.0)
         assert "results" not in snap, "honor snapshot must not spoil failed checks"
         assert snap["delta"] == -5
-        assert snap["next_event_at"] == 170.0   # computed_at + 70s timer estimate
+        assert snap["next_event_at"] == 170.0
         assert snap["last_confirmed_at"] is None
         assert snap["total"] == 30
 
@@ -358,8 +337,6 @@ class TestSnapshot:
         report = tmp_path / "report.html"
         snapshot.write(str(report), snap)
         loaded = snapshot.read(snapshot.snapshot_path_for(str(report)))
-        # A stale report.json (pre-fix) can never make `score --json` echo
-        # the failed check.
         assert [r["check_id"] for r in loaded["results"]] == ["c1", "p1", "f1"]
 
     def test_ranked_snapshot_carries_rank_clock_and_uptime_history(self):
@@ -374,7 +351,6 @@ class TestSnapshot:
         assert snap["rank"] == 2 and snap["rank_total"] == 6
         assert snap["run_ends_at"] == 4000.0
         assert snap["sla_status"][0]["history"] == ["DOWN", "UP", "UP"]
-        # The new fields validate (and are optional for older snapshots).
         snapshot._validate_snapshot(snap, "mem")
 
     def test_ranked_snapshot_keeps_failed_forensics_result(self):
@@ -409,8 +385,6 @@ class TestSnapshot:
         snap = snapshot.build_snapshot(
             score, _manifest(), mode="ranked", agent_version="t", delta=0,
             computed_at=100.0, server_time=500.0, next_checkin_s=60)
-        # A stale/foreign failed non-forensics row must still be stripped on
-        # read; the forensics one survives the sweep.
         snap["results"].append({
             "check_id": "c2", "category": "vuln", "awarded_points": 0,
             "passed": False, "reason": "equals removed expected yes",
@@ -464,8 +438,6 @@ class TestSnapshot:
         assert snap["forensics_submitted"] == 1
 
     def test_older_snapshot_without_submission_fields_reads(self, tmp_path):
-        # Snapshots written before the submitted/graded fields existed must
-        # still validate: the fields are optional, absent reads as False.
         path, snap = _honor_snapshot(tmp_path)
         for entry in snap["forensics"]:
             entry.pop("submitted", None)
@@ -507,8 +479,6 @@ class TestSnapshot:
             snapshot.read(str(versionless))
 
 
-# --- term ------------------------------------------------------------------------
-
 class TestTerm:
     @pytest.mark.parametrize("env,expected", [
         ({"NO_COLOR": "1"}, term.NONE),
@@ -527,11 +497,8 @@ class TestTerm:
             monkeypatch.delenv(name, raising=False)
         assert term.detect_depth(_FakeStream(True), "never") == term.NONE
         monkeypatch.setenv("NO_COLOR", "1")
-        # NO_COLOR wins on auto even for a TTY...
         assert term.detect_depth(_FakeStream(True), "auto") == term.NONE
-        # ...but an explicit always beats it.
         assert term.detect_depth(_FakeStream(True), "always") == term.C16
-        # FORCE_COLOR re-enables color for piped output under NO_COLOR.
         monkeypatch.setenv("FORCE_COLOR", "1")
         assert term.detect_depth(_FakeStream(False), "auto") == term.C16
 
@@ -554,7 +521,7 @@ class TestTerm:
     def test_accent_maps_into_palette(self):
         sty = term.Style(term.C256, accent="#ff0000")
         out = sty.color("x", "accent")
-        assert "\x1b[38;5;9m" in out  # xterm 9 = bright red
+        assert "\x1b[38;5;9m" in out
         sty16 = term.Style(term.C16, accent="#ff0000")
         assert "\x1b[38;5;" in sty16.color("x", "accent")
 
@@ -564,7 +531,7 @@ class TestTerm:
         assert term.visible_len(styled) == 5
         cut = term.truncate_ansi(styled + " world", 5)
         assert term.visible_len(cut) == 5
-        assert not cut.endswith("m world")  # escape not split mid-sequence
+        assert not cut.endswith("m world")
         assert term.truncate_ansi("plain", 10) == "plain"
 
     def test_fmt_mmss(self):
@@ -588,15 +555,15 @@ class TestTerm:
         out = term.wrap_ansi("aaa bbb ccc ddd eee", 10, subsequent_indent="  ")
         for line in out.splitlines():
             assert term.visible_len(line) <= 10
-        assert out.splitlines()[1].startswith("  ")  # hanging indent
+        assert out.splitlines()[1].startswith("  ")
 
     def test_wrap_ansi_styled_span_flows_across_wrap(self):
         sty = term.Style(term.C256, accent="#0a7ea4")
         wrapped = term.wrap_ansi(sty.bold("alpha beta gamma delta"), 11)
         for line in wrapped.splitlines():
             assert term.visible_len(line) <= 11
-        assert wrapped.count("\x1b[1m") == 1  # style opens once...
-        assert wrapped.endswith("\x1b[0m")    # ...and closes at the very end
+        assert wrapped.count("\x1b[1m") == 1
+        assert wrapped.endswith("\x1b[0m")
 
     def test_wrap_ansi_hard_splits_unbreakable(self):
         out = term.wrap_ansi("abcdefghijklm", 5)
@@ -605,8 +572,6 @@ class TestTerm:
     def test_detect_height_floor(self):
         assert term.detect_height(_FakeStream()) >= 4
 
-
-# --- cli rendering ---------------------------------------------------------------
 
 class TestRenderScorecard:
     def _render(self, snap, width=80, tty=False, **kw):
@@ -624,7 +589,6 @@ class TestRenderScorecard:
         assert "PENALTIES — 1" in out and "Firewall still enabled" in out and "-5" in out
         assert "FORENSICS — 1 of 1" in out
         assert "Q1 Which account did the attacker create?" in out
-        # spoilers never render
         assert "Guest account removed" not in out
         assert "equals FOUND" not in out and "c2" not in out
 
@@ -652,9 +616,9 @@ class TestRenderScorecard:
     def test_board_warns_on_wrong_answer(self, tmp_path):
         snap, _ = self._wrong_answer_snapshot(tmp_path)
         out = self._render(snap)
-        assert "✗" in out                      # the not-correct cross mark
+        assert "✗" in out
         assert "FORENSICS — 0 of 1 · 1 answered" in out
-        assert "✓" not in out.split("FORENSICS")[1]  # no credit is claimed
+        assert "✓" not in out.split("FORENSICS")[1]
 
     def test_forensics_screen_warns_on_wrong_answer(self, tmp_path):
         snap, forensics_path = self._wrong_answer_snapshot(tmp_path)
@@ -667,8 +631,6 @@ class TestRenderScorecard:
         assert "recorded — not correct on the last grade" in out
 
     def test_submitted_without_result_shows_pending_never_wrong(self, tmp_path):
-        # Ranked live: the engine withholds per-question forensics results.
-        # A submission must read as pending, never as "not correct".
         snap, _ = self._wrong_answer_snapshot(tmp_path)
         snap["forensics"][0]["graded"] = False
         out = self._render(snap)
@@ -678,8 +640,6 @@ class TestRenderScorecard:
         assert "FORENSICS — 0 of 1 · 1 answered" in out
 
     def test_run_over_board_shows_wrong_answer(self, tmp_path):
-        # Post-run ranked: the engine's frozen response carries the failed
-        # forensics result; the board warns exactly like honor mode.
         score = _score(results=[
             CheckResult(check_id="c1", category=Category.VULN,
                         awarded_points=10, passed=True, reason=""),
@@ -716,7 +676,7 @@ class TestRenderScorecard:
             awaiting_engine=True)
         out = self._render(snap)
         assert "submitted — awaiting engine" in out
-        assert "30 pts" not in out  # no score exists yet; nothing to show
+        assert "30 pts" not in out
 
     def test_ranked_is_positive_only_like_honor(self):
         from common.schema import SlaStatus
@@ -734,7 +694,7 @@ class TestRenderScorecard:
         assert "equals FOUND" not in out
         assert "VULNERABILITIES FIXED — 1 of 2" in out
         assert "SSH root login disabled" in out
-        assert "Firewall still enabled" in out  # incurred penalty, named
+        assert "Firewall still enabled" in out
         assert "authoritative score" in out
         assert "SLA STATUS" in out and "UP" in out
 
@@ -763,13 +723,11 @@ class TestRenderScorecard:
         now = 1700000000.0 + 10
         text = self._render(snap, now=now)
         assert "next re-grade ~01:00" in text
-        late = self._render(snap, now=1700000000.0 + 100)  # 40s overdue: calm
+        late = self._render(snap, now=1700000000.0 + 100)
         assert "next re-grade due now" in late
-        stalled = self._render(snap, now=1700000000.0 + 3600)  # ~1h: name it
+        stalled = self._render(snap, now=1700000000.0 + 3600)
         assert "next re-grade overdue by 58:50 (timer stalled?)" in stalled
 
-
-# --- cli commands ------------------------------------------------------------------
 
 class TestCliCommands:
     def test_score_renders_and_json(self, tmp_path, monkeypatch):
@@ -778,7 +736,7 @@ class TestCliCommands:
         assert cli.main(["score", "--report", path], outstream=out) == 0
         text = out.getvalue()
         assert "VULNERABILITIES FIXED" in text
-        assert "try: huitz watch" in text  # one-shot shows hints
+        assert "try: huitz watch" in text
 
         out2 = _FakeStream()
         assert cli.main(["score", "--json", "--report", path],
@@ -840,7 +798,6 @@ class TestCliCommands:
         answers_path.write_text(
             answers.render_template([(1, "Who?"), (2, "What?")]),
             encoding="utf-8")
-        # A scenario with TWO questions, sharing one answers file.
         two_questions = _manifest(
             forensics_path=str(answers_path),
             checks=[
@@ -866,7 +823,6 @@ class TestCliCommands:
             _score(), two_questions, mode="honor", agent_version="t",
             delta=0, computed_at=100.0)
 
-        # scripted answer
         out = _FakeStream()
         rc = cli.set_forensics_answer(snap, 2, "203.0.113.7", None,
                                       _FakeStream(), out)
@@ -876,7 +832,6 @@ class TestCliCommands:
         assert "Q1: Who?" in content
         assert "scores on the next re-grade" in out.getvalue()
 
-        # interactive prompt (forced tty-ish via monkeypatched is_interactive)
         monkeypatch.setattr(term, "is_interactive", lambda s: True)
         out = _FakeStream()
         rc = cli.set_forensics_answer(snap, 1, None, None,
@@ -884,7 +839,6 @@ class TestCliCommands:
         assert rc == 0
         assert "Answer: hal" in answers_path.read_text(encoding="utf-8")
 
-        # '-' clears back to the placeholder
         cli.set_forensics_answer(snap, 1, "-", None, _FakeStream(), _FakeStream())
         assert answers.blank_line() in answers_path.read_text(encoding="utf-8")
 
@@ -934,7 +888,6 @@ class TestCliCommands:
                             lambda p: str(tmp_path / "nope.json"))
         monkeypatch.setattr(cli, "_desktop_report_paths", lambda: [])
         monkeypatch.delenv(cli.ENV_REPORT, raising=False)
-        # main() converts the CliError to an exit code + stderr message
         assert cli.main(["watch", "--once"], outstream=_FakeStream(),
                         instream=_FakeStream()) == 1
 
@@ -993,8 +946,6 @@ class TestJoinCodeArg:
                         outstream=_FakeStream()) == 2
 
 
-# --- dispatch (agent/__main__ verb routing) ----------------------------------------
-
 class TestDispatch:
     def test_verbs_route_to_cli(self, monkeypatch):
         import agent.__main__ as agent_main
@@ -1004,7 +955,6 @@ class TestDispatch:
         assert exc.value.code == 0
 
     def test_config_path_stays_classic(self, monkeypatch, tmp_path):
-        # a config path must NOT be swallowed by the verb dispatcher
         import agent.__main__ as agent_main
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(sys, "argv", ["agent.pyz", "not-a-config.json"])
@@ -1026,8 +976,6 @@ class TestDispatch:
         assert cli.main(["frobnicate"]) == 2
         assert "did you mean" not in capsys.readouterr().err
 
-
-# --- readme: compile embeds, snapshot carries, CLI renders ---------------------
 
 HANDBOOK = """# Factory Handbook
 
@@ -1074,14 +1022,12 @@ def test_compile_embeds_readme_text_in_manifest(tmp_path):
     priv, _pub = keypair()
     out = compile_scenario(str(yaml_path), str(tmp_path / "out"), priv)
     manifest = json.loads((tmp_path / "out" / "manifest.signed.json").read_text()
-                          .replace('{"_signature"', '{"_signature"'))  # signed file parses as-is
+                          .replace('{"_signature"', '{"_signature"'))
     snap_manifest = manifest
     assert snap_manifest["theme"]["readme_text"] == HANDBOOK
 
 
 def test_compile_theme_without_readme_succeeds(tmp_path):
-    # validate.py treats theme.readme as optional, so a title/accent-only
-    # theme must compile (no UnboundLocalError) and simply skip the lint.
     import yaml as yaml_mod
     from authoring.compile import compile_scenario
     from common.crypto.signing import keypair
@@ -1115,7 +1061,6 @@ def test_snapshot_carries_readme(tmp_path):
                                    agent_version="t", delta=0,
                                    computed_at=100.0)
     assert snap["readme"] == HANDBOOK
-    # and stays None when the scenario ships none
     snap2 = snapshot.build_snapshot(_score(), _manifest(), mode="honor",
                                     agent_version="t", delta=0,
                                     computed_at=100.0)
@@ -1131,14 +1076,14 @@ class TestReadme:
         out = self._render(HANDBOOK)
         lines = out.splitlines()
         assert lines[0] == "Factory Handbook"
-        assert set(lines[1]) == {"─"}  # accent rule under h1
+        assert set(lines[1]) == {"─"}
         assert "## Ground rules" not in out and "Ground rules" in out
-        assert "• Keep the recipe vault locked." in out  # bold stripped, bullet kept
+        assert "• Keep the recipe vault locked." in out
         assert "**" not in out and "`" not in out
         assert "See the portal <https://example.test/portal> for scoring." in out
         assert "1." in out and "Fix things" in out
         assert "> Hardening" not in out and "Hardening is a habit." in out
-        assert any(l.strip() == "sudo huitz score" for l in lines)  # fence content
+        assert any(l.strip() == "sudo huitz score" for l in lines)
 
     def test_ascii_symbols(self):
         sty = term.Style(term.NONE)
@@ -1164,7 +1109,6 @@ class TestReadme:
                         outstream=raw) == 0
         assert raw.getvalue() == HANDBOOK or raw.getvalue() == HANDBOOK + "\n"
 
-        # no handbook in the scenario -> clean runtime error
         path2, _ = _honor_snapshot(tmp_path / "b")
         assert cli.main(["readme", "--report", path2],
                         outstream=_FakeStream()) == 1
@@ -1176,7 +1120,7 @@ class TestReadme:
         import types
 
         import agent.config as config_mod
-        import agent.__main__ as agent_main
+        import agent.manifest as manifest_mod
 
         monkeypatch.setenv("NO_COLOR", "1")
         monkeypatch.delenv(cli.ENV_REPORT, raising=False)
@@ -1187,14 +1131,14 @@ class TestReadme:
                             lambda: str(tmp_path / "agent_config.json"))
         config = types.SimpleNamespace(
             mode=Mode.RANKED,
-            identity_path=str(tmp_path / "identity.json"),  # never written
+            identity_path=str(tmp_path / "identity.json"),
             manifest_path=str(tmp_path / "manifest.signed.json"),
             authoring_public_key_path=str(tmp_path / "authoring_public_key.b64"),
             allow_unsigned_manifest=False,
         )
         monkeypatch.setattr(config_mod, "load_config", lambda path: config)
         monkeypatch.setattr(
-            agent_main, "_load_manifest",
+            manifest_mod, "load_manifest",
             lambda *a, **kw: _manifest(theme={
                 "title": "X", "readme_text": HANDBOOK, "accent": "#0a7ea4"}))
 
@@ -1203,25 +1147,19 @@ class TestReadme:
         assert "Factory Handbook" in out.getvalue()
         assert "huitz join" in out.getvalue()
 
-        # The score verbs say what is actually missing instead of sending a
-        # ranked player to `sudo huitz grade`.
         with pytest.raises(cli.CliError, match="huitz join"):
             cli._load_snapshot(None)
 
     def test_wrapped_prose_reflows_and_never_spills(self):
-        # Source hard-wraps are an authoring artifact: the renderer folds the
-        # paragraph and re-wraps it to the terminal width.
         src = ("This is a long paragraph that the author hard-wrapped at\n"
                "some arbitrary column, expecting the renderer to join the\n"
                "lines back together before wrapping to the terminal.\n")
         out = self._render(src, width=40)
         for line in out.splitlines():
             assert term.visible_len(line) <= 40
-        assert "hard-wrapped at some arbitrary" in out  # source break removed
+        assert "hard-wrapped at some arbitrary" in out
 
     def test_multiline_emphasis_renders_without_asterisks(self):
-        # The handbook hard-wraps mid-span: bold crossing a newline must still
-        # render (the old per-line renderer printed the literal asterisks).
         src = ("Your job: **find and remove every way\n"
                "it comes back** in the box. *softly\n"
                "returns.*\n")
@@ -1249,16 +1187,16 @@ class TestReadme:
     def test_h1_title_is_bold_ink_with_accent_rule(self):
         sty = term.Style(term.C16, accent="#0a7ea4")
         out = cli.render_readme("# Title\n", sty, term.Symbols(True), 80)
-        assert "\x1b[1mTitle\x1b[0m" in out          # bold, terminal default ink
+        assert "\x1b[1mTitle\x1b[0m" in out
         accent_param = term._rgb_ansi((0x0a, 0x7e, 0xa4), term.C16)
-        assert accent_param in out                   # the rule keeps the accent
+        assert accent_param in out
 
     def test_fence_lines_wrap_never_ellipsize(self):
         long_cmd = ("openssl enc -aes-256-cbc -in secret.txt "
                     "-out secret.enc -k password123456")
         out = self._render(f"```\n{long_cmd}\n```\n", width=40)
         assert "…" not in out
-        assert "password123456" in out  # the tail survives (was ellipsized away)
+        assert "password123456" in out
         for line in out.splitlines():
             assert term.visible_len(line) <= 40
 
@@ -1315,8 +1253,8 @@ class TestScorecardContrast:
         out = self._styled(snap)
         hits = self._lines_with(out, "answers: ")
         assert hits
-        assert self._accent() in hits[0]   # the path is the actionable bit
-        assert self._muted() in hits[0]    # the label stays chrome
+        assert self._accent() in hits[0]
+        assert self._muted() in hits[0]
 
     def test_countdown_note_neutral_is_ink(self):
         sty = term.Style(term.C16, accent="#0a7ea4")
@@ -1328,7 +1266,7 @@ class TestScorecardContrast:
         late = cli._countdown_note(
             {"mode": "honor", "next_event_at": 1700000000.0},
             1700000000.0 + 3600, sty)
-        assert "overdue" in late and "\x1b[" in late   # still escalates
+        assert "overdue" in late and "\x1b[" in late
 
     def test_watch_restyles_with_snapshot_accent(self, tmp_path, monkeypatch):
         path, _snap = _honor_snapshot(tmp_path)
@@ -1345,8 +1283,8 @@ class TestScorecardContrast:
                            _FakeStream(tty=True), _FakeStream(tty=True))
         assert rc == cli._EXIT_OK
         assert calls, "watch must create a style"
-        assert calls[0] is None            # built before any snapshot exists
-        assert "#0a7ea4" in calls[1:]      # restyled once the snapshot lands
+        assert calls[0] is None
+        assert "#0a7ea4" in calls[1:]
 
 
 class TestPaging:
@@ -1421,7 +1359,7 @@ class TestPaging:
         monkeypatch.setattr(cli.agent.term, "detect_height", lambda stream: 500)
         tty2 = _FakeStream(tty=True)
         assert cli.main(["score", "--report", path], outstream=tty2) == 0
-        assert calls == {}  # short board: flat print, no pager
+        assert calls == {}
         assert "pts" in tty2.getvalue()
 
     def test_score_no_pager_flag_prints_flat(self, tmp_path, monkeypatch):
@@ -1441,7 +1379,7 @@ class TestPaging:
         monkeypatch.setenv("PAGER", "cat -s")
         assert cli._pager_argv() == ["cat", "-s"]
         monkeypatch.setenv("PAGER", "less")
-        assert cli._pager_argv() == ["less", "-R"]  # -R added for a bare less
+        assert cli._pager_argv() == ["less", "-R"]
         monkeypatch.setenv("PAGER", "")
         monkeypatch.setattr(cli.shutil, "which", lambda name: False)
         assert cli._pager_argv() is None
@@ -1455,12 +1393,11 @@ class TestOverdueCountdown:
         return cli._countdown_note(self.SNAP, now, sty)
 
     def test_within_cadence_says_checking(self):
-        # 60s past due: normal cadence jitter, stays calm
         assert "checking…" in self._note(1700000060.0)
         assert "overdue" not in self._note(1700000060.0)
 
     def test_long_overdue_names_the_stall(self):
-        note = self._note(1700000300.0)  # 5 min past due
+        note = self._note(1700000300.0)
         assert "overdue by 05:00" in note
         assert "stalled" in note
 
@@ -1471,8 +1408,6 @@ class TestOverdueCountdown:
                                      now=snap["next_event_at"] + 300)
         assert "next re-grade overdue by 05:00 (timer stalled?)" in frame
 
-
-# --- 1.0 CLI hardening ------------------------------------------------------
 
 def test_help_survives_ascii_only_output():
     import os
@@ -1523,7 +1458,6 @@ def test_per_question_answers_paths_are_honored(tmp_path):
     import agent.cli as cli
     from agent import snapshot
     manifests = _manifest()
-    # Two questions, two different answers files.
     manifests.forensics = []
     snap = snapshot.build_snapshot(_score(), manifests, mode="honor",
                                    agent_version="t", delta=0, computed_at=1.0)
@@ -1566,7 +1500,6 @@ def test_unknown_long_option_is_a_usage_error():
         cli._split_flags(["--definitely-not-a-flag"], set(), set())
 
 
-# --- the Windows join surface ------------------------------------------------
 # A Windows box ships no `huitz` on PATH and its install dir is admin-only, so
 # guidance that says "run huitz join" is a dead end there: the player needs the
 # Desktop joiner (packaging/huitz-join-win.pyw). These lock the wording to the
@@ -1590,7 +1523,6 @@ def test_windows_help_says_there_is_no_huitz_command(monkeypatch):
     text = out.getvalue()
     assert "no `huitz` command" in text
     assert "agent.pyz" in text and cli.JOIN_ICON_NAME in text
-    # The verbs themselves are still documented; the note is additive.
     assert "huitz score" in text
 
 

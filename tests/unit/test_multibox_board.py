@@ -64,7 +64,7 @@ def _seat(store, comp, name, boxes):
     store.create_run_slots(player.player_id, comp.id,
                            store.get_competition_scenarios(comp.id))
     primary = None
-    for slot in store.list_run_slots(player.player_id):  # lineup order
+    for slot in store.list_run_slots(player.player_id):
         box_id = boxes.get(slot.scenario_name)
         if box_id:
             store.create_box(box_id, "pk", slot.scenario_name,
@@ -104,10 +104,8 @@ def test_multi_box_row_totals_are_sums(store):
     assert row["total"] == 30
     assert row["hardening_points"] == 28 and row["service_points"] == 2
     assert row["forensics_points"] == 0
-    # Per-box breakdown appears only for a real lineup.
     assert {b["scenario_name"]: b["total"] for b in row["boxes"]} == \
         {"BoxA": 10, "BoxB": 20}
-    # Services fan out over the lineup, labeled, in lineup order.
     scenarios = [s["scenario"] for s in row["services"]]
     assert scenarios == ["BoxA", "BoxB"]
     assert all(s["state"] == "PENDING" for s in row["services"])
@@ -119,7 +117,6 @@ def test_partially_bound_seat_counts_only_bound_boxes(store):
     rows = competition.leaderboard_payload(store, comp)["leaderboard"]
     assert rows[0]["total"] == 10
     assert "boxes" in rows[0] and len(rows[0]["boxes"]) == 1
-    # The unbound scenario's services still show as PENDING.
     assert [s["scenario"] for s in rows[0]["services"]] == ["BoxA", "BoxB"]
 
 
@@ -132,14 +129,13 @@ def test_unbound_seat_stays_off_the_board(store):
 
 def test_rank_is_the_seat_total_across_both_teams(store):
     comp = _comp(store, [("BoxA", 1), ("BoxB", 1)])
-    _seat(store, comp, "Full", {"BoxA": "bA1", "BoxB": "bB1"})       # 30
-    _seat(store, comp, "Half", {"BoxB": "bB2"})                      # 20
+    _seat(store, comp, "Full", {"BoxA": "bA1", "BoxB": "bB1"})
+    _seat(store, comp, "Half", {"BoxB": "bB2"})
     rows = competition.leaderboard_payload(store, comp)["leaderboard"]
     by_name = {r["name"]: r for r in rows}
     assert by_name["Full"]["rank"] == 1
     assert by_name["Half"]["rank"] == 2
-    # An exact team-total tie shares a rank, per the standard rule.
-    _seat(store, comp, "Also", {"BoxA": "bA3", "BoxB": "bB4"})       # 30
+    _seat(store, comp, "Also", {"BoxA": "bA3", "BoxB": "bB4"})
     rows = competition.leaderboard_payload(store, comp)["leaderboard"]
     by_name = {r["name"]: r for r in rows}
     assert by_name["Full"]["rank"] == 1 == by_name["Also"]["rank"]

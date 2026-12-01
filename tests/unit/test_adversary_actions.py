@@ -30,12 +30,7 @@ class FakeCtx:
     pass
 
 
-# ---------------------------------------------------------------------------
-# Registry shape
-# ---------------------------------------------------------------------------
-
 def test_actions_registry_vocabulary():
-    # The closed vocabulary plus the one engine-reserved action
     # (wall_message): absent from common.adversary.ADVERSARY_ACTIONS, so a
     # scenario can never author it, the checkin handler issues it.
     assert set(ACTIONS.keys()) == {
@@ -49,14 +44,7 @@ def test_actions_registry_vocabulary():
     assert set(ACTIONS.keys()) == ADVERSARY_ACTIONS | {"wall_message"}
 
 
-# ---------------------------------------------------------------------------
-# drop_inert_artifact
-# ---------------------------------------------------------------------------
-
 def test_drop_inert_artifact_writes_inert_nonexecutable_file(tmp_path, monkeypatch):
-    # drop_inert_artifact confines writes under a dedicated sandbox base dir
-    # (overridable via env). Point the sandbox at tmp_path and use a relative
-    # path; the marker lands inside the sandbox.
     monkeypatch.setenv("HUITZILOPOCHTLI_ARTIFACT_DIR", str(tmp_path))
     target = tmp_path / "marker.txt"
     ctx = FakeCtx()
@@ -68,13 +56,12 @@ def test_drop_inert_artifact_writes_inert_nonexecutable_file(tmp_path, monkeypat
     content = target.read_text(encoding="utf-8")
     assert content.strip() != ""
     assert not content.startswith("#!")
-    assert "\x00" not in content  # plain text, not binary/executable payload
+    assert "\x00" not in content
 
     mode = os.stat(target).st_mode
     exec_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
     assert mode & exec_bits == 0
 
-    # Source explicitly sets 0o644.
     assert stat.S_IMODE(mode) == 0o644
 
 
@@ -109,16 +96,9 @@ def test_resolve_artifact_path_rejects_link_inside_base(tmp_path):
 
 
 def test_drop_inert_artifact_missing_path_is_noop(tmp_path):
-    # No "path" key at all -> should not raise, and should not write anything.
     ctx = FakeCtx()
     ACTIONS["drop_inert_artifact"]({}, ctx)
-    # Nothing to assert on disk since no path was given; just confirm no
-    # exception propagated (best-effort action).
 
-
-# ---------------------------------------------------------------------------
-# kill_service
-# ---------------------------------------------------------------------------
 
 def test_kill_service_calls_systemctl_when_systemd_present():
     ctx = FakeCtx()
@@ -159,7 +139,6 @@ def test_kill_service_swallows_subprocess_exception():
     with patch("agent.adversary.actions.os.path.exists", return_value=True), \
          patch("agent.adversary.actions.subprocess.run",
                side_effect=OSError("boom")):
-        # Must not propagate.
         ACTIONS["kill_service"]({"service": "sshd"}, ctx)
 
 
@@ -188,17 +167,11 @@ def test_kill_service_accepts_realistic_unit_names():
         assert args[0] == ["systemctl", "stop", name]
 
 
-# ---------------------------------------------------------------------------
-# flush_firewall
-# ---------------------------------------------------------------------------
-
 def test_flush_firewall_uses_iptables_when_present():
     ctx = FakeCtx()
     from types import SimpleNamespace
 
     def _ok(*_args, **_kwargs):
-        # A successful `iptables -F` returns rc 0; only then does the fix
-        # proceed to `-X` and consider iptables to have done its job.
         return SimpleNamespace(returncode=0)
 
     with patch("agent.adversary.actions.shutil.which",
@@ -244,11 +217,6 @@ def test_flush_firewall_swallows_subprocess_exception():
 
 
 def test_flush_firewall_falls_back_to_nft_when_iptables_raises():
-    # BUG-A3: when iptables is present but its subprocess.run raises (Permission
-    # error, binary removed in a TOCTOU, etc.), the old single-try/except
-    # swallowed it and returned WITHOUT trying nft. The fix makes the iptables
-    # failure fall through to the nft attempt. Here both tools are present but
-    # iptables blows up -> nft flush MUST still be invoked.
     ctx = FakeCtx()
 
     runs = []
@@ -257,7 +225,6 @@ def test_flush_firewall_falls_back_to_nft_when_iptables_raises():
         runs.append(list(cmd))
         if cmd[0] == "iptables":
             raise PermissionError("no caps")
-        # nft succeeds (returns CompletedProcess-like; check=False so unused)
 
     with patch("agent.adversary.actions.shutil.which", return_value="/usr/sbin/x"), \
          patch("agent.adversary.actions.subprocess.run", side_effect=fake_run):
@@ -269,18 +236,12 @@ def test_flush_firewall_falls_back_to_nft_when_iptables_raises():
 
 
 def test_flush_firewall_falls_back_to_nft_when_iptables_returns_nonzero():
-    # BUG-A4: with check=False, a NON-ZERO iptables exit does NOT raise, so the
-    # old code returned after `iptables -F`/`-X` silently failed and never tried
-    # nft -- the most common "iptables present but unusable" signal (permission
-    # denied, box actually running nft). The fix checks returncode and falls
-    # through to nft on any non-zero, and only runs `-X` after a clean `-F`.
     ctx = FakeCtx()
     from types import SimpleNamespace
 
     def _run(cmd, **kwargs):
         if cmd[0] == "iptables":
             return SimpleNamespace(returncode=1)
-        # nft flush succeeds
         return SimpleNamespace(returncode=0)
 
     with patch("agent.adversary.actions.shutil.which",
@@ -292,13 +253,8 @@ def test_flush_firewall_falls_back_to_nft_when_iptables_returns_nonzero():
     cmds = [c.args[0] for c in mock_run.call_args_list]
     assert ["nft", "flush", "ruleset"] in cmds, \
         "nft fallback was not attempted after iptables returned non-zero"
-    # `-F` failed, so `-X` must not be attempted (and nft is tried instead)
     assert ["iptables", "-X"] not in cmds
 
-
-# ---------------------------------------------------------------------------
-# executor.execute dispatch
-# ---------------------------------------------------------------------------
 
 def test_execute_dispatches_to_correct_action():
     ctx = FakeCtx()
@@ -344,9 +300,7 @@ def test_execute_unknown_action_does_not_run_any_action():
         fn.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
 # Security-critical: no network egress / shell-injection primitives, ever.
-# ---------------------------------------------------------------------------
 
 FORBIDDEN_SUBSTRINGS = [
     "socket.socket",

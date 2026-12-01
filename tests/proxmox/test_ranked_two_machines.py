@@ -79,7 +79,6 @@ def test_ranked_mode_across_two_real_machines(proxmox, tmp_path):
         ph.regen_machine_id(proxmox, agent_vmid)
         engine_ip = ph.wait_for_ip(proxmox, engine_vmid, timeout_s=60)
 
-        # --- stand up the engine on its own VM ---
         ph.guest_exec(proxmox, engine_vmid, ["mkdir", "-p", ENGINE_DIR])
         ph.guest_file_write(
             proxmox, engine_vmid, f"{ENGINE_DIR}/bundle.tar.gz", _build_engine_bundle_tar()
@@ -94,9 +93,6 @@ def test_ranked_mode_across_two_real_machines(proxmox, tmp_path):
             f"cd {ENGINE_DIR} && "
             f"PYTHONPATH={ENGINE_DIR} HUITZILOPOCHTLI_PORT={ENGINE_PORT} "
             f"HUITZILOPOCHTLI_ADMIN_TOKEN={ADMIN_TOKEN} HUITZILOPOCHTLI_BIND=0.0.0.0 "
-            # The bundle ships the repo's boxes/ folder; freeze the sweep so
-            # this test's uploaded (non-boxes) scenario is not purged as an
-            # orphan mid-run.
             f"HUITZILOPOCHTLI_SWEEP_INTERVAL_S=3600 "
             f"setsid nohup python3 -m engine.server > /tmp/engine.log 2>&1 "
             f"< /dev/null & echo started"
@@ -107,7 +103,6 @@ def test_ranked_mode_across_two_real_machines(proxmox, tmp_path):
         engine_base = f"http://{engine_ip}:{ENGINE_PORT}"
         _wait_for_http(f"{engine_base}/health", timeout_s=180)
 
-        # --- compile a ranked-mode scenario against the engine's real IP ---
         sys.path.insert(0, REPO_ROOT)
         from authoring.compile import compile_scenario
         from common.crypto import signing
@@ -159,7 +154,6 @@ checks:
         assert resp.status_code == 200, resp.text
         enrollment_token = resp.json()["token"]
 
-        # --- stand up the agent on its own, separate VM ---
         import subprocess
 
         zipapp_path = tmp_path / "agent.pyz"
@@ -198,11 +192,6 @@ checks:
         agent_start = ph.guest_exec(proxmox, agent_vmid, ["/bin/sh", "-c", agent_start_cmd])
         assert agent_start["exitcode"] == 0, agent_start
 
-        # Ed25519 sign/verify in this codebase costs ~1.5-2s/call (see
-        # tests/README.md) -- budget generously for enroll + a couple of
-        # real check-in round trips across a genuine network hop. Poll
-        # tolerantly: a transient connection hiccup mid-wait should retry,
-        # not blow up the whole test (this crashed a prior run outright).
         deadline = time.time() + 90
         leaderboard_rows = []
         while time.time() < deadline:
@@ -227,8 +216,6 @@ checks:
                 f"--- engine.log ---\n{engine_log}\n--- agent.log ---\n{agent_log}"
             )
 
-        # Pull the engine's own log for a sanity check that this really was
-        # a distinct box, not a fluke from stale state.
         log_bytes = ph.guest_file_read(proxmox, engine_vmid, "/tmp/engine.log")
         assert "Traceback" not in log_bytes.decode("utf-8", errors="replace")
     finally:

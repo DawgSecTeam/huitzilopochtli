@@ -1,12 +1,7 @@
 """The `requires` gate: a check cannot be graded without its software.
-
 Field day (2026-11-06): a ranked agent bound to a host with no mail stack
-scored "hardening 84" on Broadneck Post because collect scripts fail-opened
-with `command -v postconf || { echo true; }`. Checks now declare optional
-`requires` prerequisites; the collector evaluates them BEFORE running the
 collect script and reports the third state `unavailable` (not solved, not
-failed), which scores 0 and never counts as a pass anywhere.
-"""
+failed), which scores 0 and never counts as a pass anywhere."""
 from common.evaluator import evaluate
 from common.schema import (
     Category, CheckSpec, CollectorStatus, Rubric, RubricEntry,

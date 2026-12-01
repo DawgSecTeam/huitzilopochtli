@@ -38,9 +38,7 @@ def build_snapshot(score, manifest, *, mode: str, agent_version: str,
                    evidence=None) -> dict:
     """Assemble the snapshot dict. Pure; `write` serializes it.
 
-    Countdowns (honor: computed_at + ~70s observed fire cadence — the timer's
-    60s is activation-to-activation, not wall cadence; ranked: server_time +
-    next_checkin_s) and rank/run_ends_at are display estimates, never scoring
+    Countdowns and rank/run_ends_at are display estimates, never scoring
     inputs (§13). Pass `evidence` to enable forensics submitted-state."""
     b = board_mod.build_board(score, manifest, evidence)
     theme = getattr(manifest, "theme", None)

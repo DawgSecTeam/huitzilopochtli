@@ -26,8 +26,6 @@ from common.schema import (
 )
 
 
-# --- answer_equals matcher ---------------------------------------------------
-
 def _match(matcher, answer):
     return evaluate_matcher(matcher, {"answer": answer})
 
@@ -56,12 +54,10 @@ def test_answer_equals_never_matches_blank():
     matcher = {"tag": "answer_equals", "value": "x"}
     assert _match(matcher, "")[0] is False
     assert _match(matcher, "   ")[0] is False
-    assert _match(matcher, "____")[0] is False          # untouched placeholder
+    assert _match(matcher, "____")[0] is False
     assert _match(matcher, "____ some guess ____")[0] is False
-    assert evaluate_matcher(matcher, {})[0] is False     # no answer field
+    assert evaluate_matcher(matcher, {})[0] is False
 
-
-# --- forensics_answer collector ----------------------------------------------
 
 def _spec(tmp_path, content, ordinal=1, path="answers.txt"):
     p = tmp_path / path
@@ -100,15 +96,13 @@ def test_collector_missing_block_is_error(tmp_path):
     ev = _collect(_spec(tmp_path, "Q2: other\nAnswer: x\n", ordinal=1))
     assert ev.status == CollectorStatus.ERROR
 
-    ev2 = _collect(_spec(tmp_path, None))  # file missing entirely
+    ev2 = _collect(_spec(tmp_path, None))
     assert ev2.status == CollectorStatus.ERROR
 
 
 def test_forensics_answer_registered():
     assert "forensics_answer" in CHECKS
 
-
-# --- compile: public questions, keyed rubric ---------------------------------
 
 def _compile(tmp_path, forensics_yaml):
     scenario = f"""
@@ -151,7 +145,6 @@ forensics:
     [entry] = [e for e in rubric["entries"] if e["check_id"] == "fq1"]
     assert entry["matcher"] == {"tag": "answer_equals", "value": "cocoa-sync"}
     assert entry["points"] == 10
-    # The forensics check spec exists and carries no rubric data.
     [spec] = [c for c in manifest["checks"] if c["id"] == "fq1"]
     assert spec["type"] == "forensics_answer"
     assert "answer" not in spec["collect_params"]
@@ -161,7 +154,7 @@ def test_scenario_yaml_forensics_validation_errors():
     parsed = {
         "scenario": {"name": "x", "version": 1, "mode": "honor", "hosts": ["h"]},
         "checks": [],
-        "forensics": [{"id": "fq1", "question": "q?", "points": 10}],  # no answer
+        "forensics": [{"id": "fq1", "question": "q?", "points": 10}],
     }
     errors = validate_scenario_yaml(parsed, "x.yaml")
     assert any("missing required key 'answer'" in e for e in errors)
@@ -193,7 +186,6 @@ def test_validate_manifest_forensics_id_collision():
     }
     assert any("collides" in e for e in validate_manifest(manifest))
 
-    # A forensics_answer check sharing the question id is by design, not a collision.
     manifest["checks"].append({
         "id": "fq1", "type": "forensics_answer", "category": "vuln", "host_id": "h",
         "collect_params": {}, "display_title": "q", "display_max_points": 5,
@@ -202,8 +194,6 @@ def test_validate_manifest_forensics_id_collision():
     errors = validate_manifest(manifest)
     assert not [e for e in errors if "collides" in e]
 
-
-# --- agent template write-if-missing ----------------------------------------
 
 def _manifest_with_forensics(tmp_path):
     spec = CheckSpec(
@@ -220,8 +210,7 @@ def _manifest_with_forensics(tmp_path):
 
 
 def test_prepare_forensics_writes_template_only_if_missing(tmp_path, monkeypatch):
-    # Force the "default dir" resolution to the tmp dir (no real Desktop lookup).
-    monkeypatch.setattr("agent.__main__._primary_desktop_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("agent.runtime._primary_desktop_dir", lambda: str(tmp_path))
     manifest = _manifest_with_forensics(tmp_path)
 
     _prepare_forensics(manifest, str(tmp_path))
@@ -232,7 +221,6 @@ def test_prepare_forensics_writes_template_only_if_missing(tmp_path, monkeypatch
     assert "Answer: " + "_" * 44 in text
     assert manifest.checks[0].collect_params["path"] == str(answers_path)
 
-    # Team edits survive a re-run: the template is never overwritten.
     answers_path.write_text("Q1: Which file?\nAnswer: my-answer\n", encoding="utf-8")
     _prepare_forensics(manifest, str(tmp_path))
     assert "my-answer" in answers_path.read_text(encoding="utf-8")
@@ -251,7 +239,7 @@ def test_prepare_forensics_grants_users_modify_on_windows(tmp_path, monkeypatch)
     # cannot express NTFS ACLs -- the Windows write path must issue the
     # icacls grant (live-found: the file once shipped read-only to the
     # students who had to edit it).
-    monkeypatch.setattr("agent.__main__._primary_desktop_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("agent.runtime._primary_desktop_dir", lambda: str(tmp_path))
     grants = []
 
     def fake_run(cmd, **kwargs):
@@ -284,10 +272,8 @@ def test_grant_windows_write_acl_is_best_effort(monkeypatch, tmp_path):
     monkeypatch.setattr("agent.__main__.subprocess.run", boom)
     from agent.__main__ import _grant_windows_write_acl
 
-    _grant_windows_write_acl(str(tmp_path / "x.txt"))  # must not raise
+    _grant_windows_write_acl(str(tmp_path / "x.txt"))
 
-
-# --- reporter forensics card -------------------------------------------------
 
 def test_honor_board_renders_forensics_card():
     from agent.reporter import render_report
@@ -310,8 +296,6 @@ def test_honor_board_renders_forensics_card():
     assert "1 of 1 correct" in page
     assert "Which file?" in page
 
-
-# --- board: answered-but-not-correct is visible, not "unanswered" --------------
 
 def _wrong_answer_evidence(answer="nope", status=CollectorStatus.OK):
     return Evidence(
@@ -344,9 +328,6 @@ def test_board_marks_wrong_answer_submitted_not_correct():
 
 
 def test_board_blank_placeholder_and_whitespace_are_not_submitted():
-    # The board's "submitted" rule is the matcher's "blank" rule: a blank
-    # line, whitespace, or the untouched underscore placeholder all read as
-    # unanswered, exactly as they score.
     from agent.board import build_board
     for answer in ("", "   ", "____", "_" * 44):
         b = build_board(_failed_forensics_score(),
@@ -356,8 +337,6 @@ def test_board_blank_placeholder_and_whitespace_are_not_submitted():
 
 
 def test_board_without_result_shows_submitted_pending():
-    # Ranked live: the engine withholds per-question forensics results, so a
-    # submission must surface as pending, never as "not correct".
     from agent.board import build_board
     score = _failed_forensics_score()
     score.results = []
@@ -368,8 +347,6 @@ def test_board_without_result_shows_submitted_pending():
 
 
 def test_board_without_evidence_stays_unsubmitted():
-    # Callers that do not hold the evidence (CLI rendering a snapshot) get
-    # today's behavior: no submitted flag, no warning.
     from agent.board import build_board
     b = build_board(_failed_forensics_score(), _manifest_with_forensics("/tmp"))
     assert b.forensics[0].submitted is False and b.forensics_submitted == 0
@@ -384,7 +361,7 @@ def test_honor_board_renders_wrong_answer_warning():
             'but did not match">&#10007;</span>' in page)
     assert '<span class="pts warn">0 pts</span>' in page
     assert "0 of 1 correct" in page
-    assert "1 answered" in page                     # header counts submissions
+    assert "1 answered" in page
 
 
 def test_honor_board_renders_submitted_pending_without_result():
@@ -394,5 +371,5 @@ def test_honor_board_renders_submitted_pending_without_result():
     page = render_report(score, Mode.HONOR, None,
                          manifest=_manifest_with_forensics("/tmp"),
                          evidence=[_wrong_answer_evidence()])
-    assert '<span class="icon muted">&#8230;</span>' in page  # pending mark
-    assert '<span class="pts warn">0 pts</span>' not in page  # never "wrong"
+    assert '<span class="icon muted">&#8230;</span>' in page
+    assert '<span class="pts warn">0 pts</span>' not in page

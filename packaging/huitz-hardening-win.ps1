@@ -1,24 +1,18 @@
-# Huitzilopochtli Windows logon/browser hardening (build-time), §17. Placed in
-# the install dir by pipeline.install_box (Windows targets) and run once over
-# the elevated SSH session. Best-effort: every section guards itself and the
-# script always exits 0. Kills: Edge first-run (machine policy), the Shutdown
-# Event Tracker, Server Manager at logon (set in C:\Users\Default so profiles
-# inherit it — HKCU writes over SSH don't survive sealing), and the python MSI
-# advertised-shortcut trap (self-repair on clones can rename the python home
-# and silently break scoring — /faus de-advertises, then the Start-menu
-# folder goes).
+# Huitzilopochtli Windows logon/browser hardening (build-time), §17; run once by
+# pipeline.install_box over the elevated SSH session. Best-effort, always exits 0.
+# Kills Edge first-run, the Shutdown Event Tracker, and Server Manager at logon
+# (set in C:\Users\Default: HKCU writes over SSH don't survive sealing), and the
+# python MSI advertised-shortcut trap (self-repair renames the python home).
 
 $ErrorActionPreference = 'Continue'
 
 function Info($m) { Write-Output "[huitz-hardening] $m" }
 
-# --- 1. Edge first-run ------------------------------------------------------
 try {
     $edge = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
     New-Item -ItemType Directory -Force -Path $edge | Out-Null
     New-ItemProperty -Path $edge -Name 'HideFirstRunExperience' `
         -PropertyType DWord -Value 1 -Force | Out-Null
-    # 4 = import nothing at first launch (no bookmarks/settings wizard).
     New-ItemProperty -Path $edge -Name 'AutoImportAtFirstRun' `
         -PropertyType DWord -Value 4 -Force | Out-Null
     # Software rendering: GPU-composited text smears under lossy remote
@@ -30,7 +24,6 @@ try {
     Info "WARNING: could not set Edge policies: $($_.Exception.Message)"
 }
 
-# --- 2. Shutdown Event Tracker ----------------------------------------------
 try {
     $rel = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Reliability'
     New-Item -ItemType Directory -Force -Path $rel | Out-Null
@@ -43,7 +36,6 @@ try {
     Info "WARNING: could not disable the Shutdown Event Tracker: $($_.Exception.Message)"
 }
 
-# --- 3. Server Manager at logon (Default user hive) --------------------------
 $info3 = 'Server Manager auto-open disabled in the Default user hive'
 try {
     $hive = 'HKEY_LOCAL_MACHINE\HuitzDefault'
@@ -75,7 +67,6 @@ try {
 }
 Info $info3
 
-# --- 4. Python advertised shortcuts (MSI self-repair trap) -------------------
 try {
     $roots = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')

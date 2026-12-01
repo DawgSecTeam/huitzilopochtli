@@ -12,6 +12,10 @@ class PlatformContext(ABC):
     @abstractmethod
     def service_enabled(self, name: str) -> bool: ...
 
+    def service_state(self, name: str) -> tuple[bool, bool]:
+        """Return (active, enabled) for `name`."""
+        return (self.service_active(name), self.service_enabled(name))
+
     @abstractmethod
     def package_installed(self, name: str) -> tuple:
         """Returns (installed: bool, version: str | None)."""

@@ -1,10 +1,7 @@
 """`db_query` check type (SLA-capable). See architecture.md §9.2.
 
-No guaranteed pure-Python driver exists, so this is a socket-connect probe
-only (§9.2 degradation path) — DB-engine-agnostic by construction.
-
-collect_params: {"host": str, "port": int}.
-Evidence.raw shape: {"ok": bool, "error": str | None}.
+A socket-connect probe only (§9.2 degradation path): DB-engine-agnostic by
+construction. Evidence.raw: {"ok": bool, "error": str | None}.
 """
 import socket
 import time

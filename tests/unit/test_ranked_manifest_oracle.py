@@ -67,7 +67,6 @@ def test_ranked_manifest_ships_no_verdict_collectors(scenario_path):
         params = json.dumps(check.get("collect_params") or {})
         assert not _VERDICT_ECHO_RE.search(params), (
             f"{check['id']}: shipped collect script computes a boolean verdict")
-    # The rubric must not keep the old boolean-on-data matcher either.
     for entry in record["rubric"]["entries"]:
         matcher = entry.get("matcher") or {}
         assert not (matcher.get("field") == "data"
@@ -87,8 +86,6 @@ def test_ranked_manifest_ids_and_titles_are_opaque(scenario_path):
         assert check["display_title"] in _GENERIC_TITLES, (
             f"{check['id']}: end-state title {check['display_title']!r} ships in the "
             "ranked manifest")
-        # The real wording survives engine-side so the engine can name passed
-        # checks back to the box as progressive hints.
         real = titles.get(check["id"], "")
         assert real and real not in _GENERIC_TITLES
 

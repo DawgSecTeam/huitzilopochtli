@@ -67,8 +67,6 @@ def make_db(tmp_path: Path) -> Path:
         " VALUES ('b0cfa10c-2', 'kill-web', 'kill_service', 1700000300,"
         " '{\"service\": \"huitz-demo-web\"}', 'svc_web', 1700000400)"
     )
-    # One team registered a named roster through its team link; the other
-    # two seats never did (their debriefs list no members).
     conn.executemany(
         "INSERT INTO team_members (player_id, handle, handle_norm, added_at)"
         " VALUES ('1', ?, ?, ?)",
@@ -104,13 +102,8 @@ _BUNDLE_JSON = '{"evidence": [{"check_id": "banner", "status": "ok"}]}'
 
 
 def login_session(req, port, username="admin", password="pass"):
-    """Two-step admin login against a running engine: GET the form to receive
-    the pre-session csrf cookie + hidden token, then POST both back.
-
-    ``req`` is a test file's ``_req(port, method, path, body, headers)`` helper
-    returning ``(status, body_text, headers_dict)``. Returns the admin session
-    cookie ("name=value").
-    """
+    """Two-step admin login against a running engine: GET the form to receive the pre-session
+    csrf cookie + hidden token, then POST both back."""
     import re
     import urllib.parse
     status, body, headers = req(port, "GET", "/admin/login")

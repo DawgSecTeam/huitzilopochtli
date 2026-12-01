@@ -25,7 +25,13 @@ from common.schema import (
     SlaStatus,
 )
 
-_TIMEOUT_S = 10
+# Per-request timeout. The engine verifies a check-in's signature with a pure
+# Python Ed25519 implementation, and under a full field (dozens of boxes) the
+# verify gate can hold a request past 10 s. A 10 s client timeout then times
+# out, re-queues the bundle, and the next cycle times out on the same queue
+# head -- a self-reinforcing backlog. 30 s rides out a busy engine while still
+# failing a genuinely hung connection.
+_TIMEOUT_S = 30
 
 # Engine request bodies are capped at 1 MiB. Leave headroom for the canonical
 # rather than sending a bundle the engine will permanently reject.
@@ -407,13 +413,12 @@ class TransportClient:
     def checkin(self, bundle: Bundle) -> CheckinResponse:
         """Sign bundle's canonical form, POST to <engine_url>/checkin over TLS.
 
-        Queue-and-forward (§9.5): flush queued bundles in seq order first —
-        the most recent successful response from any send is returned. On
+        Queue-and-forward (§9.5): flush queued bundles in seq order first. On
         network failure: queue `bundle`, return None. If the engine accepted a
         bundle but its response was unusable: do NOT queue (a replay would 409
-        forever); it counts as accepted. A queued bundle that is permanently
-        rejected is dropped and the flush continues; PermanentRejection is
-        raised only for the current `bundle` (dropped, never queued)."""
+        forever). A queued bundle that is permanently rejected is dropped and
+        the flush continues; PermanentRejection is raised only for the current
+        `bundle`."""
         self._shrink_bundle(bundle)
         queued = self._read_queue()
         remaining = list(queued)

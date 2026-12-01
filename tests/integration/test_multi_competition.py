@@ -221,8 +221,6 @@ def test_two_live_competitions_tear_down_independently(tmp_path):
         assert _post_form(port, "/c/demo/join", {"name": "Ada"}) == 303
         assert _post_form(port, "/c/demo-2/join", {"name": "Bob"}) == 303
 
-        # Each first claim provisions that competition's own pool — outside
-        # the join request now, so wait for both pins before teardown asserts.
         deadline = time.time() + 15
         rows = {}
         while time.time() < deadline:
@@ -261,11 +259,9 @@ def test_two_live_competitions_tear_down_independently(tmp_path):
         assert _Portal.destroyed == [[101]], _Portal.destroyed
         assert {p["code"] for p in _Portal.pools} == {code_b}
 
-        # demo-2 is untouched and still live.
         status, body = _http("GET", base + "/api/public/competitions/demo-2")
         assert status == 200 and json.loads(body)["status"] == "live"
 
-        # A scenario-wide board is ambiguous now; the explicit one is not.
         status, body = _http("GET", base + "/leaderboard?scenario=MultiComp")
         assert status == 400, body
         assert {c["slug"] for c in json.loads(body)["competitions"]} == {
@@ -276,7 +272,6 @@ def test_two_live_competitions_tear_down_independently(tmp_path):
         assert status == 200, body
         assert isinstance(json.loads(body), list)
 
-        # Ending the second one destroys exactly its two clones.
         status, body = _http(
             "POST", base + f"/admin/api/competitions/{second['id']}/end",
             {}, auth)

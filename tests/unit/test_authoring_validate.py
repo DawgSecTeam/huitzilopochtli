@@ -101,7 +101,7 @@ def test_theme_desktop_shortcuts_shape():
     errors = validate_scenario_yaml(parsed, "x.yaml")
     assert any("desktop_shortcuts[0] must be a mapping" in e for e in errors)
 
-    parsed["theme"] = {"desktop_shortcuts": [{"name": "Wiki"}]}  # missing exec
+    parsed["theme"] = {"desktop_shortcuts": [{"name": "Wiki"}]}
     errors = validate_scenario_yaml(parsed, "x.yaml")
     assert any("desktop_shortcuts[0] missing required key 'exec'" in e for e in errors)
 
@@ -121,8 +121,6 @@ def test_theme_include_report_shortcut_must_be_bool():
 
 
 def test_compile_rejects_unknown_sla_key():
-    # A typo'd sla key (hysteresis_fal_n) used to be silently dropped at
-    # compile time, leaving the author's intended hysteresis unapplied.
     import pytest
     from common.scenario_record import _build_rubric_entry
 
@@ -133,8 +131,6 @@ def test_compile_rejects_unknown_sla_key():
     with pytest.raises(ValueError, match="unknown key.*hysteresis_fal_n"):
         _build_rubric_entry(check)
 
-
-# --- 1.0 authoring hardening -------------------------------------------------
 
 def _valid_check(**overrides):
     check = {
@@ -246,9 +242,6 @@ def test_affects_check_must_reference_an_sla_check():
     }]})
     errors = validate_scenario_yaml(parsed, "x.yaml")
     assert any("must name an SLA check" in e for e in errors)
-
-
-# --- pool block (ranked-only workshop pool provisioning spec) -------------------
 
 
 def _ranked_base():

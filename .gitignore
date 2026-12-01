@@ -29,3 +29,7 @@ boxes/*/artifacts*/
 /.manual-run/
 /.manual-run*/
 /.testrun/
+
+# post-competition debrief report outputs (contain student/team run data)
+/debrief-reports*/
+/debrief-out/

@@ -107,8 +107,6 @@ def test_rfc8032_known_answer_vectors(vector):
     assert verify(expected_public_key, message, expected_signature) is True
 
 
-# --- 1.0: reject small-order / non-canonical points -------------------------
-
 def _identity_encoding():
     return bytes([1]) + bytes(31)
 
@@ -120,7 +118,6 @@ def _order_two_encoding():
 
 def test_identity_point_public_key_cannot_forge_a_signature():
     from common.crypto import ed25519
-    # The classic small-order forgery: A = identity, R = B, S = 1.
     pk = _identity_encoding()
     sig = ed25519.encodepoint(ed25519.B) + ed25519.encodeint(1)
     assert verify(pk, b"any message", sig) is False
@@ -135,7 +132,6 @@ def test_order_two_public_key_is_rejected():
 
 def test_non_canonical_public_key_encoding_is_rejected():
     from common.crypto import ed25519
-    # y == q is not a canonical field encoding.
     raw = ed25519.q.to_bytes(32, "little")
     pk = bytes([raw[0] & 0x7F]) + raw[1:]
     sig = ed25519.encodepoint(ed25519.B) + ed25519.encodeint(1)

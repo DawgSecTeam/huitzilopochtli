@@ -1,20 +1,8 @@
-"""Narration for the debrief tool.
-
-Authority bounds, enforced in this order:
-
-1.  The model only ever sees facts this module put in the prompt: the
-    fact card is pruned of solution content (expect values, walkthrough
-    text) before it leaves, so there is nothing secret to leak out.
-2.  The model may pick which provided facts to talk about (why_matters,
-    focus, next_time) and phrase them -- but every fact it can name came
-    from the card, so its choices change emphasis, never reality.
-3.  Its output passes _validate() before it can touch the PDF. Every text
-    field must be digit-free (numbers belong to the tables, which are
-    deterministic), length-capped, and structurally shaped; anything that
-    fails is dropped in favour of the template text.
-
-No path from here can alter a score, a check result, or the uptime the
-tables show. The model is a voice on the report, not a source in it.
+"""Narration for the debrief tool. The model is a voice on the report, never a
+source in it: it sees only the pruned fact card (no expect values, no
+walkthrough text), may only pick among facts it was given, and its output
+passes _validate() before touching the PDF -- every text field digit-free
+(numbers come from the deterministic tables) and capped, else template text.
 """
 
 from __future__ import annotations
@@ -28,13 +16,13 @@ from typing import Any, Callable, Optional
 
 DEFAULT_LLM_URL = "http://127.0.0.1:11434/v1/chat/completions"
 
-MAX_SUMMARY = 600          # "what happened" prose
-MAX_WHY_TEXT = 450         # per why-matters item
-MAX_WHY = 3                # how many why-matters items a debrief keeps
-MAX_FOCUS = 3              # items
-MAX_FOCUS_TEXT = 240       # per focus item
-MAX_NEXT_TIME = 3          # items
-MAX_NEXT_TIME_TEXT = 180   # per item
+MAX_SUMMARY = 600
+MAX_WHY_TEXT = 450
+MAX_WHY = 3
+MAX_FOCUS = 3
+MAX_FOCUS_TEXT = 240
+MAX_NEXT_TIME = 3
+MAX_NEXT_TIME_TEXT = 180
 MAX_ASSESSMENT = 500
 MAX_PROTOCOL = 180
 
@@ -48,12 +36,8 @@ class NarrationError(Exception):
 
 
 def _fact_card(digest: dict) -> dict:
-    """The fields the model may see, and nothing else.
-
-    The digest is pruned here: expect values, matcher details and reason
-    strings never leave this module, and the card carries only what a coach
-    needs to comment on.
-    """
+    """The fields the model may see, and nothing else: expect values, matcher
+    details and reason strings never leave this module."""
     comp = digest.get("competition", {})
     field = digest.get("field", {})
     team = digest.get("team", {})
@@ -161,11 +145,8 @@ def narrate(digest: dict, *, model: Optional[str] = None,
             url: Optional[str] = None, api_key: Optional[str] = None,
             timeout_s: float = 180.0,
             transport: Optional[Callable] = None) -> dict:
-    """Generate the coaching prose for one digest; always renderable.
-
-    The return value is complete and validated: callers never branch on
-    model state, they render whatever this hands them.
-    """
+    """Coaching prose for one digest: the return value is always complete and
+    validated, so callers never branch on model state."""
     if not model:
         return _fallback(digest, reason="no model configured")
     api_key = api_key or os.environ.get("DEBRIEF_LLM_API_KEY")
@@ -183,9 +164,8 @@ def narrate(digest: dict, *, model: Optional[str] = None,
 
 
 def _strip_reasoning(text: str) -> str:
-    """Drop reasoning-model scaffolding: qwen3-style think blocks (the
-    model's scratch space, not its answer) and any wrapper prose around
-    the JSON object."""
+    """Drop reasoning-model scaffolding: qwen3-style think blocks and any
+    wrapper prose around the JSON object."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     text = re.sub(r"<think>.*", "", text, flags=re.DOTALL)  # unclosed block
     start, end = text.find("{"), text.rfind("}")
@@ -199,10 +179,8 @@ _RETRY_CODES = {500, 502, 503, 504, 524, 529}
 
 def _default_transport(messages: list[dict], options: dict,
                        url: str) -> str:
-    """One streaming chat completion against an OpenAI-compatible endpoint,
-    retried with backoff on the transient failures the endpoint actually
-    shows (edge 5xx, gateway resets). Validation and fallback stay as they
-    are: retries only buy connection odds, never output leniency."""
+    """Chat completion retried with backoff on transient endpoint failures (edge
+    5xx, gateway resets). Retries buy connection odds, never output leniency."""
     last: Exception = NarrationError("LLM transport never ran")
     for attempt in range(3):
         try:
@@ -219,10 +197,8 @@ def _default_transport(messages: list[dict], options: dict,
 
 
 def _stream_once(messages: list[dict], options: dict, url: str) -> str:
-    """One streaming chat completion against an OpenAI-compatible endpoint.
-
-    Streamed so idle-edge 524s can't kill a minutes-long reasoning call:
-    chunks keep the connection alive and the timeout applies per chunk."""
+    """One streaming chat completion: streamed so idle-edge 524s cannot kill a
+    minutes-long reasoning call; the timeout applies per chunk."""
     body = {
         "model": options.get("model", ""),
         "messages": messages,
@@ -291,13 +267,9 @@ def _stream_once(messages: list[dict], options: dict, url: str) -> str:
 
 
 def _validate(obj: Any, digest: dict) -> dict:
-    """Structural gate between model output and the printed page.
-
-    Every text field is stripped to plain prose, capped, and checked by the
-    one rule that matters in a debrief: no digits. A field that fails its
-    rule is dropped, never repaired -- the renderer shows the deterministic
-    sentence for that slot instead.
-    """
+    """Gate between model output and the printed page: every text field is
+    plain prose, capped, and digit-free. A field that fails is dropped,
+    never repaired -- the renderer shows its deterministic sentence instead."""
     if not isinstance(obj, dict):
         raise NarrationError("model output is not a JSON object")
     out: dict = {}
@@ -350,8 +322,7 @@ def _list_texts(items: Any, cap: int, max_len: int) -> list[str]:
 
 
 def _prose_gate(text: Any) -> bool:
-    """A text field may pass when it is prose at all and carries no
-    digits; anything else fails closed for that slot."""
+    """Pass only prose that carries no digits; anything else fails closed."""
     if not isinstance(text, str):
         return False
     return bool(text.strip()) and not _DIGIT_RE.search(text)
@@ -370,10 +341,8 @@ def _prose(text: Any, max_len: int) -> str:
 
 
 def _fallback(digest: dict, reason: str = "") -> dict:
-    """The no-model debrief: every statement derived from the digest's own
-    facts, no model in the loop. The report stays complete and honest —
-    strengths, misses and focus items are computed, only the prose polish
-    is missing."""
+    """The no-model debrief: strengths, misses and focus items computed from the
+    digest's own facts; only the prose polish is missing."""
     team = digest.get("team", {})
     checks = team.get("checks", []) or []
     solved = [c for c in checks if c.get("solved")]
@@ -418,12 +387,9 @@ def _fallback(digest: dict, reason: str = "") -> dict:
 
 
 def _group_facts(solved: list, missed: list) -> tuple:
-    """Deterministic strengths and focus items from check lists.
-
-    Grouping: fq-/svc_ ids stand alone; <section>_<n> ids group by section
-    prefix; the rest by category. An all-solved group is a strength, a group
-    with unsolved checks a focus (points on the table only if the run's
-    rubric is still in the store)."""
+    """Strengths and focus items from check lists. Grouping: fq-/svc_ ids stand
+    alone, <section>_<n> ids group by section prefix, the rest by category;
+    an all-solved group is a strength, a group with misses a focus."""
     groups: dict[str, dict] = {}
     for check in solved + missed:
         cid = check.get("id") or ""

@@ -15,8 +15,8 @@ from common.schema import Mode, SLA_HISTORY_MAX, ScoreBreakdown
 
 REFRESH_SECONDS = 15  # display refresh only, never a scoring input
 
-# ~70s = the timer's observed fire cadence (60s activation-to-activation +
-# grade time); countdown estimate, never a scoring input.
+# ~70s = the timer's observed fire cadence; a countdown estimate, never a
+# scoring input.
 _HONOR_INTERVAL_S = 70
 
 def _fmt_time(ts: float) -> str:
@@ -118,14 +118,13 @@ def _render_config_cards(b) -> str:
 def _render_honor_board(score: ScoreBreakdown, manifest, evidence=None) -> str:
     """CyberPatriot-style honor board: positive-only, derived by board.py.
 
-    Only passed vulns (display_title) and incurred penalties surface — no
-    check_id/category/reason/awarded=0 rows ever. Forensics get their own
+    Only passed vulns and incurred penalties surface; forensics get their own
     card, excluded from the vulns-fixed count."""
     b = board_mod.build_board(score, manifest, evidence)
 
     max_label = (
         f" / {b.max_possible} max"
-        if b.max_possible and b.max_possible != b.vulns_fixed
+        if b.max_possible and b.max_possible != b.total
         else ""
     )
     fraction_label = (
@@ -142,7 +141,7 @@ def _render_honor_board(score: ScoreBreakdown, manifest, evidence=None) -> str:
   </div>
   <div class="countdown-wrap">
     <div class="countdown-label">Next check in</div>
-    <div id="countdown" class="countdown" aria-live="polite">--:--</div>
+    <div id="countdown" class="countdown" role="timer">--:--</div>
   </div>
 </div>
 <div class="progress" role="progressbar" aria-valuenow="{b.progress_pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progress">
@@ -154,8 +153,7 @@ def _render_honor_board(score: ScoreBreakdown, manifest, evidence=None) -> str:
 
 def _render_delta_banner(score_delta) -> str:
     """One-run score-change banner ("" when None/0): the visual twin of the
-    sound + toast -- green chime for a gain, red alarm for a penalty. Shows
-    only on the run right after the change, then disappears again."""
+    sound + toast, shown only on the run right after the change."""
     try:
         # Coerce defensively: a hostile value degrades to no banner, not markup.
         score_delta = int(score_delta)
@@ -205,7 +203,7 @@ def _render_event_bar(rank, rank_total, run_ends_at,
         )
         metrics.append(f"""<div class="event-metric">
   <div class="event-label">Time remaining</div>
-  <div id="event-countdown" class="event-value" aria-live="polite">--:--</div>
+  <div id="event-countdown" class="event-value" role="timer">--:--</div>
   <div class="muted small">ends {html.escape(_fmt_time(run_end))}</div>
 </div>""")
     if rank is not None:
@@ -287,16 +285,18 @@ def _render_uptime_panel(board) -> str:
         )
     return f"""
 <div class="uptime-summary">{pill}<span class="muted">{html.escape(summary)}</span></div>
+<div class="table-wrap">
 <table class="uptime">
   <caption>Scored service uptime</caption>
   <thead>
-    <tr><th>Service</th><th>Current</th><th class="num">Uptime pts</th>
-        <th>Recent checks</th></tr>
+    <tr><th scope="col">Service</th><th scope="col">Current</th><th class="num" scope="col">Uptime pts</th>
+        <th scope="col">Recent checks</th></tr>
   </thead>
   <tbody>
     {"".join(rows)}
   </tbody>
 </table>
+</div>
 <p class="muted small">Each block is one engine-scored check-in &mdash;
 left is oldest, right is the latest. Uptime points accrue while a service
 stays up and are separate from the hardening score.</p>
@@ -337,13 +337,10 @@ def render_report(score: ScoreBreakdown, mode: Mode,
                    evidence=None) -> str:
     """Render ScoreBreakdown to a self-contained HTML string.
 
-    Positive-only in BOTH modes: only passed vulns and incurred penalties are
-    named; no per-check table, failed check ids/reasons/awarded=0 rows never
-    surface (spoiler contract, §13). Countdowns are embedded as render-time
-    remainders so a stale file reads 00:00 instead of counting down from a
-    dead target. Ranked adds the event bar (clock + position) and the uptime
-    tab. theme re-brands; score_delta a transient banner; evidence lights the
-    forensics submitted/not-correct states."""
+    Positive-only in BOTH modes: no per-check table, failed check ids/reasons
+    never surface (spoiler contract, §13). Countdowns are render-time
+    remainders so a stale file reads 00:00. Ranked adds the event bar and the
+    uptime tab; theme re-brands; evidence lights forensics submitted-state."""
     theme = theme or {}
     mode_label = html.escape(mode.value if hasattr(mode, "value") else str(mode))
 
@@ -397,7 +394,7 @@ def render_report(score: ScoreBreakdown, mode: Mode,
                     nci = int(next_checkin_s)
                     if nci > 0:
                         target_epoch = float(last_confirmed_at) + nci
-                        rank_countdown_block = '<div class="countdown-wrap" style="margin:0.75rem 0"><div class="countdown-label">Next check-in in</div><div id="countdown" class="countdown">--:--</div></div>'
+                        rank_countdown_block = '<div class="countdown-wrap"><div class="countdown-label">Next check-in in</div><div id="countdown" class="countdown" role="timer">--:--</div></div>'
                         rank_countdown_script = countdown_script(target_epoch, time.time())
                     else:
                         target_epoch = None
@@ -415,18 +412,29 @@ def render_report(score: ScoreBreakdown, mode: Mode,
             # agent/board.py (ranked_split) — never re-split here.
             split_html = ""
             if _rb.hardening_points is not None and _rb.service_points is not None:
-                split_html = (
-                    '<div class="total-split">{h} pts hardening'
-                    ' &middot; {s} pts service uptime</div>'.format(
-                        h=html.escape(str(_rb.hardening_points)),
-                        s=html.escape(str(_rb.service_points))))
+                if _rb.forensics_points:
+                    split_html = (
+                        '<div class="total-split">{h} pts hardening'
+                        ' &middot; {f} pts forensics'
+                        ' &middot; {s} pts service uptime</div>'.format(
+                            h=html.escape(str(_rb.hardening_points)),
+                            f=html.escape(str(_rb.forensics_points)),
+                            s=html.escape(str(_rb.service_points))))
+                else:
+                    split_html = (
+                        '<div class="total-split">{h} pts hardening'
+                        ' &middot; {s} pts service uptime</div>'.format(
+                            h=html.escape(str(_rb.hardening_points)),
+                            s=html.escape(str(_rb.service_points))))
             body_main = f"""
 {_render_delta_banner(score_delta)}
 {dq_html}
 {event_bar_html}
 <div class="score-header">
-  <div class="total">Total: {html.escape(str(score.total))}<span class="total-suffix"> pts</span></div>
-  {split_html}
+  <div>
+    <div class="total">Total: {html.escape(str(score.total))}<span class="total-suffix"> pts</span></div>
+    {split_html}
+  </div>
   {rank_countdown_block}
 </div>
 {stamp_html}

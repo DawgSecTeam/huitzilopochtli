@@ -1,17 +1,13 @@
 """`powershell_json` check type (Windows). See architecture.md §9.2.
 
-collect_params: {"script": str (PowerShell), "timeout_s": number (optional,
-overrides the spec timeout for the subprocess ceiling)}.
-Evidence.raw shape: {"data": <parsed JSON or None>, "text": str (stdout)}.
-
-The escape hatch for Windows evidence with no first-class check type
-(password policy, share ACLs, audit policy). The script MUST be read-only
-and MUST emit a single JSON document on stdout (`ConvertTo-Json -Compress`);
-anything else is ERROR evidence (fails closed at scoring). Params are
-signed-manifest operator input (§16); the adversary allowlist has no path
-here (§2.7).
+The escape hatch for Windows evidence with no first-class check type. The
+script MUST be read-only and MUST emit a single JSON document on stdout
+(`ConvertTo-Json -Compress`); anything else is ERROR evidence (fails closed at
+scoring). Params are signed-manifest operator input (§16); the adversary
+allowlist has no path here (§2.7). Evidence.raw: {"data", "text"}.
 """
 import json
+import math
 import subprocess
 import time
 
@@ -33,9 +29,11 @@ class PowerShellJsonCheck(Check):
             timeout = float(spec.collect_params.get("timeout_s", spec.timeout_s))
         except (TypeError, ValueError):
             return self._error(spec, "collect_params has non-numeric 'timeout_s'")
+        if not math.isfinite(timeout) or timeout <= 0:
+            return self._error(spec, "collect_params has non-positive 'timeout_s'")
 
         try:
-            proc = run_ps(script, timeout=max(timeout, 5.0))
+            proc = run_ps(script, timeout=timeout)
         except subprocess.TimeoutExpired:
             return self._error(spec, f"script exceeded {timeout}s")
         except OSError as exc:

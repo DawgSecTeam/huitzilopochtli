@@ -28,7 +28,6 @@ class BoxSpec:
     mode_override: Optional[str] = None
     engine_url_override: Optional[str] = None
 
-    # --- derived (cached; populated by load_spec) ---------------------
     scenario: dict = field(default_factory=dict, repr=False)
     nakon_config: dict = field(default_factory=dict, repr=False)
 

@@ -1,8 +1,7 @@
-"""Facts layer for the debrief tool. Read-only over the engine's SQLite db.
+"""Facts layer for the debrief tool: read-only over the engine's SQLite db.
 
-The debrief's job is a *presentation* of the run: every number here is a
-fact the engine already scored and stored, re-read by this module in one
-pass per team. Nothing invents a fact, nothing extrapolates from one.
+Every number is a fact the engine already scored and stored, re-read in one
+pass per team; nothing is invented or extrapolated.
 """
 
 from __future__ import annotations
@@ -15,6 +14,37 @@ from typing import Optional
 from common.evaluator import evaluate
 from common.schema import Evidence
 
+_TABLE_COLS_CACHE: dict[int, dict[str, frozenset[str]]] = {}
+_TABLE_COLS_CACHE_MAX = 32
+_KNOWN_TABLES = frozenset({"boxes", "audit_log", "scores", "run_slots", "team_members"})
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> frozenset[str]:
+    """Return the column name set for `table`, cached once per connection."""
+    if table not in _KNOWN_TABLES:
+        raise ValueError(f"unexpected table {table!r}")
+    key = id(conn)
+    per_conn = _TABLE_COLS_CACHE.get(key)
+    if per_conn is None:
+        if len(_TABLE_COLS_CACHE) >= _TABLE_COLS_CACHE_MAX:
+            _TABLE_COLS_CACHE.pop(next(iter(_TABLE_COLS_CACHE)))
+        per_conn = {}
+        _TABLE_COLS_CACHE[key] = per_conn
+    cols = per_conn.get(table)
+    if cols is None:
+        cols = frozenset(
+            r["name"] for r in conn.execute(
+                f"SELECT name FROM pragma_table_info('{table}')"
+            )
+        )
+        per_conn[table] = cols
+    return cols
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return column in _table_columns(conn, table)
+
+
 def _connect_readonly(db_path: Path) -> sqlite3.Connection:
     uri = f"file:{db_path}?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
@@ -25,10 +55,10 @@ def _connect_readonly(db_path: Path) -> sqlite3.Connection:
 def _competitions(conn: sqlite3.Connection,
                   slug: Optional[str] = None) -> list[dict]:
     rows = [_row_dict(r) for r in conn.execute("SELECT * FROM competitions")]
-    if not rows:
-        # A removed competition deletes its row but keeps boxes/scores as
-        # history (§21): rebuild the context from what survived.
-        rows = _archived_competitions(conn)
+    known_ids = {c["id"] for c in rows if c.get("id")}
+    for arch in _archived_competitions(conn):
+        if arch.get("id") not in known_ids:
+            rows.append(arch)
     if slug is not None:
         rows = [c for c in rows if c.get("slug") == slug]
     rows.sort(key=lambda c: c.get("created_at") or 0, reverse=True)
@@ -36,10 +66,11 @@ def _competitions(conn: sqlite3.Connection,
 
 
 def _archived_competitions(conn: sqlite3.Connection) -> list[dict]:
-    """One pseudo-competition per distinct competition_id still attached to
-    a box. The competition row is gone (removed competitions delete it),
-    but the append-only audit log survived it: competition_delete carries
-    the original slug, so the report can carry the run's real name."""
+    """One pseudo-competition per competition_id still attached to a box. The
+    row is gone but the append-only audit log outlived it: competition_delete
+    carries the original slug."""
+    if not _has_column(conn, "boxes", "competition_id"):
+        return []
     names = _archived_audit_names(conn)
     out: dict[str, dict] = {}
     for row in conn.execute(
@@ -74,12 +105,12 @@ def _archived_competitions(conn: sqlite3.Connection) -> list[dict]:
 
 
 def _archived_audit_names(conn: sqlite3.Connection) -> dict:
-    """Recover what the audit log outlived: per-competition slugs (from
-    competition_delete details) and per-player display names (from
-    join_reserved details). Both are facts the engine recorded at the
-    time; nothing here is inferred."""
+    """Slugs from competition_delete and display names from join_reserved audit
+    details -- facts the engine recorded, never inferred."""
     slugs: dict[str, str] = {}
     names: dict[tuple, str] = {}
+    if not _has_column(conn, "audit_log", "action"):
+        return {"slugs": slugs, "names": names}
     for row in conn.execute(
         "SELECT competition_id, player_id, action, details_json"
         " FROM audit_log WHERE action IN"
@@ -114,10 +145,8 @@ def _players_for(conn: sqlite3.Connection, competition_id: str) -> list[dict]:
 
 def _archived_players(conn: sqlite3.Connection,
                       competition_id: str) -> list[dict]:
-    """Player facts rebuilt from the boxes that remain. Display names come
-    from the audit log's join_reserved entries (the name the player chose
-    at join time); the box id prefix stands in when the audit row is gone
-    too."""
+    """Player facts rebuilt from the boxes that remain; display names from the
+    audit log's join_reserved entries, box-id prefix as the stand-in."""
     names = _archived_audit_names(conn)["names"]
     boxes = conn.execute(
         "SELECT box_id, player_id, t0, competition_id FROM boxes"
@@ -150,8 +179,7 @@ def _archived_players(conn: sqlite3.Connection,
 
 
 def _score_for(conn: sqlite3.Connection, box_id: str) -> Optional[dict]:
-    columns = {r["name"] for r in conn.execute(
-        "SELECT name FROM pragma_table_info('scores')")}
+    columns = _table_columns(conn, "scores")
     selected = ("box_id, total, updated_at, first_scored_at,"
                 " hardening_points, service_points, score_json")
     if "forensics_points" in columns:
@@ -200,7 +228,8 @@ def _adversary_log_for(conn, box_id: str) -> list[dict]:
     rows = conn.execute(
         "SELECT box_id, event_id, action, issued_at, params_json,"
         " affects_check, restored_at"
-        " FROM adversary_log WHERE box_id = ?",
+        " FROM adversary_log WHERE box_id = ?"
+        " AND action != 'wall_message'",
         (box_id,),
     ).fetchall()
     return [_row_dict(r) for r in rows]
@@ -219,6 +248,23 @@ def _json(raw: Optional[str]) -> dict:
 
 
 
+def _player_boxes(conn: sqlite3.Connection, player: dict, comp: dict) -> list[tuple]:
+    """[(scenario_name, scenario_version, box_id)] for single- or multi-box seats."""
+    out = []
+    if _has_column(conn, "run_slots", "box_id") and player.get("player_id"):
+        rows = conn.execute(
+            "SELECT scenario_name, scenario_version, box_id FROM run_slots "
+            "WHERE player_id = ? AND box_id IS NOT NULL ORDER BY rowid ASC",
+            (player["player_id"],),
+        ).fetchall()
+        out = [(r["scenario_name"], r["scenario_version"], r["box_id"])
+               for r in rows if r["box_id"]]
+    if not out and player.get("box_id"):
+        out = [(comp.get("scenario_name"), comp.get("scenario_version"),
+                player["box_id"])]
+    return out
+
+
 def build_digest(db_path: Path,
                  competition_slug: Optional[str] = None) -> list[dict]:
     """Recompute debrief facts from the engine's store, one pass per team.
@@ -235,27 +281,41 @@ def build_digest(db_path: Path,
         if not competitions:
             raise ValueError(f"no competitions found in {db_path}")
         digests = []
+        meta_cache: dict = {}
         for comp in competitions:
+            comp_items = []
             for player in _players_for(conn, comp["id"]):
-                # a player still holding a reservation but never bound to a
-                # box has no run to debrief; skip, don't render an empty one
-                if not player.get("box_id"):
+                boxes = _player_boxes(conn, player, comp)
+                if not boxes:
                     continue
-                digests.append(_team_facts(conn, player, comp))
+                comp_items.append((player, _team_facts(conn, player, comp,
+                                                       meta_cache, boxes=boxes)))
+            comp_items.sort(key=lambda pair: (
+                -(pair[1]["team"]["score"]["total"] or 0),
+                pair[0].get("started_at") or 0,
+                pair[0].get("player_id") or "",
+            ))
+            rank_total = len(comp_items)
+            all_totals = [item[1]["team"]["score"]["total"] or 0
+                          for item in comp_items]
+            for _player, fact in comp_items:
+                t = fact["team"]["score"]["total"] or 0
+                fact["team"]["rank"] = 1 + sum(1 for x in all_totals if x > t)
+                fact["team"]["rank_total"] = rank_total
+                fact["field"] = {"players_total": rank_total}
+                digests.append(fact)
         return digests
     finally:
+        _TABLE_COLS_CACHE.pop(id(conn), None)
         conn.close()
 
 
 def _member_names(conn, player_id: Optional[str]) -> list[str]:
-    """The seat's named roster (team_members), oldest first. Empty when the
-    seat has none or the store predates the table -- the debrief reads
-    stores of any vintage, read-only."""
+    """The seat's named roster (team_members), oldest first; empty when the seat
+    has none or the store predates the table (any vintage, read-only)."""
     if not player_id:
         return []
-    cols = {r["name"] for r in conn.execute(
-        "SELECT name FROM pragma_table_info('team_members')")}
-    if "handle" not in cols:
+    if not _has_column(conn, "team_members", "handle"):
         return []
     return [r["handle"] for r in conn.execute(
         "SELECT handle FROM team_members WHERE player_id = ?"
@@ -263,70 +323,131 @@ def _member_names(conn, player_id: Optional[str]) -> list[str]:
 
 
 def _team_facts(conn, player: dict, comp: dict,
-                maxes_cache: Optional[dict] = None) -> dict:
+                maxes_cache: Optional[dict] = None,
+                *, boxes: Optional[list[tuple]] = None) -> dict:
     """One team's debrief facts, from the store's own records."""
-    box_id = player.get("box_id")
-    score = _score_for(conn, box_id) if box_id else {}
-    checkins = _checkins_for(conn, box_id) if box_id else []
-    sla_rows = _sla_state_for(conn, box_id) if box_id else []
-    adversary = _adversary_log_for(conn, box_id) if box_id else []
-
+    if boxes is None:
+        boxes = _player_boxes(conn, player, comp)
     if maxes_cache is None:
         maxes_cache = {}
-    key = (comp.get("scenario_name"), comp.get("scenario_version"))
-    if key not in maxes_cache:
-        maxes_cache[key] = _rubric_maxes(conn, key[0], key[1])
-    maxes = maxes_cache[key]
 
-    score_total = (score.get("score_json") or {}).get("results", [])
-    run_span = _run_span(checkins)
+    multi = len(boxes) > 1
+    total_pts = 0
+    hardening_pts = 0
+    service_pts = 0
+    forensics_pts = 0
+    ungraded_cnt = 0
+    max_total_sum = 0
+    has_rubric = False
+    checkin_count = 0
+    min_received = None
+    max_received = None
+    all_checks: list[dict] = []
+    all_sla: list[dict] = []
+    all_adv: list[dict] = []
+    all_pool: list[dict] = []
+
+    for s_name, s_ver, b_id in boxes:
+        score = _score_for(conn, b_id) or {}
+        total_pts += score.get("total", 0) or 0
+        hardening_pts += score.get("hardening_points", 0) or 0
+        service_pts += score.get("service_points", 0) or 0
+        forensics_pts += score.get("forensics_points", 0) or 0
+        ungraded_cnt += score.get("ungraded_count", 0) or 0
+
+        key = (s_name, s_ver)
+        if key not in maxes_cache:
+            maxes_cache[key] = _rubric_meta(conn, s_name, s_ver)
+        maxes, titles = maxes_cache[key]
+        if maxes:
+            has_rubric = True
+            max_total_sum += _max_total(maxes)
+
+        results = (score.get("score_json") or {}).get("results", [])
+        prefix = f"{s_name}:" if multi and s_name else ""
+        row = conn.execute(
+            "SELECT COUNT(*), MIN(received_at), MAX(received_at)"
+            " FROM checkins WHERE box_id = ? AND received_at IS NOT NULL",
+            (b_id,),
+        ).fetchone()
+        if row and row[0]:
+            checkin_count += int(row[0])
+            lo, hi = row[1], row[2]
+            if lo is not None and (min_received is None or lo < min_received):
+                min_received = lo
+            if hi is not None and (max_received is None or hi > max_received):
+                max_received = hi
+        all_checks.extend(_check_facts(results, maxes, titles, prefix=prefix))
+        for sr in _sla_state_for(conn, b_id):
+            if prefix:
+                sr = dict(sr, check_id=f"{prefix}{sr.get('check_id')}")
+            all_sla.append(sr)
+        adv = _adversary_log_for(conn, b_id)
+        for ar in adv:
+            if prefix:
+                ar = dict(ar, event_id=f"{prefix}{ar.get('event_id')}")
+            all_adv.append(ar)
+        all_pool.extend(_feedback_pool(results, adv, maxes, titles, prefix=prefix))
+
+    run_minutes = (
+        round((max_received - min_received) / 60, 1)
+        if checkin_count and min_received is not None and max_received is not None
+        else 0
+    )
     return {
         "competition": dict(comp),
         "team": {
             "display_name": player.get("display_name"),
             "status": player.get("status"),
             "members": _member_names(conn, player.get("player_id")),
-            "run_minutes": run_span["minutes"],
-            "checkin_count": run_span["checkins"],
-            "ungraded_count": score.get("ungraded_count", 0),
+            "run_minutes": run_minutes,
+            "checkin_count": checkin_count,
+            "ungraded_count": ungraded_cnt,
             "score": {
-                "total": score.get("total", 0),
-                "hardening_points": score.get("hardening_points", 0),
-                "service_points": score.get("service_points", 0),
-                "forensics_points": score.get("forensics_points", 0),
-                "max_total": score.get("total", 0) and _max_total(maxes),
+                "total": total_pts,
+                "hardening_points": hardening_pts,
+                "service_points": service_pts,
+                "forensics_points": forensics_pts,
+                "max_total": max_total_sum if has_rubric else None,
             },
-            "checks": _check_facts(score_total, maxes),
-            "services": _service_facts(sla_rows),
-            "incidents": _incident_facts(adversary),
+            "checks": all_checks,
+            "services": _service_facts(all_sla),
+            "incidents": _incident_facts(all_adv),
         },
-        "feedback_pool": _feedback_pool(score_total, adversary, maxes),
+        "feedback_pool": all_pool,
     }
 
 
-def _rubric_maxes(conn, scenario_name: Optional[str],
-                  version: Optional[int]) -> dict:
-    """check_id -> max points, from the stored scenario record.
-
-    Empty when the record is gone (a removed competition's version is
-    pruned once a newer one syncs): callers then report counts, not
-    points, and say so."""
+def _rubric_meta(conn, scenario_name: Optional[str],
+                 version: Optional[int]) -> tuple[dict, dict]:
+    """(maxes, titles) from the stored scenario record."""
     if not scenario_name or version is None:
-        return {}
+        return {}, {}
     row = conn.execute(
         "SELECT rubric_json FROM scenarios"
         " WHERE scenario_name = ? AND scenario_version = ?",
         (scenario_name, version),
     ).fetchone()
     if row is None:
-        return {}
+        return {}, {}
     maxes = {}
+    titles = {}
     for entry in _json(row["rubric_json"]).get("entries") or []:
         cid = entry.get("check_id")
+        if not cid:
+            continue
         points = entry.get("points", 0)
-        if cid and isinstance(points, int) and points > 0:
+        if isinstance(points, int) and points > 0:
             maxes[cid] = points
-    return maxes
+        dt = entry.get("display_title")
+        if isinstance(dt, str) and dt.strip():
+            titles[cid] = dt.strip()
+    return maxes, titles
+
+
+def _rubric_maxes(conn, scenario_name: Optional[str],
+                  version: Optional[int]) -> dict:
+    return _rubric_meta(conn, scenario_name, version)[0]
 
 
 def _max_total(maxes: dict) -> int:
@@ -344,15 +465,20 @@ def _run_span(checkins: list[dict]) -> dict:
     }
 
 
-def _check_facts(results: list[dict], maxes: dict) -> list[dict]:
+def _check_facts(results: list[dict], maxes: dict,
+                 titles: Optional[dict] = None,
+                 *, prefix: str = "") -> list[dict]:
     """Per-check rows carrying the engine's own verdict (absent = never
     scored); ``max_points`` only while the run's rubric is still stored."""
+    titles = titles or {}
     rows = []
     for entry in results:
         cid = entry.get("check_id")
+        out_id = f"{prefix}{cid}" if prefix else cid
+        human = titles.get(cid) or entry.get("title") or cid
         rows.append({
-            "id": cid,
-            "title": cid,
+            "id": out_id,
+            "title": f"{prefix}{human}" if (prefix and human == cid) else human,
             "category": entry.get("category"),
             "points": entry.get("awarded_points", 0),
             "max_points": maxes.get(cid),
@@ -362,11 +488,9 @@ def _check_facts(results: list[dict], maxes: dict) -> list[dict]:
 
 
 def _service_facts(sla_rows: list[dict]) -> list[dict]:
-    """Per-service facts, straight from the SLA ledger (authoritative).
-
-    Health is the engine's rubric-in-hand judgement — report its record,
-    never re-derive from raw evidence. No run-long uptime %: only the last
-    SLA_HISTORY_MAX ticks are retained."""
+    """Per-service facts from the SLA ledger, which is authoritative: report the
+    engine's recorded health, never re-derive it from raw evidence. No
+    run-long uptime % -- only the last SLA_HISTORY_MAX ticks are retained."""
     rows = []
     for rec in sla_rows:
         rows.append({
@@ -401,26 +525,33 @@ def _incident_facts(adversary: list[dict]) -> list[dict]:
 
 
 def _feedback_pool(results: list[dict], adversary: list[dict],
-                   maxes: dict) -> list[dict]:
-    """What an LLM narrates from: misses first, ordered by importance.
-
-    narrate() only ever picks among these ids — never an unlisted check;
-    points_lost carries the max only while the rubric is still stored."""
+                   maxes: dict, titles: Optional[dict] = None,
+                   *, prefix: str = "") -> list[dict]:
+    """What an LLM narrates from, misses first: narrate() may only pick among
+    these ids, never an unlisted check."""
+    titles = titles or {}
     pool = []
     for entry in results:
         if entry.get("passed"):
             continue
+        cid = entry.get("check_id")
+        out_id = f"{prefix}{cid}" if prefix else cid
+        human = titles.get(cid) or entry.get("title") or out_id
         pool.append({
-            "id": entry.get("check_id"),
+            "id": out_id,
             "kind": "hardening",
-            "title": entry.get("check_id"),
-            "points_lost": maxes.get(entry.get("check_id")),
+            "title": human,
+            "points_lost": maxes.get(cid),
         })
     for row in adversary:
+        if row.get("action") == "wall_message":
+            continue
+        eid = row.get("event_id")
+        out_eid = f"{prefix}{eid}" if prefix else eid
         pool.append({
-            "id": row.get("event_id"),
+            "id": out_eid,
             "kind": "incident",
-            "title": row.get("event_id"),
+            "title": out_eid,
             "points_lost": 0,
         })
     return pool

@@ -21,6 +21,7 @@ def _pool_spec(template=174):
 
 
 @pytest.fixture()
+
 def store(tmp_path):
     s = Store(str(tmp_path / "engine.db"))
     scenario_mod.save_scenario_record(s, _rubric(), {}, [])
@@ -30,6 +31,7 @@ def store(tmp_path):
 
 
 @pytest.fixture()
+
 def comp(store):
     c = competition.create_competition(
         store, slug="claim-comp", name="Claim Comp",
@@ -40,6 +42,7 @@ def comp(store):
 
 
 @pytest.fixture()
+
 def comp_provisioned(store):
     """A live competition whose scenario carries a pool block and no pin."""
     c = competition.create_competition(
@@ -51,6 +54,7 @@ def comp_provisioned(store):
 
 
 @pytest.fixture()
+
 def player(store, comp):
     p, _code, err = competition.create_player_with_code(
         store, comp, "Ada", b"secret")
@@ -59,12 +63,10 @@ def player(store, comp):
 
 
 @pytest.fixture(autouse=True)
+
 def portal_env(monkeypatch):
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_URL", "http://portal")
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_SECRET", "s3cret")
-
-
-# --- pool provisioning client -------------------------------------------------
 
 
 def _portal_pool(code, name, template=174):
@@ -133,9 +135,6 @@ def test_provision_pool_passes_the_spec_and_captures_the_code(monkeypatch):
     assert sent["vm_count"] == 2 and sent["guac_link_ttl_seconds"] == 7200
     assert sent["dispenser"] is True and sent["private"] is True
     assert sent["group"] == "Challenge"
-
-
-# --- ensure_pool (per-competition provisioning) ---------------------------------
 
 
 def test_ensure_pool_keeps_an_existing_pin(store, comp, monkeypatch):
@@ -246,9 +245,6 @@ def test_ensure_pool_needs_the_admin_password(store, comp_provisioned,
     assert code is None and "admin password" in err
 
 
-# --- claim lifecycle ---------------------------------------------------------
-
-
 def _claim_ok(monkeypatch, **over):
     result = {"open_url": "http://portal/r/u1", "url": "http://guac/raw",
               "uid": "u1", "expires_at": time.time() + 7200}
@@ -311,9 +307,6 @@ def test_start_falls_back_when_the_portal_has_no_prebind_secret(store, comp,
     fresh = store.get_player(player.player_id)
     assert fresh.claim_url == "http://guac/raw"
     assert fresh.claim_error is None
-    # The fallback must be visible to the operator, not silent: a configured
-    # HUITZILOPOCHTLI_WORKSHOP_SECRET with a portal that ignores it used to
-    # disable the no-typing join invisibly (round 6 finding 6).
     audit = [a for a in store.list_audit() if a.action == "prebind_unavailable"]
     assert audit, "the prebind fallback must leave an audit trail"
     assert audit[0].player_id == player.player_id
@@ -333,7 +326,6 @@ def test_start_provisions_a_pool_when_the_competition_has_none(
     out = claims.start(store, comp_provisioned, store.get_player(p.player_id))
     assert out["ok"] and out["url"] == result["open_url"]
     assert calls[0][0][:2] == ("http://portal", "NEWP1")
-    # The provisioned pool is pinned on the competition for later players.
     assert store.get_competition(comp_provisioned.id).workshop_pool_code == "NEWP1"
 
 
@@ -381,7 +373,6 @@ def test_poll_is_throttled_but_force_bypasses_it(store, comp, player,
     now = time.time()
     claims.poll(store, player, now=now)
     assert calls == ["t1"]
-    # Immediately again: throttled.
     claims.poll(store, store.get_player(player.player_id), now=now + 0.5)
     assert calls == ["t1"]
     state["ready"] = True
@@ -409,9 +400,6 @@ def test_poll_does_nothing_once_the_box_is_bound(store, comp, player,
                         lambda *a, **kw: (_ for _ in ()).throw(
                             AssertionError("must not poll a bound slot")))
     claims.poll(store, store.get_player(player.player_id), force=True)
-
-
-# --- code rotation -----------------------------------------------------------
 
 
 def test_fresh_code_is_not_rotated(store, comp, player, monkeypatch):
@@ -487,9 +475,6 @@ def test_portal_without_prebind_keeps_the_fresh_code(store, comp, player,
     assert after.join_code_plain != original.join_code_plain
     assert after.join_code_expires_at > time.time() + 1700
     assert after.claim_error is None
-
-
-# --- sweep (automatic dispensing) -----------------------------------------------
 
 
 def test_sweep_retries_a_failed_claim_after_backoff(store, comp, player,
@@ -584,9 +569,6 @@ def test_sweep_skips_bound_and_running_players(store, comp, player,
         "release_errors": 0, "autowarmed": 0}
 
 
-# --- pool cleanup (competition end) --------------------------------------------
-
-
 def _patch_vm_teardown(monkeypatch, vms=None, status="done"):
     """Fake the portal's VM list + destroy job; return the destroyed VMIDs."""
     destroyed = []
@@ -598,8 +580,6 @@ def _patch_vm_teardown(monkeypatch, vms=None, status="done"):
 
     def listed(*a, **kw):
         calls["n"] += 1
-        # A real destroy job removes the entries; the post-delete sweep must
-        # therefore see an empty list, not the same VMs again.
         return list(vms or []) if calls["n"] == 1 else []
 
     monkeypatch.setattr(claims.workshop, "list_vms", listed)
@@ -690,8 +670,60 @@ def test_cleanup_pool_leaves_a_pre_existing_shared_pool_alone(store, comp,
     stats = claims.cleanup_pool(store, comp)
     assert stats["legacy"] is True and stats["deleted"] is False
     assert released == [] and deleted == []
-    # The pin is still cleared so the competition never uses the pool again.
     assert store.get_competition(comp.id).workshop_pool_code is None
+
+
+def test_cleanup_pool_owns_a_legacy_named_multi_entry_pool(store, monkeypatch):
+    """The pre-fix multi-box warm provisioned entry 0 under the LEGACY slug
+    name. Its pin stores the per-entry name, so the ownership check must not
+    read the portal's legacy name as a foreign pool: teardown has to destroy
+    the clones and delete the pool, not orphan both (2026-11-29 live defect)."""
+    scenario_mod.save_scenario_record(store, _rubric("ClaimCompPoolB"), {}, [],
+                                      _pool_spec(175))
+    c = competition.create_competition(
+        store, slug="legacy-pool", name="Legacy Pool",
+        scenario_name="ClaimCompPool", scenario_version=1, max_players=2,
+        duration_s=3600,
+        scenarios=[("ClaimCompPool", 1), ("ClaimCompPoolB", 1)])
+    store.start_competition(c.id)
+    c = store.get_competition(c.id)
+    legacy_name = workshop.competition_pool_name(c.slug)
+    owned_b = claims.scenario_pool_name(c.slug, "ClaimCompPoolB", True)
+    store.pin_competition_pool(c.id, "ClaimCompPool", "LEG1",
+                               claims.scenario_pool_name(c.slug,
+                                                         "ClaimCompPool", True))
+    store.pin_competition_pool(c.id, "ClaimCompPoolB", "LEG2", owned_b)
+
+    monkeypatch.setattr(
+        claims.workshop, "list_pools",
+        lambda *a, **kw: [_portal_pool("LEG1", legacy_name),
+                          _portal_pool("LEG2", owned_b)])
+    monkeypatch.setattr(claims.workshop, "release_vm", lambda *a, **kw: None)
+    deleted = []
+    monkeypatch.setattr(claims.workshop, "delete_pool",
+                        lambda base, pw, code, **kw: deleted.append(code))
+    vms = [{"vmid": 201, "student_id": legacy_name + "-1"},
+           {"vmid": 202, "student_id": legacy_name + "-2"},
+           {"vmid": 203, "student_id": owned_b + "-1"}]
+    destroyed = []
+
+    def listed(*a, **kw):
+        return list(vms)
+
+    def destroy(base, pw, ids):
+        destroyed.extend(ids)
+        vms[:] = [v for v in vms if v["vmid"] not in ids]
+        return {"status": "done"}
+
+    monkeypatch.setattr(claims.workshop, "list_vms", listed)
+    monkeypatch.setattr(claims.workshop, "destroy_vms", destroy)
+    monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
+
+    stats = claims.cleanup_pool(store, c)
+    assert sorted(destroyed) == [201, 202, 203], destroyed
+    assert stats["destroyed"] == 3 and stats["deleted"] is True
+    assert stats["legacy"] is False
+    assert sorted(deleted) == ["LEG1", "LEG2"]
 
 
 def test_cleanup_pool_keeps_the_pin_while_the_portal_is_down(store, comp,
@@ -723,9 +755,6 @@ def test_sweep_cleans_up_an_ended_competitions_pool(store, comp, monkeypatch):
     store.end_competition(comp.id)
     stats = claims.sweep(store, b"secret")
     assert stats["cleaned"] == 1 and cleaned == [comp.id]
-
-
-# --- reclaim -----------------------------------------------------------------
 
 
 def test_reclaim_releases_the_old_vm_then_claims_a_new_one(store, comp, player,
@@ -763,9 +792,6 @@ def test_reclaim_refuses_after_the_competition_ended(store, comp, player,
     assert not out["ok"] and "no longer live" in out["error"]
 
 
-# --- misc --------------------------------------------------------------------
-
-
 def test_describe_never_exposes_the_join_code(store, comp, player):
     info = claims.describe(player)
     assert "join_code" not in info
@@ -778,9 +804,6 @@ def test_player_csrf_round_trip():
     assert not claims.check_csrf(b"secret", "p2", token)
     assert not claims.check_csrf(b"secret", "p1", "nope")
     assert not claims.check_csrf(b"secret", "p1", "")
-
-
-# --- admin pre-deploy (warm pool) --------------------------------------------
 
 
 def _warm_row(code, available=0, total=0, in_use=0):
@@ -811,7 +834,6 @@ def test_warm_creates_the_pool_at_the_requested_size(store, comp_provisioned,
     out = claims.warm_boxes(store, comp_provisioned, 5, wait_s=30)
     assert out["status"] == "ready", out
     assert out["available"] == 5 and out["total"] == 5
-    # The first creation carries the requested size, not the scenario default.
     assert sent["vm_count"] == 5
     assert store.get_competition(comp_provisioned.id).workshop_pool_code == "WARM1"
 
@@ -840,8 +862,6 @@ def test_warm_tops_up_an_existing_pool(store, comp, monkeypatch):
 
 
 def test_warm_adds_to_what_the_pool_already_has(store, comp, monkeypatch):
-    # Requesting 2 on a pool already holding 3 must GROW it to 5, not be
-    # satisfied instantly by the boxes already in it.
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     monkeypatch.setattr(claims.time, "sleep", lambda _s: None)
     calls = []
@@ -884,7 +904,6 @@ def test_warm_tolerates_a_busy_portal_job_then_retries(store, comp, monkeypatch)
     monkeypatch.setattr(
         claims.workshop, "pool_snapshot",
         lambda *a, **kw: _warm_row("POOL1", state["available"], state["total"]))
-    # time.time() is real; the 15 s retry gate must pass in a unit test.
     ticks = iter([0, 0, 10, 20, 30, 40, 50, 60])
     monkeypatch.setattr(claims.time, "time", lambda: next(ticks, 60))
 
@@ -920,7 +939,53 @@ def test_warm_needs_the_admin_password(store, comp, monkeypatch):
     assert out["status"] == "error" and "admin password" in out["error"]
 
 
-# --- pre-deploy blockers (no pool to clone from) -----------------------------
+def test_warm_multi_lineup_warms_every_entry_under_its_own_name(
+        store, monkeypatch):
+    """A lineup's pre-deploy must warm EVERY entry, each under its own portal
+    name -- not the legacy single-pool name for entry 0 and nothing for the
+    rest (the 2026-11-29 live defect)."""
+    import threading
+    monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
+    monkeypatch.setattr(claims.time, "sleep", lambda _s: None)
+    scenario_mod.save_scenario_record(store, _rubric("ClaimCompPoolB"), {}, [],
+                                      _pool_spec(175))
+    c = competition.create_competition(
+        store, slug="multi-warm", name="Multi Warm",
+        scenario_name="ClaimCompPool", scenario_version=1, max_players=4,
+        duration_s=3600,
+        scenarios=[("ClaimCompPool", 1), ("ClaimCompPoolB", 1)])
+    store.start_competition(c.id)
+    c = store.get_competition(c.id)
+
+    lock = threading.Lock()
+    provisions = []
+    available = {}
+
+    def fake_provision(base, password, slug, spec, pool_name=None):
+        with lock:
+            code = f"W{len(provisions) + 1}"
+            provisions.append({"code": code, "name": pool_name})
+            available[code] = 4
+        return {"pool_code": code}
+
+    def fake_snapshot(base, password, code):
+        return _warm_row(code, available.get(code, 0), available.get(code, 0))
+
+    monkeypatch.setattr(claims.workshop, "provision_pool", fake_provision)
+    monkeypatch.setattr(claims.workshop, "pool_snapshot", fake_snapshot)
+
+    out = claims.warm_boxes(store, c, 4, wait_s=30)
+    assert out["status"] == "ready", out
+    names = sorted(p["name"] for p in provisions)
+    assert names == ["huitz-ranked-multi-warm-claimcomppool",
+                     "huitz-ranked-multi-warm-claimcomppoolb"], provisions
+    for scenario in ("ClaimCompPool", "ClaimCompPoolB"):
+        row = store.get_competition_pool(c.id, scenario)
+        assert row is not None and row[0], (scenario, row)
+        assert row[1] == claims.scenario_pool_name(c.slug, scenario, True)
+    assert out["available"] == 8 and out["target"] == 8, out
+    assert len(out["pools"]) == 2 and all(
+        p["available"] == 4 for p in out["pools"]), out
 
 
 def test_predeploy_blocker_names_a_missing_portal(store, comp, monkeypatch):
@@ -942,25 +1007,18 @@ def test_predeploy_blocker_explains_a_scenario_with_no_pool_block(
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     store.update_competition(comp.id, workshop_pool_code=None)
     c = store.get_competition(comp.id)
-    # The live snapshot reaching the page is "unpinned" (nothing pre-deployed),
-    # and the scenario itself carries no pool: nothing could ever be cloned.
     reason = claims.predeploy_blocker(store, c, pool={"status": "unpinned"})
     assert reason and "No pool to pre-deploy from" in reason
     assert "pool:" in reason
-    # The dashboard row's structural answer agrees, without reading the portal.
     assert claims.predeploy_blocker(store, c, check_pin=False) == reason
 
 
 def test_predeploy_blocker_accepts_a_live_pool(store, comp, monkeypatch):
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
-    monkeypatch.setattr(claims, "_pin_is_alive", lambda *a, **kw: True)
+    monkeypatch.setattr("engine.pools._pin_is_alive", lambda *a, **kw: True)
     assert claims.predeploy_blocker(store, comp) is None
-    # A snapshot that says the pool exists short-circuits the pin probe too.
     assert claims.predeploy_blocker(
         store, comp, pool={"status": "ok", "available": 2, "total": 2}) is None
-    # A pinned competition is never flagged by the console row's structural
-    # check: topping up a live pool needs no scenario block, and only the page
-    # (which reads the portal) can say the pin is dead.
     assert claims.predeploy_blocker(store, comp, check_pin=False) is None
 
 
@@ -970,21 +1028,19 @@ def test_predeploy_blocker_passes_a_dead_pin_the_scenario_can_replace(
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     store.update_competition(comp_provisioned.id, workshop_pool_code="GONE1")
     c = store.get_competition(comp_provisioned.id)
-    monkeypatch.setattr(claims, "_pin_is_alive", lambda *a, **kw: False)
+    monkeypatch.setattr("engine.pools._pin_is_alive", lambda *a, **kw: False)
     assert claims.predeploy_blocker(store, c) is None
     assert claims.predeploy_blocker(store, c, pool={"status": "unpinned"}) is None
 
 
 def test_start_gate_passes_a_portal_less_engine(store, comp, monkeypatch):
-    """The start gate never demands a portal: dev engines and the test tier
-    start portal-less exactly as they did before the gate existed. (The gate
-    briefly reused the pre-deploy card's blockers, which refused every start
-    with the portal error; that is the card's contract, not the start's.)"""
+    """The start gate never demands a portal: dev engines and the test tier start portal-less
+    exactly as they did before the gate existed. (The gate briefly reused the pre-deploy
+    card's blockers, which refused every start with the portal error;"""
     monkeypatch.delenv("HUITZILOPOCHTLI_WORKSHOP_URL", raising=False)
     monkeypatch.delenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD",
                        raising=False)
     assert claims.start_template_blocker(store, comp) is None
-    # The pre-deploy card keeps its stricter contract: it needs the portal.
     assert claims.predeploy_blocker(store, comp) == claims.PORTAL_MISSING
 
 
@@ -997,17 +1053,15 @@ def test_start_gate_refuses_a_pinned_pool_on_the_wrong_template(
         workshop_pool_code="WRONG1")
     snapshot = {"status": "ok", "available": 2, "total": 2,
                 "templates": {"WRONG1": 999}}
-    monkeypatch.setattr(claims, "live_pool_status", lambda comp, store=None:
+    monkeypatch.setattr("engine.pools.live_pool_status", lambda comp, store=None:
                         dict(snapshot))
     reason = claims.start_template_blocker(store, c)
     assert reason and "WRONG1 clones template 999" in reason
     assert "ClaimCompPool's 174" in reason
 
-    # The same snapshot with the right template starts fine, and a pin the
-    # portal lost is the provision path's recovery, not the gate's refusal.
     snapshot["templates"] = {"WRONG1": 174}
     assert claims.start_template_blocker(store, c) is None
-    monkeypatch.setattr(claims, "live_pool_status",
+    monkeypatch.setattr("engine.pools.live_pool_status",
                         lambda comp, store=None: {"status": "unpinned"})
     assert claims.start_template_blocker(store, c) is None
 
@@ -1022,7 +1076,6 @@ def test_start_warm_refuses_a_click_that_cannot_work(store, comp, monkeypatch):
     out = claims.start_warm(store, c, 4)
     assert out["status"] == "error" and out["blocked"] is True
     assert "No pool to pre-deploy from" in out["error"]
-    # The refusal is synchronous: no worker thread, no job note to wait for.
     assert threads == []
     assert claims.warm_status(c.id)["status"] == "idle"
     audits = [a for a in store.list_audit() if a.action == "competition_warm_blocked"]
@@ -1036,7 +1089,7 @@ def test_warm_replaces_a_pinned_pool_the_portal_lost(store, comp_provisioned,
     monkeypatch.setattr(claims.time, "sleep", lambda _s: None)
     store.update_competition(comp_provisioned.id, workshop_pool_code="GONE1")
     c = store.get_competition(comp_provisioned.id)
-    monkeypatch.setattr(claims, "_pin_is_alive", lambda *a, **kw: False)
+    monkeypatch.setattr("engine.pools._pin_is_alive", lambda *a, **kw: False)
     sent = {}
 
     def fake_provision(base, password, slug, spec):
@@ -1051,7 +1104,6 @@ def test_warm_replaces_a_pinned_pool_the_portal_lost(store, comp_provisioned,
     out = claims.warm_boxes(store, c, 3, wait_s=30)
     assert out["status"] == "ready", out
     assert out["pool_code"] == "FRESH1"
-    # Cloned from the scenario's own template at the requested size.
     assert sent["template_vm_id"] == 174 and sent["vm_count"] == 3
     assert store.get_competition(c.id).workshop_pool_code == "FRESH1"
     actions = [a.action for a in store.list_audit()]
@@ -1065,7 +1117,7 @@ def test_ensure_pool_replaces_a_pin_the_portal_lost(store, comp_provisioned,
                              workshop_pool_code="STALE1")
     comp = store.get_competition(comp_provisioned.id)
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
-    monkeypatch.setattr(claims, "_pin_is_alive", lambda *a, **kw: False)
+    monkeypatch.setattr("engine.pools._pin_is_alive", lambda *a, **kw: False)
     monkeypatch.setattr(claims.workshop, "list_pools", lambda *a, **kw: [])
     monkeypatch.setattr(claims.workshop, "provision_pool",
                         lambda *a, **kw: {"pool_code": "FRESH1"})
@@ -1151,9 +1203,6 @@ def test_destroy_vms_waits_out_a_running_destroy_job(monkeypatch):
     assert len(calls) == 2
 
 
-# --- multi-competition isolation ---------------------------------------------
-
-
 def _live(store, slug, name, scenario="ClaimCompPool", auto_end=False):
     c = competition.create_competition(
         store, slug=slug, name=name, scenario_name=scenario,
@@ -1163,11 +1212,7 @@ def _live(store, slug, name, scenario="ClaimCompPool", auto_end=False):
 
 
 def test_cleanup_pool_never_destroys_a_sibling_slug_pool(store, monkeypatch):
-    """Ending ``demo`` must not destroy ``demo-2``'s clones.
-
-    The portal names clones ``<pool name>-<n>``; a slug prefix match made
-    End-then-Rerun (``demo`` -> ``demo-2``) a live-event data loss bug.
-    """
+    """Ending ``demo`` must not destroy ``demo-2``'s clones."""
     comp = _live(store, "demo", "Demo")
     store.update_competition(comp.id, workshop_pool_code="PA",
                              workshop_pool_name="huitz-ranked-demo")
@@ -1241,7 +1286,7 @@ def test_finished_warm_jobs_are_pruned(monkeypatch):
         "new": {"status": "ready", "finished_at": time.time()},
         "live": {"status": "queued", "started_at": 1.0},
     }
-    monkeypatch.setattr(claims, "_WARM_JOBS", jobs)
+    monkeypatch.setattr("engine.warmer._WARM_JOBS", jobs)
     claims._prune_warm_jobs_locked()
     assert "old" not in jobs
     assert "new" in jobs and "live" in jobs
@@ -1277,7 +1322,6 @@ def test_sweep_auto_ends_and_releases_when_opted_in(store, monkeypatch):
     store.set_join_open(comp.id, False)
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_URL", "http://portal")
     monkeypatch.setenv("HUITZILOPOCHTLI_AUTO_END_GRACE_S", "0")
-    # Collapse the post-run access window too: auto-end must out-wait it.
     monkeypatch.setenv("HUITZILOPOCHTLI_POST_RUN_GRACE_S", "0")
     monkeypatch.setattr(claims, "_SWEEP_BACKOFF", {})
     cleaned = []
@@ -1361,7 +1405,6 @@ def test_extend_pool_expiry_bumps_the_pool_when_the_run_catches_up(
         return [{"vmid": v, "ok": True} for v in vmids]
 
     monkeypatch.setattr(claims.workshop, "extend_vms", extend)
-    # The deadline lands within the margin of the claim's portal expiry.
     _bound_player(store, comp, "Ada", ends_at=time.time() + 900,
                   claim_expires_at=time.time() + 1800)
     _bound_player(store, comp, "Grace", ends_at=time.time() + 1800 + 400,
