@@ -27,8 +27,6 @@ from engine.enrollment import EnrollError, handle_enroll
 from engine.store import Store
 
 
-# --- helpers -------------------------------------------------------------------
-
 @pytest.fixture
 def store(tmp_path):
     return Store(str(tmp_path / "engine.sqlite3"))
@@ -88,8 +86,6 @@ def enrolled(store, monkeypatch):
     return store
 
 
-# --- 1. ranked responses never carry the answer key --------------------------------
-
 def test_checkin_response_omits_failed_checks(enrolled):
     """A failed check id/points is the answer key: the box gets none of them."""
     resp = handle_checkin(enrolled, _bundle(_failing_evidence()), b"sig",
@@ -119,7 +115,7 @@ def test_checkin_500_body_omits_exception_text(store, monkeypatch):
     def _raise(*a, **k):
         raise _Boom("rubric expected SECRET_VALUE")
 
-    monkeypatch.setattr(server_mod, "handle_checkin", _raise)
+    monkeypatch.setattr("engine.routes.api.handle_checkin", _raise)
     body = json.dumps(server_mod._jsonable(_bundle([]))).encode()
     store.save_scenario("sc", 1, json.dumps({"scenario_name": "sc", "scenario_version": 1, "entries": []}),
                         json.dumps({}))
@@ -127,8 +123,6 @@ def test_checkin_500_body_omits_exception_text(store, monkeypatch):
     assert status == 500
     assert "SECRET" not in payload
 
-
-# --- 7. check-in is all-or-nothing ---------------------------------------------------
 
 def test_checkin_failure_rolls_back_seq_and_audit(enrolled, monkeypatch):
     def _boom(*a, **k):
@@ -144,7 +138,6 @@ def test_checkin_failure_rolls_back_seq_and_audit(enrolled, monkeypatch):
     count = enrolled._conn.execute("SELECT COUNT(*) FROM checkins").fetchone()[0]
     assert count == 0
 
-    # The agent's retry of the same bundle is now scored, not a 409 replay.
     monkeypatch.undo()
     monkeypatch.setattr(verify_gate, "verify", lambda pk, msg, sig: True)
     resp = handle_checkin(enrolled, _bundle([], seq=5), b"sig", _secret_rubric(),
@@ -165,8 +158,6 @@ def test_store_atomic_nests_and_rolls_back(store):
     assert store.get_token("t3") is not None
 
 
-# --- 5. signature verification can't be reached cheaply or unboundedly ----------------
-
 def _enroll_body(token):
     return {
         "enrollment_token": token, "box_id": "box-9",
@@ -176,10 +167,10 @@ def _enroll_body(token):
 
 
 @pytest.mark.parametrize("setup,status", [
-    (lambda s: None, 400),                                           # unknown
-    (lambda s: s.create_token("tok", "sc", time.time() - 1), 410),   # expired
+    (lambda s: None, 400),
+    (lambda s: s.create_token("tok", "sc", time.time() - 1), 410),
     (lambda s: (s.create_token("tok", "sc", time.time() + 60),
-                s.consume_token("tok")), 409),                       # consumed
+                s.consume_token("tok")), 409),
 ])
 def test_enroll_rejects_bad_token_before_verifying(store, monkeypatch, setup, status):
     calls = []
@@ -193,7 +184,7 @@ def test_enroll_rejects_bad_token_before_verifying(store, monkeypatch, setup, st
 
 def test_saturated_verify_gate_maps_to_503(store, monkeypatch):
     gate = threading.BoundedSemaphore(1)
-    gate.acquire()  # every slot busy
+    gate.acquire()
     monkeypatch.setattr(verify_gate, "_GATE", gate)
     assert verify_gate.verify(b"k" * 32, b"m", b"s") is None
 
@@ -207,8 +198,6 @@ def test_saturated_verify_gate_maps_to_503(store, monkeypatch):
         handle_enroll(store, _enroll_body("tok"), b"sig")
     assert exc.value.status_code == 503
 
-
-# --- 4 / 8. engine HTTP server --------------------------------------------------------
 
 def _start_server(store, ssl_ctx=None, max_conns=8, admin_token="adm"):
     server_mod.Handler.store = store
@@ -258,7 +247,7 @@ def test_idle_tls_client_does_not_block_other_requests(store, tmp_path):
     ctx.load_cert_chain(str(cert), str(key))
     httpd = _start_server(store, ssl_ctx=ctx)
     port = httpd.server_address[1]
-    idle = socket.create_connection(("127.0.0.1", port))  # never handshakes
+    idle = socket.create_connection(("127.0.0.1", port))
     try:
         client_ctx = ssl._create_unverified_context()
         conn = http.client.HTTPSConnection("127.0.0.1", port, context=client_ctx,
@@ -274,20 +263,18 @@ def test_idle_tls_client_does_not_block_other_requests(store, tmp_path):
 def test_connections_beyond_cap_are_closed(store):
     httpd = _start_server(store, max_conns=1)
     port = httpd.server_address[1]
-    hog = socket.create_connection(("127.0.0.1", port))  # holds the only slot
+    hog = socket.create_connection(("127.0.0.1", port))
     try:
         time.sleep(0.2)
         second = socket.create_connection(("127.0.0.1", port), timeout=5)
         second.sendall(b"GET /health HTTP/1.0\r\n\r\n")
-        assert second.recv(100) == b""  # closed without service
+        assert second.recv(100) == b""
         second.close()
     finally:
         hog.close()
         httpd.shutdown()
         httpd.server_close()
 
-
-# --- 3. adversary artifacts never follow symlinks ---------------------------------------
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX confinement path")
 def test_drop_inert_artifact_refuses_symlinks(tmp_path, monkeypatch):
@@ -322,8 +309,6 @@ def test_drop_inert_artifact_refuses_group_writable_base(tmp_path, monkeypatch):
     assert not (base / "m.txt").exists()
 
 
-# --- 2. root writes into user dirs go through the owner ---------------------------------
-
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() != 0, reason="needs root")
 def test_forensics_template_as_root_does_not_follow_planted_symlink(tmp_path):
     import agent.__main__ as agent_main
@@ -353,8 +338,6 @@ def test_forensics_template_non_root_path_unchanged(tmp_path):
     assert "Q1: q?" in path.read_text()
 
 
-# --- 9. enrollment failures retry in-process ------------------------------------------
-
 def test_run_ranked_retries_enrollment_instead_of_exiting(tmp_path, monkeypatch):
     import agent.__main__ as agent_main
     import agent.identity
@@ -380,7 +363,7 @@ def test_run_ranked_retries_enrollment_instead_of_exiting(tmp_path, monkeypatch)
     identity = agent.identity.Identity(box_id="b", private_key=b"x" * 32,
                                        public_key=b"y" * 32, last_seq=0)
     monkeypatch.setattr(agent_main.agent.identity, "load_or_create", lambda p: identity)
-    monkeypatch.setattr(agent_main, "_ensure_enrolled", _enroll)
+    monkeypatch.setattr("agent.runtime._ensure_enrolled", _enroll)
     monkeypatch.setattr(agent_main.time, "sleep", sleeps.append)
     monkeypatch.setattr(agent_main.agent.collector, "run_all", _collect)
 
@@ -389,8 +372,6 @@ def test_run_ranked_retries_enrollment_instead_of_exiting(tmp_path, monkeypatch)
     assert len(attempts) == 2
     assert sleeps == [60]
 
-
-# --- 10. boxbuilder stages root installs privately ------------------------------------
 
 class _StageHandle:
     addr = "192.0.2.1"
@@ -421,8 +402,6 @@ def test_stage_path_refuses_unexpected_mktemp_output(stdout, rc):
         stage_path(_StageHandle(stdout, rc), "x")
 
 
-# --- at-least-once adversary directive delivery ----------------------------------------
-
 _POOL = [{"id": "e1", "action": "flush_firewall", "window_s": [0, 0]}]
 
 
@@ -432,8 +411,6 @@ def test_engine_resends_every_issued_directive(enrolled):
     assert [d.event_id for d in first.directives] == ["e1"]
     assert [d.event_id for d in first.issued_directives] == ["e1"]
 
-    # Suppose the first response never reached the box: the next check-in
-    # no longer carries e1 as new, but still re-sends it.
     second = handle_checkin(enrolled, _bundle([], seq=2), b"sig", _secret_rubric(),
                             b"s", _POOL)
     assert second.directives == []
@@ -532,8 +509,6 @@ def test_agent_runs_nothing_when_executed_record_is_corrupt(tmp_path, monkeypatc
     assert ran == []
 
 
-# --- 1.0: adversary outage floor / SLA docking --------------------------------
-
 def _dock_rubric():
     from common.schema import SlaParams
     return Rubric(schema_version=1, scenario_name="sc", scenario_version=1, entries=[
@@ -562,8 +537,6 @@ def test_adversary_event_forces_mapped_sla_down_until_restored(enrolled, monkeyp
     assert first.score.sla_status[0].state == "DOWN"
     assert first.score.sla_status[0].accrued_points == 0
 
-    # Evidence on the check-in AFTER issuance shows restoration: the effect is
-    # marked restored, but recovery still obeys the DOWN hysteresis.
     clock["now"] = 1060.0
     second = handle_checkin(enrolled, _bundle([_evidence("sla1", {"matched": "up"})], seq=2),
                             b"sig", rubric, b"secret", pool)
@@ -575,7 +548,6 @@ def test_adversary_event_forces_mapped_sla_down_until_restored(enrolled, monkeyp
                            b"sig", rubric, b"secret", pool)
     assert third.score.sla_status[0].state == "UP"
 
-    # Accrual resumes only after the recovery anchor, never for the outage.
     clock["now"] = 1180.0
     fourth = handle_checkin(enrolled, _bundle([_evidence("sla1", {"matched": "up"})], seq=4),
                             b"sig", rubric, b"secret", pool)

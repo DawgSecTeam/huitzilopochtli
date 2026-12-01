@@ -32,10 +32,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BOX_SPECS = sorted(glob.glob(os.path.join(REPO, "boxes", "*", "box.yaml")))
 BOXES = [os.path.basename(os.path.dirname(path)) for path in BOX_SPECS]
 
-# pool values are deployment inputs, not authored ones; a ranked compile
-# expands them from the environment. A box may author the generic trio or
-# scenario-specific names (HUITZILOPOCHTLI_<SLUG>_POOL_TEMPLATE_*), so both
-# are seeded for every box and a new box inherits the floor without edits.
 POOL_ENV = {
     "HUITZILOPOCHTLI_POOL_TEMPLATE_VM_ID": "4242",
     "HUITZILOPOCHTLI_POOL_TEMPLATE_USER": "template-user",
@@ -194,7 +190,6 @@ def test_compile_contract(box, target, tmp_path, authoring_key):
     for fq in _parsed(box).get("forensics") or []:
         assert fq["id"] in ids, f"{box}: forensics question missing a check"
 
-    # ranked records carry services and rewrite service ids to check ids
     if target == "ranked":
         effective = merge_effective(_parsed(box), "ranked")
         service_ids = {svc["id"] for svc in effective["services"]}
@@ -213,13 +208,7 @@ def test_compile_contract(box, target, tmp_path, authoring_key):
 @pytest.mark.parametrize("box", [b for b, t in CASES if t == "ranked"],
                          ids=[b for b, t in CASES if t == "ranked"])
 def test_engine_parses_the_record_compile_writes(box, tmp_path, authoring_key):
-    """Engine/authoring parity, pinned per committed ranked box.
-
-    The engine parses boxes/<box>/scenario.yaml itself (sync_box_scenarios);
-    boxbuilder compile writes engine_record.json. Both go through
-    common.scenario_record, so the served record must equal the compiled one
-    exactly -- and validate under the engine's own validator.
-    """
+    """Engine/authoring parity, pinned per committed ranked box."""
     from common.scenario_record import build_scenario_parts
     from engine.scenario import validate_scenario_record
 

@@ -53,8 +53,7 @@ _WRAP_TOKEN_RE = re.compile(r"\x1b\[[0-9;]*m|\s+|\S+")
 
 def _wrap_words(text: str) -> list:
     """Split `text` into words as (chunk, visible_len) pairs. SGR runs attach
-    to the following word so styling survives re-wrapping; because SGR state
-    persists across newlines, a styled span simply continues on the next line."""
+    to the following word so styling survives re-wrapping."""
     words = []
     pending = []  # escapes seen since the last word ended
     for m in _WRAP_TOKEN_RE.finditer(text):

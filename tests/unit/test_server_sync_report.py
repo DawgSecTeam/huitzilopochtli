@@ -41,9 +41,6 @@ def test_recovery_is_announced_once():
     assert message3 is None and text3 == ""
 
 
-# --- response headers ---------------------------------------------------------
-
-
 class _FakeConn:
     def __init__(self):
         self.status = None
@@ -74,7 +71,7 @@ def test_send_html_sets_csp_and_no_store():
     hd = dict(f.headers)
     csp = hd["Content-Security-Policy"]
     assert "script-src 'self'" in csp and "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]
-    assert "style-src 'self' 'unsafe-inline'" in csp  # accent vars body attribute
+    assert "style-src 'self' 'unsafe-inline'" in csp
     assert "frame-ancestors 'self'" in csp and "base-uri 'none'" in csp
     assert hd["Cache-Control"] == "no-store"
     assert hd["X-Frame-Options"] == "SAMEORIGIN"
@@ -100,11 +97,9 @@ def test_send_html_frag_param_returns_only_the_poll_node():
     assert f.body.decode() == ('<div id="board" data-poll="5000">'
                                '<p>Ada <div class="x">nested</div></p></div>')
     assert "no-store" in dict(f.headers)["Cache-Control"]
-    # No frag param -> the full page, untouched.
     f2 = _FakeConn(); f2.path = "/c/demo"
     Handler._send_html(f2, 200, page)
     assert f2.body.decode() == page
-    # Unknown frag id -> full-page fallback (the client still finds the node).
     f3 = _FakeConn(); f3.path = "/c/demo?frag=nope"
     Handler._send_html(f3, 200, page)
     assert f3.body.decode() == page

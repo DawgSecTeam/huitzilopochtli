@@ -1,13 +1,15 @@
 """Scenario source -> compiled engine record: the one shared implementation.
 
-authoring/compile.py and engine/scenario.py must produce the *same* record,
-so the pure dict pipeline (mode merge, services -> SLA checks, expect ->
-matcher, forensics) lives here. Stdlib-only: this ships inside the agent
+authoring/compile.py and engine/scenario.py must produce the *same* record, so
+the pure dict pipeline lives here. Stdlib-only: this ships inside the agent
 zipapp and must never import PyYAML."""
+import copy
 import dataclasses
 import os
+import re
 from typing import Optional
 
+from common.matchers import _resolve_tag
 from common.schema import (
     Category,
     CheckSpec,
@@ -17,15 +19,105 @@ from common.schema import (
     SCHEMA_VERSION,
     ServiceSpec,
     SlaParams,
+    is_valid_requires_entry,
 )
 
 MODES = ("honor", "ranked")
 
 LOOPBACK_ENGINE_URL = "http://127.0.0.1:8080"
 
-_RANKED_KEYS = frozenset({"engine_url", "checks", "services", "adversary", "pool"})
+RANKED_KEYS = frozenset({"engine_url", "checks", "services", "adversary", "pool"})
+_RANKED_KEYS = RANKED_KEYS
+
+POOL_KEYS = frozenset({
+    "template_vm_id", "template_vm_access_method", "template_vm_username",
+    "template_vm_password", "vm_count", "guac_link_ttl_seconds",
+    "dispenser", "private", "group",
+})
+POOL_ACCESS_METHODS = ("ssh", "vnc", "rdp")
+POOL_GROUPS = ("Workshop", "Challenge", "Generic")
 
 _POOL_INT_KEYS = ("template_vm_id", "vm_count", "guac_link_ttl_seconds")
+_ENV_PLACEHOLDER_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
+
+
+def _is_env_placeholder(value) -> bool:
+    return isinstance(value, str) and bool(_ENV_PLACEHOLDER_RE.match(value))
+
+
+def validate_pool_spec(
+    pool,
+    *,
+    allow_env_placeholders: bool = False,
+    prefix: str = "",
+) -> list:
+    """Validate a ranked scenario's ``pool`` block (stdlib-only)."""
+    p = f"{prefix}: " if prefix else ""
+    errors = []
+    if pool is None:
+        return errors
+    if not isinstance(pool, dict) or not pool:
+        return [f"{p}pool must be a non-empty mapping when present"]
+    unknown = sorted(set(pool) - POOL_KEYS)
+    if unknown:
+        errors.append(f"{p}pool has unknown key(s): {', '.join(unknown)}")
+    for key in ("template_vm_id", "template_vm_access_method",
+                "template_vm_username", "template_vm_password"):
+        if key not in pool:
+            errors.append(f"{p}pool missing required key '{key}'")
+    vm_id = pool.get("template_vm_id")
+    if allow_env_placeholders and _is_env_placeholder(vm_id):
+        pass
+    elif vm_id is not None and (isinstance(vm_id, bool) or not isinstance(vm_id, int)
+                                or vm_id < 1):
+        errors.append(f"{p}pool.template_vm_id must be a positive integer")
+    access = pool.get("template_vm_access_method")
+    if access is not None and access not in POOL_ACCESS_METHODS:
+        errors.append(
+            f"{p}pool.template_vm_access_method must be one of "
+            f"{POOL_ACCESS_METHODS!r}, got {access!r}"
+        )
+    for key in ("template_vm_username", "template_vm_password"):
+        value = pool.get(key)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            errors.append(f"{p}pool.{key} must be a non-empty string")
+    for key, minimum in (("vm_count", 0), ("guac_link_ttl_seconds", 60)):
+        value = pool.get(key)
+        if allow_env_placeholders and _is_env_placeholder(value):
+            continue
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)
+                                  or value < minimum):
+            errors.append(f"{p}pool.{key} must be an integer >= {minimum}")
+    for key in ("dispenser", "private"):
+        value = pool.get(key)
+        if value is not None and not isinstance(value, bool):
+            errors.append(f"{p}pool.{key} must be a boolean")
+    group = pool.get("group")
+    if group is not None and group not in POOL_GROUPS:
+        errors.append(
+            f"{p}pool.group must be one of {POOL_GROUPS!r}, got {group!r}"
+        )
+    return errors
+
+
+def validate_service_record(svc, ref: str = "service") -> list:
+    """Validate one compiled/stored service record (stdlib-only)."""
+    errors = []
+    if not isinstance(svc, dict):
+        return [f"{ref} must be a mapping"]
+    if not isinstance(svc.get("id"), str) or not svc.get("id"):
+        errors.append(f"{ref}.id must be a non-empty string")
+    if not isinstance(svc.get("check_id"), str) or not svc.get("check_id"):
+        errors.append(f"{ref}.check_id must be a non-empty string")
+    if not isinstance(svc.get("display"), str) or not svc.get("display").strip():
+        errors.append(f"{ref}.display must be a non-empty string")
+    if not isinstance(svc.get("type"), str) or not svc.get("type"):
+        errors.append(f"{ref}.type must be a non-empty string")
+    for key in ("interval_s", "points_per_interval"):
+        val = svc.get(key)
+        if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+            errors.append(f"{ref}.{key} must be a positive integer")
+    return errors
 
 _DEFAULT_TIMEOUT_S = 5.0
 _DEFAULT_HOST_ID = "localhost"
@@ -100,8 +192,7 @@ def merge_effective(parsed: dict, mode: str, engine_url: str = None,
                     source: str = "<scenario>") -> dict:
     """Return the scenario as it should be compiled for ``mode``.
 
-    Classic authoring.compile shape: scenario (concrete engine_url when
-    ranked), checks, theme, forensics; ranked only adds services/adversary/pool."""
+    scenario, checks, theme, forensics; ranked only adds services/adversary/pool."""
     if mode not in MODES:
         raise ScenarioModeError(f"{source}: mode must be one of {MODES!r}, got {mode!r}")
 
@@ -118,9 +209,9 @@ def merge_effective(parsed: dict, mode: str, engine_url: str = None,
 
     effective = {
         "scenario": scenario,
-        "checks": list(parsed.get("checks") or []),
-        "theme": parsed.get("theme"),
-        "forensics": parsed.get("forensics") or [],
+        "checks": [copy.deepcopy(c) for c in (parsed.get("checks") or [])],
+        "theme": copy.deepcopy(parsed.get("theme")),
+        "forensics": [copy.deepcopy(f) for f in (parsed.get("forensics") or [])],
         "services": [],
         "adversary": {},
     }
@@ -137,7 +228,9 @@ def merge_effective(parsed: dict, mode: str, engine_url: str = None,
                 f"{source}: unknown key(s) in the ranked block: {', '.join(unknown)} "
                 f"(allowed: {', '.join(sorted(_RANKED_KEYS))})")
 
-        effective["checks"] = effective["checks"] + ranked_only_checks(parsed)
+        effective["checks"] = effective["checks"] + [
+            copy.deepcopy(c) for c in ranked_only_checks(parsed)
+        ]
         effective["scenario"] = dict(scenario)
         effective["scenario"]["mode"] = "ranked"
         effective["scenario"]["engine_url"] = resolve_engine_url(
@@ -172,15 +265,10 @@ def _compile_requires(check: dict) -> list:
         )
     out = []
     for entry in requires:
-        if not isinstance(entry, str) or not entry.strip() or entry != entry.strip():
-            raise ValueError(
-                f"check {check.get('id')!r}: requires entries must be "
-                f"non-empty strings without surrounding whitespace, got {entry!r}"
-            )
-        if "/" in entry and not entry.startswith("/"):
+        if not is_valid_requires_entry(entry):
             raise ValueError(
                 f"check {check.get('id')!r}: requires entry {entry!r} must be "
-                f"a bare command name or an absolute path"
+                f"a non-empty bare command name or an absolute path"
             )
         out.append(entry)
     return out
@@ -224,7 +312,10 @@ def _build_rubric_entry(check: dict) -> RubricEntry:
             f"got {points!r}"
         )
 
-    matcher = expect
+    matcher = dict(expect)
+    resolved_tag = _resolve_tag(matcher)
+    if resolved_tag and "tag" not in matcher:
+        matcher["tag"] = resolved_tag
 
     if category in ("penalty", "prohibited"):
         points = -abs(points)
@@ -301,11 +392,12 @@ def _build_forensics(question: dict, ordinal: int) -> tuple:
     return spec, entry
 
 
-_SERVICE_KEYS = frozenset({
+SERVICE_KEYS = frozenset({
     "id", "display", "type", "collect", "expect", "interval_s",
     "points_per_interval", "hysteresis_fail_n", "hysteresis_ok_n",
-    "max_intervals_per_checkin", "timeout_s",
+    "max_intervals_per_checkin", "timeout_s", "solution",
 })
+_SERVICE_KEYS = SERVICE_KEYS
 
 
 def _build_service(service: dict) -> tuple:
@@ -354,15 +446,15 @@ def build_scenario_parts(parsed: dict, mode: Optional[str] = None,
     """Parsed scenario -> every compiled artefact both consumers need.
 
     Keys: effective, check_specs, rubric_entries, forensics_questions,
-    service_specs, rubric, engine_record (the dict the engine stores;
-    requires?/pool? present only when declared). Raises ScenarioModeError/
-    ValueError on uncompilable content; structural record validation is the
-    caller's job."""
+    service_specs, rubric, engine_record. Raises on uncompilable content;
+    structural record validation is the caller's job."""
     effective = merge_effective(parsed, mode or base_mode(parsed),
                                 engine_url=engine_url, source=source)
 
     scenario = effective["scenario"]
-    checks = list(effective["checks"])
+    # Deep-copy checks before the ranked anti-oracle transform so `effective`
+    # keeps original authored IDs and display titles for compile-time linting.
+    checks = [copy.deepcopy(c) for c in effective["checks"]]
     forensics = effective["forensics"]
 
     # Ranked anti-oracle transform: the signed manifest is world-readable on

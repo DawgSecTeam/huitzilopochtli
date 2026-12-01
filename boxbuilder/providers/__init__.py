@@ -11,10 +11,9 @@ def _register_builtins() -> None:
     try:
         import importlib
         importlib.import_module("boxbuilder.providers.ssh")
-    except Exception:
-        # Importing ssh is cheap (paramiko loads in connect()); guard anyway
-        # so a broken provider never blocks the registry.
-        pass
+    except ImportError as exc:
+        import sys
+        print(f"WARNING: ssh provider unavailable: {exc}", file=sys.stderr)
 
 
 _register_builtins()

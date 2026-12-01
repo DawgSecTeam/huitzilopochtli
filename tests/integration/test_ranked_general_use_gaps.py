@@ -1,13 +1,7 @@
-"""Coverage-gap tests for ranked mode, pinning the CORRECT behaviour.
-
-Each test names the defect it pins and the fix it expects. Tests marked
-"current behaviour" deliberately pass on today's code; the rest must fail
-until the product code is fixed. Nothing here changes product code or any
-existing test.
-
-Run:
-    /usr/bin/python3 -m pytest tests/integration/test_ranked_general_use_gaps.py -q
-"""
+"""Coverage-gap tests for ranked mode, pinning the CORRECT behaviour. Each test names the
+defect it pins and the fix it expects. Tests marked "current behaviour" deliberately
+pass on today's code; the rest must fail until the product code is fixed. Nothing here
+changes product code or any existing test."""
 import csv
 import datetime as dt
 import http.client
@@ -30,8 +24,6 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 ADMIN = "gap-admin-token"
 ENV_HEADER = "X-HUITZILOPOCHTLI-Admin-Token"
 
-#: A pool map is deliberately NOT supplied for these: the committed
-#: ${...} placeholders below must be the only source for the broken box.
 GAP_POOL_VARS = (
     "HUITZILOPOCHTLI_GAP_POOL_TEMPLATE_VM_ID",
     "HUITZILOPOCHTLI_GAP_POOL_TEMPLATE_USER",
@@ -45,9 +37,6 @@ STATIC_POOL = {
     "template_vm_password": "asdf",
     "vm_count": 1,
 }
-
-
-# --- HTTP / process helpers ---------------------------------------------------
 
 
 def _free_port() -> int:
@@ -114,12 +103,7 @@ def _stop(proc: subprocess.Popen) -> None:
 
 @pytest.fixture
 def launch_engine(tmp_path):
-    """Factory that starts isolated engine.server subprocesses for one test.
-
-    Every inherited HUITZILOPOCHTLI_* deployment knob that could point at a
-    real portal, pool map, TLS certificate, or admin password is removed; the
-    test passes its own boxes folder and explicitly removes placeholder vars.
-    """
+    """Factory that starts isolated engine.server subprocesses for one test."""
     procs = []
 
     def _launch(*, boxes: Path = None, remove_env=(), extra_env=None) -> Engine:
@@ -187,9 +171,6 @@ def launch_engine(tmp_path):
     yield _launch
     for proc in procs:
         _stop(proc)
-
-
-# --- box-folder / competition helpers ----------------------------------------
 
 
 def _make_box(boxes_root: Path, dirname: str, scenario_name: str,
@@ -269,7 +250,7 @@ def _live_competition(launch_engine, tmp_path, *, player_name=None):
     if player_name is not None:
         status, text, cookie = _join(eng, comp["slug"], player_name)
         assert status == 303, (status, text)
-        player_id = cookie.partition("=")[2]
+        player_id = cookie.partition("=")[2].partition(".")[0]
         assert player_id
     return eng, comp, cookie, player_id
 
@@ -296,23 +277,15 @@ def _pool_reason_in_page(body: str) -> bool:
 
 def _scenario_option(body: str, name: str, version: int = 1):
     return re.search(
-        r'<option[^>]*value="' + re.escape(f"{name}|{version}") + r'"[^>]*>',
+        r'<input[^>]*value="' + re.escape(f"{name}|{version}") + r'"[^>]*>',
         body)
-
-
-# --- defect 1: one broken pool must not 400 the whole picker -----------------
 
 
 def test_unset_pool_placeholders_do_not_make_the_new_competition_page_400(
         launch_engine, tmp_path):
-    """Pins defect 1: a box with unresolvable ${...} ranked.pool placeholders
-    made GET (and POST) /admin/competitions/new answer 400 with the raw scan
-    error, even though the healthy boxes loaded fine.
-
-    Fix: scan errors stay per-box. The page is 200; healthy scenarios are
-    selectable; the broken scenario is still surfaced with its reason and is
-    marked unusable (a disabled option, or equivalent non-selectable text).
-    """
+    """Pins defect 1: a box with unresolvable ${...} ranked.pool placeholders made GET (and
+    POST) /admin/competitions/new answer 400 with the raw scan error, even though the
+    healthy boxes loaded fine."""
     boxes = tmp_path / "boxes"
     _make_box(boxes, "healthy-box", "Healthy Gap Box", STATIC_POOL)
     _make_box(boxes, "broken-pool-box", "Broken Pool Box", {
@@ -329,7 +302,7 @@ def test_unset_pool_placeholders_do_not_make_the_new_competition_page_400(
         "one unresolvable pool must not turn the whole picker into a 400; "
         f"got {status}: {body[:600]}")
 
-    select = re.search(r'<select name="scenario".*?</select>', body, re.S)
+    select = re.search(r'<div class="opt-list".*?</div>', body, re.S)
     assert select is not None, body
     healthy = _scenario_option(select.group(0), "Healthy Gap Box")
     assert healthy is not None, "the healthy scenario must remain selectable"
@@ -347,18 +320,11 @@ def test_unset_pool_placeholders_do_not_make_the_new_competition_page_400(
         + body[:800])
 
 
-# --- defect 2: vanished scenario / wrong path diagnosis ----------------------
-
-
 def test_unexpandable_pool_scenario_is_not_reported_as_missing_from_the_box_folder(
         launch_engine, tmp_path):
-    """Pins defect 2: a scenario whose ranked.pool placeholders cannot expand
-    disappeared from the picker, and POST /admin/api/competitions called it
-    "not in the engine's box folder" although boxes/<dir>/scenario.yaml exists.
-
-    Fix: list it with a stated reason it cannot be used, or answer 400 naming
-    the pool block that failed to expand -- never a path-is-wrong message.
-    """
+    """Pins defect 2: a scenario whose ranked.pool placeholders cannot expand disappeared from
+    the picker, and POST /admin/api/competitions called it "not in the engine's box folder"
+    although boxes/<dir>/scenario.yaml exists."""
     boxes = tmp_path / "boxes"
     _make_box(boxes, "broken-pool-box", "Broken Pool Box", {
         "template_vm_id": "${HUITZILOPOCHTLI_GAP_POOL_TEMPLATE_VM_ID}",
@@ -369,10 +335,6 @@ def test_unexpandable_pool_scenario_is_not_reported_as_missing_from_the_box_fold
     })
     eng = launch_engine(boxes=boxes, remove_env=GAP_POOL_VARS)
 
-    # The picker half of this defect (the scenario vanishing entirely, or
-    # taking the page down with it) is pinned by the test above. Here the
-    # API's diagnosis is the subject: it must name the pool failure, never
-    # claim that boxes/<dir>/scenario.yaml does not exist.
     status, text, _ = eng.admin("POST", "/admin/api/competitions", {
         "slug": "broken-pool-comp",
         "name": "Broken Pool Comp",
@@ -397,18 +359,11 @@ def test_unexpandable_pool_scenario_is_not_reported_as_missing_from_the_box_fold
         "the refusal must name the pool expansion problem, got: " + repr(error))
 
 
-# --- defect 3: starting an ended competition wrote a success audit -----------
-
-
 def test_start_on_ended_competition_is_refused_and_not_audited_as_a_start(
         launch_engine, tmp_path):
-    """Pins defect 3: POST .../<id>/start on an ENDED competition answered
-    200 {"ok": true, "action": "start"} and wrote a competition_start audit
-    row while the status stayed "ended".
-
-    Fix: 409 with an explanation, and either no audit row or one whose
-    action/details record the refusal.
-    """
+    """Pins defect 3: POST .../<id>/start on an ENDED competition answered 200 {"ok": true,
+    "action": "start"} and wrote a competition_start audit row while the status stayed
+    "ended"."""
     eng, comp, _cookie, _pid = _live_competition(launch_engine, tmp_path)
     comp_id = comp["id"]
     status, text, _ = eng.admin("POST", f"/admin/api/competitions/{comp_id}/end")
@@ -442,14 +397,8 @@ def test_start_on_ended_competition_is_refused_and_not_audited_as_a_start(
             f"refusal; got {row!r}")
 
 
-# --- defect 4: /api/public/me ------------------------------------------------
-
-
 def test_public_me_without_a_cookie_is_404(launch_engine, tmp_path):
-    """Pins defect 4 coverage gap: /api/public/me had no test at all.
-
-    Fix: no player cookie means no player session, so 404 JSON.
-    """
+    """Pins defect 4 coverage gap: /api/public/me had no test at all."""
     eng = launch_engine()
     status, text, _ = eng.request("GET", "/api/public/me")
     assert status == 404, text
@@ -457,12 +406,8 @@ def test_public_me_without_a_cookie_is_404(launch_engine, tmp_path):
 
 
 def test_public_me_with_a_removed_players_cookie_is_404(launch_engine, tmp_path):
-    """Pins defect 4: /api/public/me still answered 200 for a player whose
-    slot was removed, exposing a dead player's identity and competition.
-
-    Fix: a removed (or otherwise no-longer-active) player cookie is treated
-    as no session: 404.
-    """
+    """Pins defect 4: /api/public/me still answered 200 for a player whose slot was removed,
+    exposing a dead player's identity and competition."""
     eng, _comp, cookie, player_id = _live_competition(
         launch_engine, tmp_path, player_name="Removed Player")
     status, text, _ = eng.admin(
@@ -478,11 +423,8 @@ def test_public_me_with_a_removed_players_cookie_is_404(launch_engine, tmp_path)
 
 def test_public_me_returns_the_players_own_identity_and_competition(
         launch_engine, tmp_path):
-    """Pins defect 4 coverage gap: a valid cookie must return that player's
-    own player_id/name/status plus the competition payload.
-
-    This is the positive contract the two 404 tests above guard.
-    """
+    """Pins defect 4 coverage gap: a valid cookie must return that player's own
+    player_id/name/status plus the competition payload."""
     eng, comp, cookie, player_id = _live_competition(
         launch_engine, tmp_path, player_name="Valid Player")
     status, text, _ = eng.request(
@@ -505,9 +447,6 @@ def test_public_me_returns_the_players_own_identity_and_competition(
     assert competition["player_count"] >= 1
 
 
-# --- defect 5: the CSV export's actual bytes --------------------------------
-
-
 def _csv_export(eng: Engine, comp: dict):
     status, text, headers = eng.admin(
         "GET", f"/admin/api/competitions/{comp['id']}/export.csv")
@@ -521,21 +460,15 @@ CSV_TOTALS = (10, 10, 5, 0)
 
 
 def _seed_csv_players(eng: Engine, comp: dict):
-    """Join four players over HTTP, then give them deterministic ranked rows.
-
-    The export reads player rows and scores; using sqlite here avoids four
-    expensive Ed25519 joins and lets the test control ties and timestamps.
-    The join endpoint is still exercised so the display names are the real
-    names the engine stored.
-    """
-    started_base = 1_800_000_000.0  # deterministic, not "now"
+    """Join four players over HTTP, then give them deterministic ranked rows."""
+    started_base = 1_800_000_000.0
     real_joins = []
     # Join over HTTP first: holding a sqlite write transaction open across
     # these requests would lock the engine's own DB writes.
     for name in CSV_NAMES:
         status, text, cookie = _join(eng, comp["slug"], name)
         assert status == 303, (name, status, text)
-        real_joins.append((name, cookie.partition("=")[2]))
+        real_joins.append((name, cookie.partition("=")[2].partition(".")[0]))
 
     expected = {}
     conn = sqlite3.connect(eng.db)
@@ -557,8 +490,6 @@ def _seed_csv_players(eng: Engine, comp: dict):
                 (box_id, comp["scenario_name"], total, last_checkin,
                  last_checkin, total, 0, "{}"))
             expected[name] = (started_at, ends_at, last_checkin)
-        # One seat also has a named roster (the export's members column);
-        # the other seats stay anonymous so both shapes are pinned.
         conn.executemany(
             "INSERT INTO team_members (player_id, handle, handle_norm, "
             "added_at) VALUES (?, ?, ?, ?)",
@@ -580,20 +511,12 @@ def _csv_row_for(rows: list, name: str):
 
 def test_csv_export_header_has_one_row_per_ranked_player_and_shared_ranks(
         launch_engine, tmp_path):
-    """Pins defect 5 coverage gap: the CSV export was only asserted to be a
-    link on the page, never parsed.
-
-    Fix/contract: a real header row, exactly one data row per ranked player,
-    and tied totals sharing a rank.
-    """
+    """Pins defect 5 coverage gap: the CSV export was only asserted to be a link on the page,
+    never parsed."""
     eng, comp, _cookie, _pid = _live_competition(launch_engine, tmp_path)
     _seed_csv_players(eng, comp)
     rows = _csv_export(eng, comp)
 
-    # The export reports forensics separately from hardening/services (the
-    # scores row carries its own forensics_points column), and the named
-    # team members ride as the final column (semicolon-joined handles;
-    # appended, so every pre-members column position is unchanged).
     assert rows[0] == [
         "rank", "player", "status", "total", "hardening", "forensics",
         "services", "started_at", "ends_at", "last_checkin", "members",
@@ -609,24 +532,16 @@ def test_csv_export_header_has_one_row_per_ranked_player_and_shared_ranks(
     assert int(third[0]) > int(first[0]), (
         f"a lower total must rank after the tie: {third[0]} vs {first[0]}")
     assert first[3] == second[3] == "10"
-    # The seeded rows harden everything and touch nothing else: the split
-    # columns each carry their own value (forensics defaults to 0).
     assert first[4] == second[4] == "10"
     assert first[5] == second[5] == "0"
-    # The named roster rides as the final column: semicolon-joined handles
-    # for the seat that registered them, empty for the seats that did not.
     assert first[-1] == "Grace H.; anne d"
     assert second[-1] == ""
 
 
 def test_csv_export_timestamps_are_iso_8601_local_not_epoch_floats(
         launch_engine, tmp_path):
-    """Pins defect 5: started_at/ends_at/last_checkin were exported as raw
-    epoch floats, unreadable in a spreadsheet.
-
-    Fix: ISO-8601 local timestamps (naive local time, or an explicit offset).
-    Epoch would only be acceptable if documented as intended; nothing does.
-    """
+    """Pins defect 5: started_at/ends_at/last_checkin were exported as raw epoch floats,
+    unreadable in a spreadsheet."""
     eng, comp, _cookie, _pid = _live_competition(launch_engine, tmp_path)
     expected = _seed_csv_players(eng, comp)
     rows = _csv_export(eng, comp)
@@ -645,7 +560,6 @@ def test_csv_export_timestamps_are_iso_8601_local_not_epoch_floats(
                 f"{column} is still a raw epoch float ({raw!r}); export "
                 "ISO-8601 local time instead")
             parsed = dt.datetime.fromisoformat(raw)
-            # A naive ISO string is local time; an offset-aware one converts.
             actual = parsed.timestamp()
             assert abs(actual - epoch) < 1.0, (
                 f"{column} {raw!r} does not represent the stored epoch "
@@ -654,12 +568,8 @@ def test_csv_export_timestamps_are_iso_8601_local_not_epoch_floats(
 
 def test_csv_export_neutralises_spreadsheet_formula_names(
         launch_engine, tmp_path):
-    """Pins defect 5: a display name beginning with = + - or @ was exported
-    verbatim, so a spreadsheet could execute it as a formula.
-
-    Fix: neutralise the cell (a leading apostrophe is the conventional fix;
-    a leading space/tab is also acceptable) without losing the visible name.
-    """
+    """Pins defect 5: a display name beginning with = + - or @ was exported verbatim, so a
+    spreadsheet could execute it as a formula."""
     eng, comp, _cookie, _pid = _live_competition(launch_engine, tmp_path)
     _seed_csv_players(eng, comp)
     rows = _csv_export(eng, comp)
@@ -681,17 +591,10 @@ def test_csv_export_neutralises_spreadsheet_formula_names(
             f"{row[1]!r}")
 
 
-# --- defect 6: close-join has no counterpart verb ---------------------------
-
-
 def test_close_join_refuses_a_late_join_with_400(launch_engine, tmp_path):
-    """Pins defect 6 CURRENT behaviour (this test passes today): close-join
-    works, and once joins are closed POST /c/<slug>/join answers 400
-    "This competition is not accepting joins." with no new player row.
-
-    The fix this guards is the missing open-join counterpart; the sibling
-    test below fails until that verb exists and restores this behaviour.
-    """
+    """Pins defect 6 CURRENT behaviour (this test passes today): close-join works, and once
+    joins are closed POST /c/<slug>/join answers 400 "This competition is not accepting
+    joins." with no new player row."""
     eng, comp, _cookie, _pid = _live_competition(launch_engine, tmp_path)
     before = _count_players(eng, comp["id"])
 
@@ -711,13 +614,8 @@ def test_close_join_refuses_a_late_join_with_400(launch_engine, tmp_path):
 
 
 def test_open_join_verb_restores_join_open(launch_engine, tmp_path):
-    """Pins defect 6: close-join has no counterpart verb, so a prematurely
-    closed competition can never accept joins again.
-
-    Fix: an open-join admin verb sets join_open back to true on a live
-    competition; a subsequent join then succeeds. This test must FAIL until
-    that verb exists.
-    """
+    """Pins defect 6: close-join has no counterpart verb, so a prematurely closed competition
+    can never accept joins again."""
     eng, comp, _cookie, _pid = _live_competition(launch_engine, tmp_path)
     status, text, _ = eng.admin(
         "POST", f"/admin/api/competitions/{comp['id']}/close-join", {})

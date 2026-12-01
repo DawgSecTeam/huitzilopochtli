@@ -15,16 +15,9 @@ def _event_rng(server_secret: bytes, box_id: str, event_id: str) -> random.Rando
 
 def due_directives(store: Store, box_id: str, server_secret: bytes,
                     event_pool: list, t0: float, received_at: float) -> list:
-    """Derive a deterministic RNG per (server_secret, box_id, event_id); pick
-    a reproducible fire_time within window_s anchored to t0 — keying on
-    event_id keeps it stable across re-uploads. Return directives for un-issued
-    due events; already-issued events are never re-issued.
-    """
-    # CAUTION: fire times are *derived*, not stored. Rotating
-    # HUITZILOPOCHTLI_SERVER_SECRET silently re-schedules every box's events
-    # while adversary_log (already-issued ids) persists, so some events may
-    # fire immediately on the next check-in or never. Rotate the secret only
-    # when wiping the store.
+    """Derive a deterministic RNG per (server_secret, box_id, event_id); pick a
+    reproducible fire_time in window_s anchored to t0, keyed on event_id so it is
+    stable across re-uploads. Already-issued events are never re-issued."""
 
     issued = store.get_issued_event_ids(box_id)
     directives = []

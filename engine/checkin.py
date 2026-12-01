@@ -22,38 +22,25 @@ from common.version import AGENT_VERSION
 from engine import scenario as scenario_mod
 from engine import verify_gate
 from engine.store import Store
+from engine.wire import (
+    WireError,
+    agent_version_compatible as _agent_version_compatible,
+)
 
 
-class CheckinError(Exception):
-    """Raised by handle_checkin() on any fail-closed verification step.
-
-    The HTTP layer is expected to catch this and map status_code/message
-    (and last_seq, when present) onto the wire response.
-    """
+class CheckinError(WireError):
+    """Raised by handle_checkin() on any fail-closed verification step; the HTTP
+    layer maps status_code/message (and last_seq) onto the wire response."""
 
     def __init__(self, status_code, message, last_seq=None):
-        super().__init__(message)
-        self.status_code = status_code
-        self.message = message
+        extra = {"last_seq": last_seq} if last_seq is not None else None
+        super().__init__(status_code, message, extra=extra)
         self.last_seq = last_seq
 
 
-def _agent_version_compatible(agent_version: str) -> bool:
-    """§14.3: the bundle's major agent version must match the engine's;
-    minor/patch drift is tolerated."""
-    if not isinstance(agent_version, str) or not agent_version:
-        return False
-    try:
-        return agent_version.split(".")[0] == AGENT_VERSION.split(".")[0]
-    except Exception:
-        return False
-
-
 def _forensics_check_ids(rubric: Optional[Rubric]) -> set:
-    """The rubric's forensics ids: its `answer_equals` entries. The `fq-` id
-    prefix is author convention, not contract — discriminate on the matcher
-    tag.
-    """
+    """The rubric's forensics ids: its ``answer_equals`` entries. The ``fq-`` id
+    prefix is author convention, not contract -- discriminate on the matcher tag."""
     if rubric is None:
         return set()
     out = set()
@@ -71,33 +58,9 @@ def _redact_for_box(score, evidence_by_check_id: dict,
                     *, hide_forensics: bool = False,
                     forensics_ids: Optional[set] = None,
                     titles: Optional[dict] = None) -> None:
-    """Reduce the score to the positive-only facts the box may see.
-
-    Matcher reasons embed expected values (the answer key), so they are
-    replaced with the box's own evidence reason. More importantly, a failed
-    check is itself a spoiler: its id, category, points and evidence reason
-    tell the player exactly what to fix. The box therefore only receives
-    checks that are passed or have incurred a non-zero penalty — the same
-    positive-only board honor mode shows — while the engine keeps the full
-    result list in its stored score for the leaderboard/admin side.
-
-    While a ranked run is still live, also hide the per-question forensics
-    results. A player who sees "Q4 scored" can iterate wrong answers for
-    free; the run total still moves, but the per-question oracle is gone.
-    Once the run is over the frozen-score response carries the forensics
-    results back, failed ones included (see `_frozen_score`), so the box can
-    show "answered — not correct".
-
-    The forensics_points aggregate is NOT redacted: it moves exactly when the
-    run total does, so it exposes nothing the total does not already say —
-    and it is the only way a box can render an honest hardening/forensics/
-    service split without per-question data.
-
-    `forensics_ids` is the rubric-derived set of forensics check ids (the
-    `answer_equals` entries, `_forensics_check_ids`). When None, the `fq-`
-    id-convention prefix is the fallback; callers holding the rubric should
-    always pass the set.
-    """
+    """Reduce the score to the positive-only facts the box may see: matcher
+    reasons embed expected values (the answer key), so they are replaced with the
+    box's own evidence reason, and a failed zero-point check is itself a spoiler."""
     def _is_forensics(check_id: str) -> bool:
         if forensics_ids is not None:
             return check_id in forensics_ids
@@ -108,7 +71,7 @@ def _redact_for_box(score, evidence_by_check_id: dict,
         if hide_forensics and _is_forensics(result.check_id):
             continue
         if not (result.passed or result.awarded_points != 0):
-            continue  # a failed zero-point check is the answer key
+            continue
         ev = evidence_by_check_id.get(result.check_id)
         result.reason = ev.reason if ev is not None and ev.reason else ""
         result.title = (titles or {}).get(result.check_id, "")
@@ -124,8 +87,7 @@ def _entry_matcher(rubric: Rubric, check_id: str) -> dict:
 
 
 class _Clock:
-    """Trivial Clock (see common.evaluator.Clock protocol) fixed to the
-    engine's authoritative received_at for this check-in."""
+    """Trivial Clock fixed to the engine's authoritative received_at."""
 
     def __init__(self, received_at: float):
         self._received_at = received_at
@@ -135,13 +97,9 @@ class _Clock:
 
 
 def _stored_sla_status(data: dict) -> list:
-    """Rehydrate the safe part of a stored score for a finished run.
-
-    The stored score_json still contains matcher reasons (the answer key), so
-    point-in-time results must not be replayed to the box. Service state,
-    accrual and the tick history carry no expected values, and keeping them
-    means the ranked report's uptime tab stays populated after the run ends.
-    """
+    """Rehydrate the safe part of a stored score for a finished run: the stored
+    score_json still contains matcher reasons (the answer key), so only service
+    state and tick history are replayed to the box."""
     out = []
     for entry in data.get("sla_status") or []:
         if not isinstance(entry, dict):
@@ -170,23 +128,9 @@ def _frozen_score(store: Store, box_id: str, scenario_name: str,
                   scenario_version: int, received_at: float,
                   forensics_ids: Optional[set] = None,
                   titles: Optional[dict] = None) -> ScoreBreakdown:
-    """Return the last stored authoritative score, or a zero placeholder.
-
-    The stored score_json still contains matcher reasons (the answer key), so
-    raw results must not be replayed to the box. The frozen response carries:
-
-    - the positive-only board facts — passed checks and incurred penalties —
-      with reasons BLANKED: the board renders from passed/awarded alone, and
-      a stored reason can embed an expected value;
-    - the forensics results in full, failed ones included: an `answer_equals`
-      reason names only the player's own answer and the evidence wording,
-      never the expected value, so the post-run board can show "answered —
-      not correct" (§13.1), plus the forensics_points aggregate.
-
-    Service state, accrual and the tick history carry no expected values, and
-    keeping them means the ranked report's uptime tab stays populated after
-    the run ends.
-    """
+    """Return the last stored authoritative score, or a zero placeholder. The
+    stored score_json embeds the answer key, so reasons are blanked; forensics
+    results (which never carry the expected value) are carried in full."""
     forensics_ids = forensics_ids or set()
     stored = store.get_score(box_id)
     if stored and stored.get("score_json"):
@@ -207,7 +151,7 @@ def _frozen_score(store: Store, box_id: str, scenario_name: str,
                     continue
                 is_forensics = check_id in forensics_ids
                 if not passed and awarded == 0 and not is_forensics:
-                    continue  # a failed zero-point check is the answer key
+                    continue
                 results.append(CheckResult(
                     check_id=check_id, category=category,
                     awarded_points=awarded, passed=passed,
@@ -233,7 +177,6 @@ def _frozen_score(store: Store, box_id: str, scenario_name: str,
 
 
 def _run_over_message(grace_s: float) -> str:
-    """The wall text announcing the post-run access window (one line)."""
     minutes = int(round(grace_s / 60))
     if minutes < 1:
         return ("Scoring has stopped. This box will be shut down and "
@@ -243,16 +186,44 @@ def _run_over_message(grace_s: float) -> str:
             "automatically. An admin can release it sooner.")
 
 
-def _run_over_wall_directive(store: Store, box_id: str, player, now: float
-                             ) -> Optional[Directive]:
-    """The one run-over wall notice for this run, or None if already issued.
-    A deterministic event_id keeps it at-most-once; a lost response is
-    re-delivered via the ``issued_directives`` re-send, never re-issued.
-    """
+def _run_over_wall_directive(store: Store, box_id: str, player, now: float,
+                             comp=None) -> Optional[Directive]:
+    """The one run-over wall notice for this run epoch, or None if already
+    issued: keeps ``run-over-<player_id>`` on first expiry, and mints an
+    epoch-suffixed id if an admin overtime extension resumed a finished run."""
     grace = claims.post_run_grace_s()
-    event_id = f"run-over-{player.player_id}"
+    eff_end = competition.effective_run_end(comp, player)
+    base_id = f"run-over-{player.player_id}"
+    prior = [
+        d for d in store.get_issued_directives(box_id)
+        if str(d.get("event_id") or "") == base_id
+        or str(d.get("event_id") or "").startswith(base_id + "-")
+    ]
+    event_id = base_id
+    if prior:
+        if not eff_end:
+            return None
+        # Check if any prior run-over wall was already issued at/after current ends_at
+        if any(
+            float((d.get("params") or {}).get("run_end_epoch") or 0) >= float(eff_end)
+            or str(d.get("event_id")) == f"{base_id}-{int(eff_end)}"
+            for d in prior
+        ):
+            return None
+        # First wall had no run_end_epoch or was from an earlier pre-overtime deadline:
+        # check its access_ends_at - access_s (the anchor when it fired).
+        first_params = prior[0].get("params") or {}
+        first_anchor = float(first_params.get("access_ends_at") or 0) - float(
+            first_params.get("access_s") or 0
+        )
+        if len(prior) == 1 and first_anchor >= float(eff_end) - 1.0:
+            return None
+        event_id = f"{base_id}-{int(eff_end)}"
+    anchor = getattr(player, "finished_at", None) or eff_end or now
     params = {"message": _run_over_message(grace), "access_s": grace,
-              "access_ends_at": now + grace}
+              "access_ends_at": anchor + grace}
+    if event_id != base_id and eff_end:
+        params["run_end_epoch"] = float(eff_end)
     if store.log_adversary_event(box_id, event_id, "wall_message", now, params):
         return Directive(event_id=event_id, action="wall_message",
                          params=params)
@@ -261,12 +232,8 @@ def _run_over_wall_directive(store: Store, box_id: str, player, now: float
 
 def run_state_for(player, comp, now: float) -> "tuple[bool, str]":
     """(finished, run_status) for a check-in from ``player`` right now.
-
-    Disqualification is a board exclusion, not an eviction: a DQ'd run keeps
-    its VM, clock and check-ins, flagged via the response's ``disqualified``
-    flag with ``run_status`` still "running". Only Remove, the run's clock,
-    or the competition ending/scheduled end terminates it.
-    """
+    Disqualification is a board exclusion, not an eviction: a DQ'd run keeps its
+    VM, clock and check-ins, flagged via the response's ``disqualified`` flag."""
     if player is None:
         return False, "running"
     if player.status == "removed":
@@ -277,9 +244,9 @@ def run_state_for(player, comp, now: float) -> "tuple[bool, str]":
         return True, "finished"
     if player.ends_at is not None and now >= player.ends_at:
         return True, "finished"
-    # A scheduled competition end hard-stops every live run at the wall time,
-    # not at the sweeper's persist. "ended", not "finished": no per-run
-    # post-run access window is promised.
+    # A scheduled competition end hard-stops every live run at the wall
+    # time, not at the sweeper's persist. "ended", not "finished": no
+    # per-run post-run access window is promised.
     if getattr(comp, "scheduled_end_at", None) is not None and comp.status == "live" \
             and now >= comp.scheduled_end_at:
         return True, "ended"
@@ -292,20 +259,9 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
                     rubric: Optional[Rubric] = None,
                     server_secret: bytes = b"", event_pool: Optional[list] = None,
                     next_checkin_s: int = 60) -> CheckinResponse:
-    """Fail-closed handler order (§14.2):
-      1. Look up box_id -> public key. Unknown box -> 403.
-      2. Reject an incompatible schema_version / agent major version -> 400,
-         then verify the signature over the canonical body -> 403, then
-         check scenario_name (400) and scenario_version (409 with last_seq).
-      3. Reject seq <= last_seq (replay/dedup) -> 409 with last_seq.
-      4. Stamp received_at = engine_now(). First check-in for this box sets T0.
-      5. Persist the check-in (audit log) via store.save_checkin.
-      6. Evaluate point-in-time evidence against the engine-held rubric
-         (common.evaluator.evaluate).
-      7. Update SLA ledger (engine.sla).
-      8. Run adversary scheduler; collect any due directives (engine.adversary_oracle).
-      9. Update scores.total (store.upsert_score); return the CheckinResponse.
-    """
+    """Fail-closed handler order (§14.2): protocol version, then signature, then
+    scenario checks, then seq; evaluation, SLA and the scheduler run in one
+    transaction so a retry is scored, not 409-rejected."""
     box = store.get_box(bundle.box_id)
     if box is None:
         raise CheckinError(403, "unknown box")
@@ -349,7 +305,8 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
     now_for_run = time.time()
     finished = False
     run_status = "running"
-    run_ends_at = player.ends_at if player is not None else None
+    run_ends_at = (competition.effective_run_end(comp, player)
+                   if player is not None else None)
     if player is not None:
         finished, run_status = run_state_for(player, comp, now_for_run)
 
@@ -370,41 +327,43 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
     if event_pool is None:
         event_pool = []
     forensics_ids = _forensics_check_ids(rubric)
-    # Rubric display titles are the only place real check wording survives a
-    # ranked build (manifest titles are generic); they ride back only for
-    # results the box may already see.
+    # Rubric display titles are the only place real check wording survives
+    # a ranked build; they ride back only for results the box may already
+    # see.
     titles = {e.check_id: e.display_title for e in rubric.entries if e.display_title}
 
     if bundle.seq <= box.last_seq:
         raise CheckinError(409, "replay/stale seq", last_seq=box.last_seq)
 
     if finished:
-        # Accept the bundle so the agent's seq stays contiguous, but do not
-        # score it: the run is over; the agent stops on the returned status.
-        if (player is not None and run_status == "finished"
-                and player.status == "running"):
-            store.update_player(player.player_id, status="finished",
-                                finished_at=now_for_run)
-        # The wall notice rides the directive channel, never re-issued after
-        # the first; the issued_directives re-send covers a lost response.
         wall = None
-        if player is not None and run_status == "finished":
-            wall = _run_over_wall_directive(store, bundle.box_id, player,
-                                            now_for_run)
-        issued_directives = [
-            Directive(event_id=d["event_id"], action=d["action"],
-                      params=d["params"])
-            for d in store.get_issued_directives(bundle.box_id)
-        ]
         with store.atomic():
             if not store.update_box_seq(bundle.box_id, bundle.seq, bundle.boot_id):
                 fresh = store.get_box(bundle.box_id)
                 last = fresh.last_seq if fresh is not None else box.last_seq
                 raise CheckinError(409, "replay/stale seq", last_seq=last)
-            store.save_checkin(
-                bundle.box_id, bundle.seq, now_for_run,
-                json.dumps(dataclasses.asdict(bundle), default=str),
-            )
+            try:
+                store.save_checkin(
+                    bundle.box_id, bundle.seq, now_for_run,
+                    json.dumps(dataclasses.asdict(bundle), default=str),
+                )
+            except sqlite3.IntegrityError:
+                fresh = store.get_box(bundle.box_id)
+                last = fresh.last_seq if fresh is not None else box.last_seq
+                raise CheckinError(409, "replay/stale seq", last_seq=last)
+            if (player is not None and run_status in ("finished", "ended")
+                    and player.status == "running"):
+                store.update_player(player.player_id, status="finished",
+                                    finished_at=now_for_run)
+                player = store.get_player(player.player_id)
+            if player is not None and run_status == "finished":
+                wall = _run_over_wall_directive(store, bundle.box_id, player,
+                                                now_for_run, comp=comp)
+            issued_directives = [
+                Directive(event_id=d["event_id"], action=d["action"],
+                          params=d["params"])
+                for d in store.get_issued_directives(bundle.box_id)
+            ]
         frozen = _frozen_score(store, bundle.box_id, box.scenario_name,
                                box.scenario_version, now_for_run,
                                forensics_ids=forensics_ids, titles=titles)
@@ -427,10 +386,9 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
                           and player.status == "disqualified"),
         )
 
-    # Steps 4-9 are one transaction (§14.2): a failure part-way (e.g. a
-    # malformed stored matcher) rolls back the seq advance, audit row, SLA
-    # ledger and adversary log together, so the agent's retry of this same
-    # bundle is scored instead of 409-rejected as a replay.
+    # Steps 4-9 are one transaction (§14.2): a failure part-way rolls back
+    # the seq advance, audit row, SLA ledger and adversary log together, so
+    # the agent's retry of this bundle is scored instead of 409-rejected.
     with store.atomic():
         received_at = time.time()
         if player is not None and player.started_at is not None:
@@ -456,10 +414,8 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
             last = fresh.last_seq if fresh is not None else box.last_seq
             raise CheckinError(409, "replay/stale seq", last_seq=last)
 
-        # The evaluator's total mixes hardening and forensics; separate them
-        # so `total = hardening + forensics + SLA` (§11.4). The aggregate
-        # rides the response (score.forensics_points); the per-question
-        # results keep the §14.2 redaction rules below.
+        # The evaluator's total mixes hardening and forensics; separate them so
+        # total = hardening + forensics + SLA (§11.4).
         clock = _Clock(received_at)
         score = evaluate(bundle.evidence, rubric, clock)
         forensics_total = sum(
@@ -468,19 +424,16 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
         )
         evidence_by_check_id = {e.check_id: e for e in bundle.evidence}
 
-        # Run the adversary scheduler before the SLA ledger so a directive
-        # issued by *this* check-in can dock the mapped SLA immediately
-        # (§12.1).
+        # Run the scheduler before the SLA ledger so a directive issued by
+        # THIS check-in can dock the mapped SLA immediately (§12.1).
         directives = adversary_oracle.due_directives(
             store, bundle.box_id, server_secret, event_pool, t0_to_use, received_at
         )
 
-        # The engine caused the disruption, so it knows the outage floor:
-        # force the mapped SLA DOWN until a *later* check-in reports the check
-        # healthy — evidence in the same check-in that receives the directive
-        # predates execution.
+        # The engine caused the disruption and knows the outage floor: force
+        # the mapped SLA DOWN until a LATER check-in reports the check healthy.
         sla_ids = {e.check_id for e in rubric.entries if e.sla is not None}
-        forced_down = set()
+        forced_down = {}
         for effect in store.get_active_adversary_effects(bundle.box_id, received_at):
             check_id = effect["affects_check"]
             if check_id not in sla_ids:
@@ -495,7 +448,11 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
                 store.mark_adversary_restored(
                     bundle.box_id, effect["event_id"], received_at)
             else:
-                forced_down.add(check_id)
+                ft = effect.get("fire_time")
+                if check_id not in forced_down or (
+                    ft is not None and (forced_down[check_id] is None or ft < forced_down[check_id])
+                ):
+                    forced_down[check_id] = ft
 
         sla_statuses = []
         sla_accrued_total = 0
@@ -506,13 +463,14 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
             if ev is not None and ev.status == CollectorStatus.OK:
                 is_up, _reason = evaluate_matcher(entry.matcher, ev.raw)
             else:
-                # Missing/failed SLA evidence counts as DOWN: the hysteresis
-                # counters must keep advancing, so a broken collection cannot
-                # hold its prior UP state indefinitely.
+                # Missing/failed SLA evidence counts as DOWN: hysteresis must keep
+                # advancing, so a broken collection cannot hold a prior UP forever.
                 is_up = False
+            is_forced = entry.check_id in forced_down
             sla_rec = sla.update_sla(
                 store, bundle.box_id, entry.check_id, entry.sla, is_up,
-                received_at, force_down=entry.check_id in forced_down,
+                received_at, force_down=is_forced,
+                force_down_at=forced_down.get(entry.check_id) if is_forced else None,
             )
             sla_statuses.append(
                 SlaStatus(
@@ -526,8 +484,7 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
         score.sla_status = sla_statuses
 
         # At-least-once delivery: re-send everything issued so far (this
-        # check-in's included) so a response lost after commit can't lose a
-        # directive.
+        # check-in's included) so a lost response cannot lose a directive.
         issued_directives = [
             Directive(event_id=d["event_id"], action=d["action"], params=d["params"])
             for d in store.get_issued_directives(bundle.box_id)
@@ -558,14 +515,13 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
                     hide_forensics=(run_status == "running"),
                     forensics_ids=forensics_ids, titles=titles)
 
-    # Scoreboard position is a presentation fact, not a scoring input: derive
-    # it after the score write so it reflects this check-in, including ties.
+    # Scoreboard position is presentation, not a scoring input: derive it
+    # after the score write so it reflects this check-in, including ties.
     rank, rank_total = competition.rank_for_player(
         store, comp, player, received_at)
 
     # next_checkin_s is the engine's collect/report cadence, NOT the SLA
-    # granularity: accrual is elapsed-based and capped per check-in, so any
-    # cadence scores correctly.
+    # granularity: accrual is elapsed-based and capped per check-in.
     return CheckinResponse(
         server_time=received_at,
         score=score,

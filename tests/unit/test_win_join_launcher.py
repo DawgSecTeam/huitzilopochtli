@@ -73,7 +73,6 @@ def fake_join(gui, monkeypatch):
 
 
 def test_the_launcher_is_shipped_where_the_installer_expects_it(gui):
-    # boxbuilder/providers/ssh.py SFTPs this exact file into the install dir.
     assert os.path.isfile(LAUNCHER)
     assert gui.LAUNCHER_NAME == os.path.basename(LAUNCHER)
 
@@ -84,7 +83,6 @@ def test_code_is_normalized_exactly_like_the_engine_does(gui):
     assert gui.normalize_code(f"  {code.lower()} ") == code
     assert gui.normalize_code("") == ""
     assert gui.normalize_code(None) == ""
-    # A pasted code with a line break inside it still means the same code.
     assert gui.normalize_code(code[:2] + "\n" + code[2:]) == code
 
 
@@ -94,8 +92,6 @@ def test_join_delegates_to_the_installed_agent(gui, fake_join):
     assert ok
     assert fake.calls == [("C:\\cfg.json", "AB23", True)]
     assert "Ada" in "".join(lines)
-    # The 3-5 minute Windows first-score latency is documented in
-    # RANKED_COMPETITION.md; the window has to say it or players re-join.
     assert "3-5 minutes" in "".join(lines)
 
 
@@ -151,7 +147,7 @@ def test_first_click_raises_uac_instead_of_failing_quietly(gui, monkeypatch):
     monkeypatch.setattr(gui, "relaunch_elevated", lambda *a, **kw: True)
     monkeypatch.setattr(gui, "run_gui", lambda *a, **kw: seen.append(("gui",)))
     assert gui.main([]) == 0
-    assert not any(x == ("gui",) for x in seen)  # this instance exits quietly
+    assert not any(x == ("gui",) for x in seen)
     assert "administrator" in seen[0][1].lower()
 
 
@@ -163,13 +159,13 @@ def test_declined_consent_still_offers_the_form(gui, monkeypatch):
     monkeypatch.setattr(gui, "relaunch_elevated", lambda *a, **kw: False)
     monkeypatch.setattr(gui, "run_gui", lambda *a, **kw: opened.append(a) or 0)
     gui.main([])
-    assert opened == [("",)]  # it tried anyway; the box's error beats our guess
+    assert opened == [("",)]
 
 
 def test_elevated_instance_goes_straight_to_the_form(gui, monkeypatch):
     opened = []
     monkeypatch.setattr(gui, "is_windows", lambda: True)
-    monkeypatch.setattr(gui, "is_admin", lambda: False)   # would loop, if not
+    monkeypatch.setattr(gui, "is_admin", lambda: False)
     monkeypatch.setattr(gui, "run_gui", lambda *a, **kw: opened.append(a) or 0)
     assert gui.main(["--elevated"]) == 0
     assert opened == [("",)]
@@ -217,20 +213,12 @@ def test_relaunch_quotes_the_script_and_tags_the_child(gui, monkeypatch):
     verb, exe, params = calls[0][1], calls[0][2], calls[0][3]
     assert verb == "runas" and exe == r"C:\Python312\pythonw.exe"
     assert params.endswith("--elevated")
-    # The space in the path must survive quoting: it is what the elevated
-    # child actually runs.
     assert params.startswith(r'"C:\Users\Public\Documents\huitzilopochtli'
                              r'\huitz join-win.pyw"')
 
 
 class _FakeTk:
-    """A recording stand-in for tkinter.
-
-    There is no display under test, so `run_gui`'s widget code -- the part the
-    player actually touches -- would otherwise never execute. Every widget is
-    a no-op that remembers the kwargs it was built with, so a test can pull a
-    callback back out and invoke it.
-    """
+    """A recording stand-in for tkinter."""
 
     def __init__(self, log):
         self.log = log
@@ -293,7 +281,6 @@ class _FakeTk:
         log, outer = self.log, self
         mod = types.ModuleType("tkinter")
         for kind in ("Tk", "Frame", "Label", "Entry", "Button"):
-            # *_args swallows the parent widget real tkinter takes positionally.
             def make(*_args, _kind=kind, **kw):
                 return outer._Widget(_kind, log, **kw)
             setattr(mod, kind, make)
@@ -330,7 +317,6 @@ def test_the_form_wires_the_button_to_the_real_join(gui, monkeypatch):
     buttons = [kw for kind, kw in log if kind == "Button"]
     join_button = next(kw for kw in buttons if "Join" in str(kw.get("text")))
     join_button["command"]()
-    # Normalized on the way in, and the real do_join is what gets called.
     assert joins == ["AB23"]
     assert any(kw.get("text") == "joined." for kind, kw in log if kind == "Label"), \
         "the result has to land in the window, not on a stream nobody sees"
@@ -366,7 +352,6 @@ def test_a_console_parent_still_elevates_windowlessly(gui, monkeypatch):
                         lambda p: p == r"C:\Python312\pythonw.exe")
     assert gui._windowless_interpreter(r"C:\Python312\python.exe") == \
         r"C:\Python312\pythonw.exe"
-    # No sibling: use what we have rather than guessing at a path.
     assert gui._windowless_interpreter(r"C:\odd\python.exe") == r"C:\odd\python.exe"
     assert gui._windowless_interpreter(r"C:\Python312\pythonw.exe") == \
         r"C:\Python312\pythonw.exe"

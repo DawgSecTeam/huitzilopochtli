@@ -20,12 +20,10 @@ def _spec(check_type, collect, cid="c1"):
     )
 
 
-# --- artifacts: target-OS install layout -------------------------------------
-
 def test_install_dir_for():
     assert artifacts.install_dir_for("posix") == "/opt/.huitzilopochtli"
     assert artifacts.install_dir_for("windows") == "C:\\ProgramData\\huitzilopochtli"
-    assert artifacts.INSTALL_DIR == "/opt/.huitzilopochtli"  # historical default
+    assert artifacts.INSTALL_DIR == "/opt/.huitzilopochtli"
 
 
 def test_windows_agent_config_paths():
@@ -33,7 +31,6 @@ def test_windows_agent_config_paths():
     assert cfg["manifest_path"].startswith("C:\\ProgramData\\huitzilopochtli\\")
     assert cfg["rubric_path"].endswith(f"\\{artifacts.RUBRIC_BASENAME}")
     assert cfg["report_path"].endswith("\\report.html")
-    # POSIX unchanged
     posix = artifacts.agent_config_dict("demo", "honor")
     assert posix["manifest_path"].startswith("/opt/.huitzilopochtli/")
 
@@ -52,12 +49,9 @@ def test_on_box_files_windows_drops_sync_report(tmp_path):
     remotes = [f.remote for f in files]
     assert f"{artifacts.install_dir_for('windows')}\\agent.pyz" in remotes
     assert not any("sync-report" in r for r in remotes)
-    # POSIX keeps it
     files_posix = artifacts.on_box_files(compile_result, "honor", cfg)
     assert any("sync-report" in f.remote for f in files_posix)
 
-
-# --- powershell_json collector (mocked PowerShell) ----------------------------
 
 class _FakeProc:
     def __init__(self, stdout="", returncode=0, stderr=""):
@@ -105,14 +99,11 @@ def test_powershell_json_timeout_and_missing_script(monkeypatch):
     assert ev.status == CollectorStatus.ERROR
 
 
-# --- registry_value collector (Linux fails closed; hive validation) ----------
-
 def test_registry_value_requires_windows():
     import agent.checks.registry_value as rv
 
     ev = rv.RegistryValueCheck().collect(
         _spec("registry_value", {"hive": "HKLM", "key": "SOFTWARE\\X", "value": "Y"}), None)
-    # On the Linux dev/test machine winreg is absent -> ERROR evidence.
     assert ev.status == CollectorStatus.ERROR
 
 
@@ -133,7 +124,52 @@ def test_registry_type_names():
     assert "REG_UNKNOWN" in _type_name(99)
 
 
-# --- win32 branches of the shared checks (mocked) -----------------------------
+def test_registry_value_falls_back_to_32bit_view(monkeypatch):
+    import sys
+    import types
+    import agent.checks.registry_value as rv
+
+    seen_access = []
+
+    class _FakeKey:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    fake_winreg = types.SimpleNamespace(
+        KEY_READ=0x20019,
+        KEY_WOW64_64KEY=0x0100,
+        KEY_WOW64_32KEY=0x0200,
+        HKEY_LOCAL_MACHINE="HKLM",
+        OpenKey=lambda hive, path, res, access: (
+            seen_access.append(access)
+            or (_ for _ in ()).throw(FileNotFoundError())
+            if access & 0x0100
+            else _FakeKey()
+        ),
+        QueryValueEx=lambda key, name: ("val32", 1),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+    ev = rv.RegistryValueCheck().collect(
+        _spec("registry_value", {"hive": "HKLM", "key": "SOFTWARE\\App", "value": "V"}), None
+    )
+    assert ev.status == CollectorStatus.OK
+    assert ev.raw == {"present": True, "value": "val32", "type": "REG_SZ"}
+    assert seen_access == [0x20019 | 0x0100]
+
+
+def test_windows_service_info_rejects_ps_injection(monkeypatch):
+    import agent.platform.windows as win
+
+    called = []
+    monkeypatch.setattr(win, "_ps_json", lambda script, timeout=20: called.append(script))
+    assert win._service_info("$(whoami)") is None
+    assert win._service_info("svc`id") is None
+    assert win._service_info("-bad") is None
+    assert called == []
+
 
 def test_user_group_windows_branch(monkeypatch):
     import agent.checks.user_group as ug
@@ -145,14 +181,13 @@ def test_user_group_windows_branch(monkeypatch):
         ug.UserGroupCheck(), _spec("user_group", {}))
     assert ev.status == CollectorStatus.OK
     assert ev.raw["users"] == ["sysadmin", "mharding"]
-    # Matchers operate on the identical raw shape as POSIX evidence.
     from common.matchers import evaluate_matcher
     ok, _ = evaluate_matcher({"user_absent": True, "username": "jweaver"}, ev.raw)
     assert ok
     ok, _ = evaluate_matcher(
         {"group_members_subset_of": True, "group": "Administrators",
          "allowed": ["sysadmin"]}, ev.raw)
-    assert not ok  # mharding is an extra admin
+    assert not ok
 
 
 def test_user_group_windows_error_is_error_evidence(monkeypatch):
@@ -224,15 +259,11 @@ def test_service_info_rejects_quote_injection():
     assert win._service_info("a'b") is None
 
 
-# --- notify: windows toast escaping -------------------------------------------
-
 def test_ps_escape():
     from agent.notify import _ps_escape
     assert _ps_escape("plain") == "'plain'"
     assert _ps_escape("it's") == "'it''s'"
 
-
-# --- theme: windows branch -----------------------------------------------------
 
 def test_target_is_windows():
     from boxbuilder.theme import _target_is_windows
@@ -311,7 +342,6 @@ def test_primary_desktop_dir_windows_uses_public_desktop(monkeypatch, tmp_path):
                         lambda k, d=None: str(tmp_path / "Public") if k == "PUBLIC" else d)
     assert main_mod._primary_desktop_dir() == str(pub)
 
-    # No Public dir -> None (caller falls back to the config dir).
     monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: False)
     assert main_mod._primary_desktop_dir() is None
 
@@ -340,23 +370,17 @@ def test_honor_interval_s_platform_split(monkeypatch):
 
 
 def test_windows_hardening_script_kills_the_known_popups():
-    """packaging/huitz-hardening-win.ps1 must address every documented popup:
-    Edge first-run, the Shutdown Event Tracker modal, Server Manager auto-open
-    (in the Default user hive -- SSH HKCU writes don't survive sealing), and
-    the python MSI advertised-shortcut self-repair trap."""
+    """packaging/huitz-hardening-win.ps1 must address every documented popup: Edge first-run,
+    the Shutdown Event Tracker modal, Server Manager auto-open (in the Default user hive --
+    SSH HKCU writes don't survive sealing), and the python MSI advertised-shortcut self-"""
     script = open("packaging/huitz-hardening-win.ps1", encoding="utf-8").read()
-    # Edge onboarding
     assert "Policies\\Microsoft\\Edge" in script
     assert "HideFirstRunExperience" in script and "AutoImportAtFirstRun" in script
     # software rendering: GPU text compositing smears under remote encoders
     assert "HardwareAccelerationModeEnabled" in script
-    # Shutdown Event Tracker
     assert "ShutdownReasonOn" in script and "ShutdownReasonUI" in script
-    # Server Manager in C:\Users\Default\NTUSER.DAT via reg load/unload
     assert "NTUSER.DAT" in script and "DoNotOpenAtLogon" in script
     assert "reg load" in script and "reg unload" in script
-    # python advertised shortcuts : repair + remove the Start-menu
-    # folder, with the repair bounded so a slow msiexec cannot stall a build.
     assert "/faus" in script and "Start Menu\\Programs\\Python" in script
     assert "WaitForExit(120000)" in script and "Stop-Process" in script
     # Best-effort contract: every section guarded, script always exits 0.
@@ -399,10 +423,6 @@ def test_win_task_script_mirrors_to_public_documents():
     assert "Desktop\\report.html" in ps1 and "Desktop\\report.json" in ps1
     assert "icacls $forensics /grant '*S-1-5-32-545:M'" in ps1
 
-# --- generic, box-agnostic Windows contracts --------------------------------
-#
-# These iterate whatever boxes exist; nothing here names a box. A new Windows
-# box gets the coverage automatically, and deleting one needs no test edit.
 
 def _box_dirs():
     import glob
@@ -458,30 +478,22 @@ def test_windows_shortcut_pairs_are_complete(box_dir):
 
 
 def test_account_checks_score_the_disabled_flag():
-    """An account check must grade the Disabled flag, not an account's
-    absence: a deleted account can otherwise score nothing while an untouched
-    one scores full points, and evidence a forensics question asks about is
-    destroyed by the fix. Collectors emit raw facts ({exists, disabled});
-    the verdict is an all_of data_equals matcher in the rubric."""
+    """An account check must grade the Disabled flag, not an account's absence: a deleted
+    account can otherwise score nothing while an untouched one scores full points, and
+    evidence a forensics question asks about is destroyed by the fix."""
     import yaml
     checked = 0
     for box_dir in _box_dirs():
         scenario = yaml.safe_load(open(box_dir + "scenario.yaml", encoding="utf-8"))
         for check in scenario.get("checks") or []:
             script = (check.get("collect") or {}).get("script") or ""
-            # Only per-account checks (they name an account); a policy-wide
-            # count of blank-password accounts has no single account to require.
             if ".Disabled" not in script or "Name='" not in script:
                 continue
             checked += 1
             expect = check["expect"]
             assert expect.get("tag") in ("all_of", "any_of"), check["id"]
             sub = {m.get("field"): m for m in expect.get("matchers", [])}
-            # The Disabled flag must be graded (deleting the account alone
-            # must not score for checks that require it present)...
             assert sub.get("disabled", {}).get("value") is True, check["id"]
-            # ...and where the check requires the account to still exist,
-            # that is explicit too.
             if expect.get("tag") == "all_of":
                 assert sub.get("exists", {}).get("value") is True, check["id"]
     assert checked, "no account checks found -- the rule is no longer enforced"

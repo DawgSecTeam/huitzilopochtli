@@ -85,9 +85,6 @@ def test_disable_not_delete_accounts():
     d = _parsed()
     for c in d["checks"]:
         if c["type"] == "user_group":
-            # user_group user_absent is fine for stock accounts (Guest is
-            # scored via powershell Enable flag here), but never for the
-            # planted service/admin accounts.
             expect = c.get("expect", {})
             assert expect.get("username") not in ("zksvc_ir", "zkops_sync")
 

@@ -58,12 +58,10 @@ def _spec(provider_name="fake"):
     )
 
 
-# --- package_box ----------------------------------------------------------
 def test_package_manual_export_is_ok(tmp_path, fake_provider_factory, fake_provider):
     """The fake provider's FakeHandle.export returns mode=wrote. But the SSH
     provider returns mode=manual (can't self-export). Cover the manual path by
     patching the handle's export."""
-    # Force manual export by overriding the handle's export after start.
     from boxbuilder.providers.base import ExportResult
 
     def _factory(name, cfg):
@@ -79,7 +77,7 @@ def test_package_manual_export_is_ok(tmp_path, fake_provider_factory, fake_provi
 
     result = package_box(_spec(), artifacts_dir=str(tmp_path), image_out="/tmp/x.ova",
                          fmt="ova", provider_factory=_factory, log=lambda *a: None)
-    assert result["ok"] is True  # manual is not failure
+    assert result["ok"] is True
     assert result["image"]["mode"] == "manual"
     assert result["image"]["path"] is None
     assert "hypervisor" in result["image"]["instructions"]
@@ -102,7 +100,6 @@ def test_package_requires_provider(tmp_path):
                     log=lambda *a: None)
 
 
-# --- build_all: full pipeline (honor) -------------------------------------
 def _write_real_scenario(tmp_path):
     """Write a real scenario YAML so compile_scenario actually succeeds, and a
     real nakon config. Returns (scenario_path, nakon_config_path)."""
@@ -119,13 +116,11 @@ def _real_spec(tmp_path):
         scenario_path=sc, nakon_config_path=nc,
         provider={"name": "fake", "host": "192.0.2.99", "user": "u", "password": "p"},
         base_dir=str(tmp_path),
-        scenario=None, nakon_config=None,  # load via the real files
+        scenario=None, nakon_config=None,
     )
 
 
 def test_build_all_full_honor(tmp_path, monkeypatch, fake_provider_factory):
-    # Real scenario file -> need to load via load_spec semantics. Build the spec
-    # by loading the scenario + nakon config the same way load_spec does.
     import yaml
     sc, nc = _write_real_scenario(tmp_path)
     with open(sc) as f:
@@ -137,7 +132,6 @@ def test_build_all_full_honor(tmp_path, monkeypatch, fake_provider_factory):
         provider={"name": "fake", "host": "192.0.2.99", "user": "u", "password": "p"},
         base_dir=str(tmp_path), scenario=scenario, nakon_config=nakon_config,
     )
-    # Fake nakon for build + deploy.
     nakon_dir = install_fake_nakon(
         tmp_path, monkeypatch,
         build_json={"bundle_id": "bid", "path": "bundles/bid",
@@ -156,22 +150,18 @@ def test_build_all_full_honor(tmp_path, monkeypatch, fake_provider_factory):
     assert result["plant"]["ok"] is True
     assert result["install"]["ok"] is True
     assert result["package"]["image"]["mode"] == "wrote"
-    # build-state.json was written.
     assert (tmp_path / "artifacts" / "build-state.json").exists()
-    # agent.pyz was actually built.
     assert (tmp_path / "artifacts" / "agent.pyz").exists()
 
 
 def test_build_all_resume_from_install(tmp_path, fake_provider_factory):
     """Resuming from 'install' loads compile state from build-state.json and
     skips compile+plant."""
-    # Pre-seed a minimal build-state.json + the artifact files install needs.
     ad = tmp_path / "artifacts"
     ad.mkdir()
     for name in ("agent.pyz", "manifest.signed.json", "authoring_public_key.b64", "rubric.json",
                  "engine_record.json"):
         (ad / name).write_text("x")
-    # install re-encodes the rubric, so the staged compile output must be JSON.
     (ad / "rubric.json").write_text("{}")
     state = {
         "mode": "honor", "scenario_name": "Demo", "engine_url": None,
@@ -192,9 +182,8 @@ def test_build_all_resume_from_install(tmp_path, fake_provider_factory):
         provider_factory=fake_provider_factory, init_kind="none", log=lambda *a: None,
     )
     assert result["ok"] is True
-    # compile/plant were skipped (only their state loaded).
-    assert "compile" in result  # loaded state
-    assert "plant" not in result  # not run
+    assert "compile" in result
+    assert "plant" not in result
     assert result["install"]["ok"] is True
     assert result["package"]["image"]["mode"] == "wrote"
 

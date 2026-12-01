@@ -1,11 +1,8 @@
 """`forensics_answer` check type. See architecture.md §9.2.
 
-collect_params: {"path": str, "question_id": str, "ordinal": int}.
-Evidence.raw shape: {"answer": str} — empty string when the question is
-unanswered (blank line or the untouched ______ placeholder).
-
-The team-editable file format lives in agent/answers.py (shared with the
-template writer and the huitz CLI).
+Evidence.raw shape: {"answer": str} — empty when the question is unanswered
+(blank line or the untouched ______ placeholder). The file format lives in
+agent/answers.py (shared with the template writer and the huitz CLI).
 """
 import time
 

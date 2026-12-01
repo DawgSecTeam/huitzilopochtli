@@ -2,10 +2,6 @@
 
 No action may open an outbound connection — there is no network-egress
 primitive in this module. Do not add a generic "run command" primitive.
-
-Actions registered here that are absent from
-``common.adversary.ADVERSARY_ACTIONS`` are engine-issued only: a scenario
-cannot pass compile with them (the run-over ``wall_message`` notice).
 """
 import os
 import shutil
@@ -42,10 +38,7 @@ def _is_link_or_junction(path: str) -> bool:
     return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 def _resolve_artifact_path(base: str, requested: str):
-    """Resolve ``requested`` inside ``base``; None if it would escape.
-
-    Refuses a symlink/junction base and compares *real* paths, so no link
-    planted under the base can redirect the write out of it."""
+    """Resolve ``requested`` inside ``base``; None if it would escape."""
     try:
         os.makedirs(base, exist_ok=True)
         if _is_link_or_junction(base):
@@ -61,10 +54,7 @@ def _resolve_artifact_path(base: str, requested: str):
 
 def _open_confined_posix(base: str, requested: str):
     """Open a write target inside ``base`` following no symlinks; None if unsafe.
-
-    Base must be a real dir, ours, not group/other-writable; every component
-    opens relative to its parent with O_NOFOLLOW, so a link anywhere in the
-    chain fails (ELOOP/ENOTDIR) instead of being traversed."""
+    Every component opens relative to its parent with O_NOFOLLOW."""
     parts = [p for p in requested.replace("\\", "/").split("/") if p not in ("", ".")]
     if not parts or ".." in parts:
         return None
@@ -113,6 +103,9 @@ def _flush_firewall(params: dict, ctx: "agent.platform.base.PlatformContext") ->
                                    capture_output=True, timeout=10)
             flush_ok = flush.returncode == 0
             if flush_ok:
+                for chain in ("INPUT", "FORWARD", "OUTPUT"):
+                    subprocess.run(["iptables", "-P", chain, "ACCEPT"],
+                                   check=False, capture_output=True, timeout=10)
                 subprocess.run(["iptables", "-X"], check=False,
                                capture_output=True, timeout=10)
         except Exception:
@@ -133,9 +126,11 @@ def _kill_service(params: dict, ctx: "agent.platform.base.PlatformContext") -> N
     service = params.get("service")
     if not service:
         return
-    if not isinstance(service, str) or not _SERVICE_NAME_RE.fullmatch(service):
+    if (not isinstance(service, str)
+            or not _SERVICE_NAME_RE.fullmatch(service)
+            or service.lower().startswith("huitzilopochtli")):
         print(
-            f"WARNING: refusing kill_service: invalid service name "
+            f"WARNING: refusing kill_service: invalid or protected service name "
             f"{service!r}",
             file=sys.stderr,
         )
@@ -155,9 +150,8 @@ def _kill_service(params: dict, ctx: "agent.platform.base.PlatformContext") -> N
 
 @register("drop_inert_artifact")
 def _drop_inert_artifact(params: dict, ctx: "agent.platform.base.PlatformContext") -> None:
-    """Writes a benign, inert marker file. Never an executable payload, never
-    a callback. params = {"path": ...}; fixed plain-text content, forced 0644
-    (never executable), confined to the artifact sandbox."""
+    """Writes a benign, inert marker file: never an executable payload, never
+    a callback, confined to the artifact sandbox."""
     requested = params.get("path")
     if not requested:
         return
@@ -202,9 +196,9 @@ def _drop_inert_artifact(params: dict, ctx: "agent.platform.base.PlatformContext
 def _wall_message(params: dict, ctx: "agent.platform.base.PlatformContext") -> None:
     """Broadcast an engine-issued notice to every logged-in session (wall).
 
-    Engine-reserved: deliberately absent from common.adversary
-    ADVERSARY_ACTIONS, so no scenario can author it. Control chars stripped
-    and length capped so a bad param cannot inject terminal escapes."""
+    Engine-reserved: absent from common.adversary ADVERSARY_ACTIONS, so no
+    scenario can author it. Control chars stripped and length capped so a bad
+    param cannot inject terminal escapes."""
     message = params.get("message")
     if not isinstance(message, str) or not message.strip():
         return
@@ -220,10 +214,12 @@ def _wall_message(params: dict, ctx: "agent.platform.base.PlatformContext") -> N
         print(f"NOTICE: {clean}", file=sys.stderr)
         return
     try:
-        posted = subprocess.run(["wall", "-n"], input=clean, check=False,
+        posted = subprocess.run(["wall", "-n"], input=clean, text=True,
+                                encoding="utf-8", check=False,
                                 capture_output=True, timeout=10)
         if posted.returncode != 0:
-            subprocess.run(["wall"], input=clean, check=False,
+            subprocess.run(["wall"], input=clean, text=True,
+                           encoding="utf-8", check=False,
                            capture_output=True, timeout=10)
     except Exception:
         pass

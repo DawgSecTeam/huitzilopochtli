@@ -102,7 +102,6 @@ def test_handbook_leaks_no_answers():
         for a in answers:
             if len(a) >= 4 and a.lower() not in ("true", "none", "password"):
                 assert a.lower() not in handbook.lower(), a
-    # planted artifact names must not leak either (spot list, lint covers the rest)
     for name in ("glasshouse-sync", "95-glasshouse-helpers", "journal-maintenance",
                  "sync-fetch", "attacker@botforge", "svc-daemon", "nightbloom"):
         assert name not in handbook, name

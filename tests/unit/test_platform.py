@@ -20,10 +20,6 @@ def _completed(stdout="", returncode=0):
     return MagicMock(stdout=stdout, returncode=returncode)
 
 
-# ---------------------------------------------------------------------------
-# SystemdContext
-# ---------------------------------------------------------------------------
-
 class TestSystemdServiceActive:
     def test_active_returns_true(self):
         ctx = SystemdContext()
@@ -48,7 +44,6 @@ class TestSystemdServiceActive:
             assert ctx.service_active("nginx") is False
 
     def test_active_stdout_but_nonzero_returncode_returns_false(self):
-        # documented contract: requires BOTH returncode == 0 and stdout == "active"
         ctx = SystemdContext()
         with patch("agent.platform.systemd.subprocess.run",
                    return_value=_completed("active\n", 1)):
@@ -113,10 +108,6 @@ class TestSystemdPackageInstalled:
             assert result == (True, "1.2.3")
 
 
-# ---------------------------------------------------------------------------
-# OpenRCContext
-# ---------------------------------------------------------------------------
-
 class TestOpenRCServiceActive:
     def test_started_in_output_returns_true(self):
         ctx = OpenRCContext()
@@ -178,7 +169,6 @@ class TestOpenRCServiceEnabled:
                    return_value=_completed("sshd | default\ncron | default\n", 0)):
             assert ctx.service_enabled("ssh") is False
             assert ctx.service_enabled("sshd") is True
-        # Runlevel tokens are not service names.
         with patch("agent.platform.openrc.subprocess.run",
                    return_value=_completed("cron | default\n", 0)):
             assert ctx.service_enabled("default") is False
@@ -212,10 +202,6 @@ class TestOpenRCPackageInstalled:
             assert result == (True, "4.5.6")
 
 
-# ---------------------------------------------------------------------------
-# pkg.package_installed
-# ---------------------------------------------------------------------------
-
 def _which_side_effect(present: str):
     """Return a side_effect function for shutil.which that reports only
     `present` ("dpkg"/"rpm"/"apk") as available, everything else as None."""
@@ -248,6 +234,14 @@ class TestPkgDpkg:
              patch("agent.platform.pkg.subprocess.run",
                    return_value=_completed("Package: nginx\nStatus: install ok installed\n", 0)):
             assert pkg.package_installed("nginx") == (True, None)
+
+    def test_removed_not_purged_config_files_is_not_installed(self):
+        with patch("agent.platform.pkg.shutil.which", side_effect=_which_side_effect("dpkg")), \
+             patch("agent.platform.pkg.subprocess.run",
+                   return_value=_completed(
+                       "Package: telnetd\nStatus: deinstall ok config-files\nVersion: 0.17-44\n",
+                       0)):
+            assert pkg.package_installed("telnetd") == (False, None)
 
 
 class TestPkgRpm:
@@ -285,8 +279,8 @@ class TestPkgApk:
         with patch("agent.platform.pkg.shutil.which", side_effect=_which_side_effect("apk")), \
              patch("agent.platform.pkg.subprocess.run") as mock_run:
             mock_run.side_effect = [
-                _completed("openssh-8.4_p1-r3\n", 0),  # apk info -e
-                _completed("openssh-8.4_p1-r3 description ...\n", 0),  # apk info
+                _completed("openssh-8.4_p1-r3\n", 0),
+                _completed("openssh-8.4_p1-r3 description ...\n", 0),
             ]
             result = pkg.package_installed("openssh")
             assert result == (True, "openssh-8.4_p1-r3 description ...")
@@ -309,8 +303,8 @@ class TestPkgApk:
         with patch("agent.platform.pkg.shutil.which", side_effect=_which_side_effect("apk")), \
              patch("agent.platform.pkg.subprocess.run") as mock_run:
             mock_run.side_effect = [
-                _completed("openssh-8.4_p1-r3\n", 0),  # apk info -e succeeds
-                _completed("", 1),  # apk info fails
+                _completed("openssh-8.4_p1-r3\n", 0),
+                _completed("", 1),
             ]
             assert pkg.package_installed("openssh") == (True, None)
 
@@ -336,10 +330,6 @@ class TestPkgSubprocessFailureModes:
                    side_effect=FileNotFoundError()):
             assert pkg.package_installed("httpd") == (False, None)
 
-
-# ---------------------------------------------------------------------------
-# detect.detect()
-# ---------------------------------------------------------------------------
 
 class TestDetect:
     def test_systemd_present_returns_systemd_context(self):

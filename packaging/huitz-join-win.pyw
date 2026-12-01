@@ -1,26 +1,8 @@
 """Huitzilopochtli — Join your Windows box (graphical `huitz join`).
 
-Double-click this, type the one-time code from the competition page, click
-**Join**, and the box binds to your player slot and starts checking in. It is
-the Windows join path; on Linux the player types `huitz join` in a terminal
-because `/usr/local/bin/huitz` is on PATH. A Windows box has no such shim
-(packaging/README.md), so `huitz join` in PowerShell or cmd.exe answers "the
-term 'huitz' is not recognized" — the whole reason this window exists.
-
-Why it asks for administrator rights: a ranked Windows install seals
-`C:\\ProgramData\\huitzilopochtli` to SYSTEM + Administrators (the box's own
-key lives in `identity.json` there) and the agent runs as the SYSTEM
-scheduled task that joining enables. A normal — UAC-filtered — PowerShell is
-not in the elevated Administrators group, so both steps fail with access
-denied no matter how the command is spelled. The window therefore relaunches
-itself elevated (one consent click) and does the join from that instance.
-
-Layout of this file: everything below is platform glue plus a tkinter form;
-the actual join is `agent/join.py`, imported out of the installed
-`agent.pyz`, so the terminal path and this one can never drift apart. If
-tkinter is missing (a minimal Python install), the same join runs through a
-plain message box flow instead of the form — the player always gets a way in.
-"""
+Type the one-time code and click **Join**. No `huitz` shim and a sealed install
+dir mean this relaunches elevated (one UAC click) to run `agent/join.py` from
+`agent.pyz`; without tkinter it falls back to a message-box flow."""
 import os
 import sys
 import threading
@@ -66,8 +48,6 @@ def normalize_code(text: str) -> str:
     """
     return "".join(ch for ch in (text or "") if ch not in _WHITESPACE).upper()
 
-
-# --- win32 glue ---------------------------------------------------------------
 
 def _shell32():
     """ctypes.windll.shell32, or None off Windows / without ctypes."""
@@ -140,8 +120,6 @@ def notify(title: str, text: str, kind: str = "info") -> None:
         sys.stderr.write(f"{title}: {text}\n")
 
 
-# --- box state (everything read from the installed agent) --------------------
-
 def _load_agent():
     """(join, config, main) from the installed zipapp.
 
@@ -192,8 +170,6 @@ def box_state(config_path: str = CONFIG_PATH) -> dict:
     return state
 
 
-# --- the two actions ---------------------------------------------------------
-
 def do_join(code: str, config_path: str = CONFIG_PATH) -> tuple:
     """Bind + start via agent/join.py. Returns (ok, lines_to_show)."""
     try:
@@ -213,9 +189,7 @@ def do_join(code: str, config_path: str = CONFIG_PATH) -> tuple:
     ends = result.get("run_ends_at")
     if ends:
         lines.append(f"Your clock stops at "
-                     f"{time.strftime('%H:%M UTC', time.gmtime(ends))} "
-                     f"(hard stop "
-                     f"{time.strftime('%H:%M UTC', time.gmtime(ends - 300))}).")
+                     f"{time.strftime('%H:%M UTC', time.gmtime(ends))}.")
     lines.append("The scoring agent is starting. On a Windows box the first "
                  "score can take 3-5 minutes to appear \u2014 that delay is "
                  "normal, not a broken join.")
@@ -240,8 +214,6 @@ def start_agent_task() -> tuple:
     return True, ("The scoring agent is enabled and running. On a Windows box "
                   "the first score can take 3-5 minutes to appear.")
 
-
-# --- the window --------------------------------------------------------------
 
 def run_gui(prefill: str = "") -> int:
     """The code prompt. Returns the process exit code."""
@@ -370,8 +342,6 @@ def run_gui(prefill: str = "") -> int:
     win.mainloop()
     return 0
 
-
-# --- entry point -------------------------------------------------------------
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)

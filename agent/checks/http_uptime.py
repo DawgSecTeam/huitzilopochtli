@@ -1,12 +1,11 @@
 """`http_uptime` check type (SLA-capable). See architecture.md §9.2.
 
-GET against a local URL using stdlib http.client only.
-collect_params: {"url": str}.
-Evidence.raw shape: {"status": int | None, "body": str, "error": str | None}.
-Expected-status / body-substring matching lives in the RUBRIC matcher, not
+GET a local URL with stdlib http.client. Evidence.raw: {"status", "body",
+"error"}. Expected-status / body matching lives in the RUBRIC matcher, never
 here: this check reports observations only (collect/evaluate split, §2.1-2.2).
 """
 import http.client
+import ssl
 import time
 import urllib.parse
 
@@ -35,11 +34,6 @@ class HttpUptimeCheck(Check):
         try:
             parts = urllib.parse.urlsplit(url)
             scheme = parts.scheme.lower()
-            if scheme == "https":
-                conn_cls = http.client.HTTPSConnection
-            else:
-                conn_cls = http.client.HTTPConnection
-
             host = parts.hostname
             if host is None:
                 raise ValueError(f"URL has no host: {url!r}")
@@ -50,7 +44,18 @@ class HttpUptimeCheck(Check):
             if parts.query:
                 path = f"{path}?{parts.query}"
 
-            conn = conn_cls(host, port, timeout=spec.timeout_s)
+            if scheme == "https":
+                if spec.collect_params.get("verify_tls") is False:
+                    ssl_ctx = ssl._create_unverified_context()
+                else:
+                    ssl_ctx = ssl.create_default_context()
+                conn = http.client.HTTPSConnection(
+                    host, port, timeout=spec.timeout_s, context=ssl_ctx
+                )
+            else:
+                conn = http.client.HTTPConnection(
+                    host, port, timeout=spec.timeout_s
+                )
             conn.request("GET", path)
             resp = conn.getresponse()
             status = resp.status

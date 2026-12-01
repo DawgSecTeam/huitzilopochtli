@@ -58,7 +58,7 @@ def test_refills_to_target(store, monkeypatch):
                         lambda *a, **k: calls.append(a) or {})
     got = claims.autowarm_tick(store, _live_comp(store))
     assert got == 2 and calls, "deficit of 2 must be requested"
-    assert calls[-1][3] == 2  # (base, password, pool_code, count)
+    assert calls[-1][3] == 2
 
 
 def test_no_request_when_buffer_met(store, monkeypatch):
@@ -89,7 +89,6 @@ def test_cooldown_stacks_no_jobs(store, monkeypatch):
     assert claims.autowarm_tick(store, _live_comp(store), now=now) > 0
     assert claims.autowarm_tick(store, _live_comp(store), now=now + 1) == 0
     assert len(calls) == 1
-    # After the cooldown it refills again.
     assert claims.autowarm_tick(
         store, _live_comp(store),
         now=now + claims.AUTOWARM_COOLDOWN_S + 1) > 0
@@ -113,18 +112,14 @@ def test_force_bypasses_cooldown(store, monkeypatch):
 def test_disabled_or_unconfigured_is_a_no_op(store, monkeypatch):
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_URL", "http://portal")
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
-    # Feature off:
     monkeypatch.setenv("HUITZILOPOCHTLI_AUTOWARM", "0")
     assert claims.autowarm_tick(store, _live_comp(store)) == 0
     monkeypatch.delenv("HUITZILOPOCHTLI_AUTOWARM")
-    # Target 0:
     monkeypatch.setenv("HUITZILOPOCHTLI_AUTOWARM_TARGET", "0")
     assert claims.autowarm_tick(store, _live_comp(store)) == 0
     monkeypatch.delenv("HUITZILOPOCHTLI_AUTOWARM_TARGET")
-    # Portal not configured:
     monkeypatch.delenv("HUITZILOPOCHTLI_WORKSHOP_URL")
     assert claims.autowarm_tick(store, _live_comp(store)) == 0
-    # No pinned pool:
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_URL", "http://portal")
     comp = _live_comp(store)
     store.update_competition(comp.id, workshop_pool_code=None)

@@ -57,13 +57,7 @@ def _wait_for_health(url_prefix: str, port: int, timeout: float = 10.0, use_ssl_
 
 
 def _spawn_engine(env_overrides: dict, port: int) -> subprocess.Popen:
-    """Spawn `python -m engine.server` with a controlled environment.
-
-    Any key in env_overrides mapped to None is removed from the inherited
-    environment (rather than set to the string "None"), so callers can
-    reliably force TLS/secret env vars off regardless of what the ambient
-    test environment happens to have set.
-    """
+    """Spawn `python -m engine.server` with a controlled environment."""
     env = os.environ.copy()
     for key, value in env_overrides.items():
         if value is None:
@@ -98,9 +92,6 @@ def _terminate(proc: subprocess.Popen):
             proc.wait(timeout=5)
 
 
-# --- 1. server_secret persistence -------------------------------------------
-
-
 def test_server_secret_persists_across_restarts(tmp_path):
     db_path = str(tmp_path / "huitzilopochtli.db")
     port1 = _free_port()
@@ -122,8 +113,6 @@ def test_server_secret_persists_across_restarts(tmp_path):
                 "first engine instance never became healthy: "
                 + (proc1.stdout.read() if proc1.stdout else "")
             )
-        # Give the store a brief moment beyond health to ensure the meta
-        # row write (which happens before serve_forever) has landed.
         store_after_first_run = Store(db_path)
         secret_1 = store_after_first_run.get_meta("server_secret")
         assert secret_1 is not None, "server_secret was not persisted to engine_meta"
@@ -149,11 +138,7 @@ def test_server_secret_persists_across_restarts(tmp_path):
         "server_secret changed across restarts against the same DB path; "
         "the adversary schedule derived from it would not be stable"
     )
-    # Sanity: it really is base64 of 32 random bytes, not an empty/placeholder value.
     assert len(base64.b64decode(secret_1)) == 32
-
-
-# --- 2. TLS enabled -----------------------------------------------------------
 
 
 def test_tls_enabled_serves_https_and_rejects_plain_http(tmp_path):
@@ -195,9 +180,6 @@ def test_tls_enabled_serves_https_and_rejects_plain_http(tmp_path):
                 + (proc.stdout.read() if proc.stdout else "")
             )
 
-        # A plain HTTP request to the same port should fail: either the
-        # connection is refused/reset, or it degrades to a protocol/parsing
-        # error, but it must NOT succeed as a normal HTTP 200 response.
         plain_http_succeeded = False
         try:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
@@ -219,9 +201,6 @@ def test_tls_enabled_serves_https_and_rejects_plain_http(tmp_path):
         )
     finally:
         _terminate(proc)
-
-
-# --- 3. TLS disabled (default) -------------------------------------------------
 
 
 def test_tls_disabled_by_default_serves_plain_http(tmp_path):

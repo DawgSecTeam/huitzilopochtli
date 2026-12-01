@@ -9,8 +9,12 @@ CREATE TABLE IF NOT EXISTS boxes (
     enrolled_at REAL NOT NULL,
     last_seq INTEGER NOT NULL,
     last_boot_id TEXT,
-    t0 REAL
+    t0 REAL,
+    competition_id TEXT,
+    player_id TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_boxes_competition ON boxes(competition_id);
+CREATE INDEX IF NOT EXISTS idx_boxes_player ON boxes(player_id);
 
 CREATE TABLE IF NOT EXISTS enrollment_tokens (
     token TEXT PRIMARY KEY,
@@ -45,6 +49,8 @@ CREATE TABLE IF NOT EXISTS scores (
     updated_at REAL NOT NULL,
     first_scored_at REAL NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_scores_scenario
+    ON scores(scenario_name, total DESC, updated_at ASC, box_id ASC);
 
 CREATE TABLE IF NOT EXISTS adversary_log (
     box_id TEXT NOT NULL,
@@ -237,4 +243,5 @@ CREATE TABLE IF NOT EXISTS audit_log (
     details_json TEXT,
     remote_addr TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_audit_log_competition ON audit_log(competition_id);
 """

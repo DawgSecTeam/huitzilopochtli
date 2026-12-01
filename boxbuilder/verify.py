@@ -107,8 +107,8 @@ elif command -v rc-service >/dev/null 2>&1; then
   echo "##unit-active"; rc-service huitzilopochtli-agent status >/dev/null 2>&1 && echo active || echo inactive
   echo "##unit-enabled"; rc-update show default 2>/dev/null | grep -q huitzilopochtli-agent && echo enabled || echo disabled
 else
-  echo "##unit-active"; unknown
-  echo "##unit-enabled"; unknown
+  echo "##unit-active"; echo unknown
+  echo "##unit-enabled"; echo unknown
 fi
 """.strip()
 
@@ -311,7 +311,6 @@ def _collect_windows(handle, install_dir: str) -> dict:
         "users": [],
         "user_artifacts": per_user,
         "desktop_pixels": None,
-        # The click-instead-of-`huitz join` path this box's players need.
         "joiner": joiner,
     }
 
@@ -481,7 +480,6 @@ def evaluate(facts: dict, exp: Expectations) -> list:
         checks.append(Check("join.launcher", SKIP,
                             "POSIX players join with `huitz join`"))
 
-    # 9. themed artifacts
     theme = exp.theme or {}
     wallpaper = theme.get("wallpaper")
     if wallpaper:
@@ -558,7 +556,8 @@ def expectations_from(spec, artifacts_dir: str, *, competition: bool = False,
     path = os.path.join(artifacts_dir, "build-state.json")
     if os.path.isfile(path):
         try:
-            state = json.load(open(path, encoding="utf-8"))
+            with open(path, encoding="utf-8") as fh:
+                state = json.load(fh)
         except (OSError, ValueError):
             state = {}
     mode = spec.mode
@@ -600,12 +599,13 @@ fi
 echo "##purge"
 rm -f {install_dir}/identity.json {install_dir}/identity.json.* \
       {install_dir}/.enrolled {install_dir}/report.json {install_dir}/report.html \
-      {install_dir}/.last_score {install_dir}/.grade.lock 2>/dev/null
-rm -rf {_LEGACY_INSTALL_DIR} 2>/dev/null
+      {install_dir}/score_state.json {install_dir}/.last_score {install_dir}/.grade.lock 2>/dev/null
+rm -rf {_LEGACY_INSTALL_DIR} /var/lib/huitzilopochtli/adversary 2>/dev/null
 echo ok
 echo "##mirrors"
 find /home -maxdepth 4 -path '*/Documents/huitzilopochtli/report.*' -delete 2>/dev/null
 find /home -maxdepth 3 -path '*/Desktop/report.*' -delete 2>/dev/null
+find /home -maxdepth 3 -path '*/Desktop/Forensics-Questions.txt' -delete 2>/dev/null
 rm -rf /home/*/Documents/huitzilopochtli/README.html.tmp 2>/dev/null
 echo ok
 echo "##machine-id"
@@ -637,9 +637,15 @@ def prepare_seal(handle, spec, artifacts_dir: str = "artifacts",
             f"$d='{install_dir}'; "
             "schtasks.exe /End /TN 'HuitzilopochtliAgent' 2>$null | Out-Null; "
             "schtasks.exe /Change /TN 'HuitzilopochtliAgent' /DISABLE 2>$null | Out-Null; "
-            "Remove-Item -LiteralPath \"$d\\identity.json\" -Force -ErrorAction Ignore; "
-            "Remove-Item -LiteralPath \"$d\\report.json\" -Force -ErrorAction Ignore; "
-            "Remove-Item -LiteralPath \"$d\\report.html\" -Force -ErrorAction Ignore; "
+            "Remove-Item -Path \"$d\\identity.json*\",\"$d\\.enrolled\","
+            "\"$d\\report.json\",\"$d\\report.html\",\"$d\\score_state.json\","
+            "\"$d\\.grade.lock\" -Force -ErrorAction Ignore; "
+            "Remove-Item -Path (Join-Path $env:PUBLIC 'Documents\\huitzilopochtli\\report.*'),"
+            "(Join-Path $env:PUBLIC 'Desktop\\report.*'),"
+            "(Join-Path $env:PUBLIC 'Desktop\\Forensics-Questions.txt') "
+            "-Force -ErrorAction Ignore; "
+            "Remove-Item -LiteralPath (Join-Path $env:TEMP 'huitzilopochtli-adversary') "
+            "-Recurse -Force -ErrorAction Ignore; "
             "Write-Output 'ok'")
         steps.append(SealStep("agent", "done" if out.ok else "failed",
                               (out.stdout or out.stderr).strip()[:200]))

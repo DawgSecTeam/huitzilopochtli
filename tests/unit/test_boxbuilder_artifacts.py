@@ -9,7 +9,6 @@ from boxbuilder import artifacts
 
 def test_honor_agent_config():
     cfg = artifacts.agent_config_dict("demo", "honor")
-    # Exact shape per agent/config.py::AgentConfig for honor.
     assert cfg["mode"] == "honor"
     assert cfg["manifest_path"].endswith("/manifest.signed.json")
     assert cfg["authoring_public_key_path"].endswith("/authoring_public_key.b64")
@@ -25,7 +24,6 @@ def test_ranked_agent_config():
                                       engine_url="https://e.example.org",
                                       checkin_interval_s=45,
                                       enrollment_token="tok123")
-    # Ranked shape: rubric off-box, identity pointed at, interval + token set.
     assert cfg["mode"] == "ranked"
     assert cfg["rubric_path"] is None
     assert cfg["identity_path"].endswith("/identity.json")
@@ -46,7 +44,6 @@ def test_agent_config_notifications_roundtrip(tmp_path):
     path.write_text(json.dumps(cfg), encoding="utf-8")
     assert load_config(str(path)).notifications is True
 
-    # An older config without the key loads with notifications on.
     del cfg["notifications"]
     path.write_text(json.dumps(cfg), encoding="utf-8")
     assert load_config(str(path)).notifications is True
@@ -72,12 +69,11 @@ def test_unknown_mode_rejected():
 
 
 def test_on_box_files_honor(tmp_path):
-    # Synthesize a minimal compile_result pointing at files in artifacts_dir.
     ad = tmp_path / "artifacts"
     ad.mkdir()
     for name in ("agent.pyz", "manifest.signed.json", "authoring_public_key.b64"):
         (ad / name).write_text("x")
-    (ad / "rubric.json").write_text("{}")   # valid JSON: on_box_files encodes it
+    (ad / "rubric.json").write_text("{}")
     compile_result = {
         "mode": "honor",
         "agent_pyz": str(ad / "agent.pyz"),
@@ -93,18 +89,14 @@ def test_on_box_files_honor(tmp_path):
     assert any(r.endswith("/authoring_public_key.b64") for r in remotes)
     assert any(r.endswith(f"/{artifacts.RUBRIC_BASENAME}") for r in remotes)
     assert any(r.endswith("/agent_config.json") for r in remotes)
-    # agent_config.json was actually written to disk.
     written = json.loads((ad / "agent_config.json").read_text())
     assert written["mode"] == "honor"
-    # sync-report.sh (mirrors report.html into $HOME/Documents/huitzilopochtli
-    # for a snap-confined browser, and drops the legacy $HOME/Desktop copies) is
-    # placed in both modes, executable.
     sync_files = [f for f in files if f.remote.endswith("/sync-report.sh")]
     assert len(sync_files) == 1
     assert sync_files[0].mode == 0o755
     sync_text = open(sync_files[0].local, encoding="utf-8").read()
     assert "Documents/huitzilopochtli" in sync_text
-    assert "Desktop/report.html" in sync_text  # the legacy-cleanup rm targets
+    assert "Desktop/report.html" in sync_text
 
 
 def test_on_box_files_ranked_omits_rubric(tmp_path):
@@ -123,10 +115,7 @@ def test_on_box_files_ranked_omits_rubric(tmp_path):
                                       checkin_interval_s=60, enrollment_token="t")
     files = artifacts.on_box_files(compile_result, "ranked", cfg)
     remotes = [f.remote for f in files]
-    # No rubric placed in ranked mode (stays off-box).
     assert not any(r.endswith(f"/{artifacts.RUBRIC_BASENAME}") for r in remotes)
-    # The ranked config is published so `huitz readme`/`score` can explain an
-    # unjoined box to the player (the sealed dir is otherwise unreadable).
     cfg_files = [f for f in files if f.remote.endswith("/agent_config.json")]
     assert len(cfg_files) == 1 and cfg_files[0].mode == 0o644
 
@@ -139,7 +128,7 @@ def test_on_box_files_honor_requires_rubric(tmp_path):
         "agent_pyz": str(ad / "agent.pyz"),
         "manifest": str(ad / "manifest.signed.json"),
         "authoring_public_key": str(ad / "authoring_public_key.b64"),
-        "rubric": None,  # missing!
+        "rubric": None,
     }
     cfg = artifacts.agent_config_dict("demo", "honor")
     with pytest.raises(ValueError, match="rubric"):
@@ -173,14 +162,11 @@ def test_on_box_files_honor_rubric_encoded_0600(tmp_path):
     assert rubric_files[0].mode == 0o600
     with open(rubric_files[0].local, "rb") as f:
         raw = f.read()
-    assert b"ssh-root-login" not in raw          # not greppable
+    assert b"ssh-root-login" not in raw
     assert rubric_codec.decode_rubric(raw) == rubric
-    # agent_config.json points at the new name too.
     written = json.loads((ad / "agent_config.json").read_text())
     assert written["rubric_path"] == f"{artifacts.INSTALL_DIR}/{artifacts.RUBRIC_BASENAME}"
 
-
-# --- first-login motd banner --------------------------------------------------
 
 def test_motd_script_honor_content():
     s = artifacts.motd_script("Opochtli Landing", "Harbor Port Authority", "honor")
@@ -194,10 +180,8 @@ def test_motd_script_honor_content():
 
 def test_motd_script_leads_with_handbook_and_forensics_syntax():
     s = artifacts.motd_script("X", None, "honor")
-    # A new player's first command is the handbook; it leads the list.
     assert s.index("huitz readme") < s.index("huitz score")
     assert "handbook" in s
-    # The answer syntax is spelled out, not just the bare command.
     assert 'huitz forensics 1 "text"' in s
 
 
@@ -220,8 +204,6 @@ def test_motd_script_ranked_leads_with_join():
 
 
 def test_motd_script_escapes_single_quotes():
-    # A theme title with an apostrophe must survive the trip through the
-    # single-quoted printf args — and run.
     import subprocess
     s = artifacts.motd_script("St. Mary's Hospital", None, "honor")
     run = subprocess.run(["sh", "-c", s], capture_output=True, text=True)
@@ -234,8 +216,6 @@ def test_motd_script_defaults_org_and_ends_with_newline():
     assert "Welcome to Only Title" in s
     assert s.endswith("\n")
 
-
-# --- 1.0 artifact hygiene ---------------------------------------------------
 
 def test_on_box_files_writes_config_0600(tmp_path):
     ad = tmp_path / "artifacts"

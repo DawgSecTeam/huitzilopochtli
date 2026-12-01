@@ -107,13 +107,11 @@ def test_join_score_services_and_end(store, monkeypatch):
     r1 = _checkin(store, priv, _bundle(box_id, 1), 1000.0)
     assert r1.score.total == 10
     assert r1.run_status == "running"
-    # The ranked report's top bar gets a live position + the event's end.
     assert (r1.rank, r1.rank_total) == (1, 1)
     assert r1.run_ends_at is not None
-    # One tick of uptime history rides along with every service status.
     assert r1.score.sla_status[0].history == ["UP"]
     r2 = _checkin(store, priv, _bundle(box_id, 2), 1062.0)
-    assert r2.score.total == 13  # 10 hardening + 3 capped service intervals
+    assert r2.score.total == 13
     assert r2.score.sla_status[0].history == ["UP", "UP"]
 
     board = competition.leaderboard_payload(store, comp, now=1062.0)
@@ -126,7 +124,7 @@ def test_join_score_services_and_end(store, monkeypatch):
     assert store.end_competition(comp.id)
     r3 = _checkin(store, priv, _bundle(box_id, 3), 1063.0)
     assert r3.run_status == "ended"
-    assert r3.score.total == 13  # frozen
+    assert r3.score.total == 13
     # The frozen score keeps the safe SLA state/history (so the report's
     # uptime tab survives the end) and the positive-only board facts the
     # final render needs — passed checks with their reasons STRIPPED (stored
@@ -143,14 +141,11 @@ def test_checkin_reports_live_scoreboard_position(store):
     priv_a, box_a, _ = _join(store, comp, "Ada")
     priv_b, box_b, _ = _join(store, comp, "Grace")
 
-    # First check-ins: Ada has the banner point, Grace does not. Ada's service
-    # is down, so she cannot accrue uptime points and Grace can overtake.
     ra = _checkin(store, priv_a, _bundle(box_a, 1, banner="ok", web=False), 1000.0)
     rb = _checkin(store, priv_b, _bundle(box_b, 1, banner="bad"), 1001.0)
     assert (ra.rank, ra.rank_total) == (1, 2)
     assert (rb.rank, rb.rank_total) == (2, 2)
 
-    # Grace overtakes on a later tick; each response's rank follows the board.
     rb2 = _checkin(store, priv_b, _bundle(box_b, 2, banner="ok"), 1062.0)
     ra2 = _checkin(store, priv_a, _bundle(box_a, 2, banner="ok", web=False), 1063.0)
     assert rb2.rank == 1 and ra2.rank == 2
@@ -193,7 +188,6 @@ def test_unjoined_slot_never_appears_on_the_board(store):
         store, comp, "Ada", b"secret")
     assert err is None
     assert competition.leaderboard_payload(store, comp)["leaderboard"] == []
-    # Even if a stale/forced status says running, an unbound slot is hidden.
     store.update_player(player.player_id, status="running", started_at=0,
                         ends_at=10_000_000_000)
     assert competition.leaderboard_payload(store, comp)["leaderboard"] == []
@@ -219,7 +213,6 @@ def test_removed_player_name_is_reusable(store):
     store.remove_player(p.player_id)
     p2, _code, err = competition.create_player_with_code(store, comp, "Ada", b"s")
     assert err is None and p2.player_id != p.player_id
-    # An active duplicate is still refused.
     p3, _code, err = competition.create_player_with_code(store, comp, "Ada", b"s")
     assert p3 is None and "taken" in err
 
@@ -277,7 +270,6 @@ def test_delete_competition_is_ended_only_and_keeps_boxes(store):
     player = store.get_player_by_box(box_id)
     assert player is not None
 
-    # A live competition cannot be deleted out from under its players.
     assert store.delete_competition(comp.id) is False
     assert store.get_competition(comp.id) is not None
 
@@ -285,16 +277,11 @@ def test_delete_competition_is_ended_only_and_keeps_boxes(store):
     assert store.delete_competition(comp.id) is True
     assert store.get_competition(comp.id) is None
     assert store.get_player(player.player_id) is None
-    # Boxes/scores are history and survive a competition removal.
     assert store.get_box(box_id) is not None
 
 
 def test_end_competition_accepts_a_draft_so_its_pool_can_be_cleaned(store):
-    """A draft that pre-deployed boxes must be endable (not just deletable).
-
-    The admin end path calls claims.cleanup_pool unconditionally; all that
-    used to block an abandoned draft was the store refusing the transition.
-    """
+    """A draft that pre-deployed boxes must be endable (not just deletable)."""
     comp = competition.create_competition(
         store, slug="draft-comp", name="Draft Comp",
         scenario_name="TestComp", scenario_version=1,
@@ -304,13 +291,8 @@ def test_end_competition_accepts_a_draft_so_its_pool_can_be_cleaned(store):
     assert store.end_competition(comp.id) is True
     ended = store.get_competition(comp.id)
     assert ended.status == "ended" and ended.ended_at is not None
-    # Ending is a one-way transition; a second call is a no-op.
     assert store.end_competition(comp.id) is False
-    # An ended draft is removable like any other ended competition.
     assert store.delete_competition(comp.id) is True
-
-
-# --- multiple live competitions ----------------------------------------------
 
 
 def _second(store, slug="second-comp", name="Second Comp"):
@@ -364,15 +346,11 @@ def test_leaderboard_visibility_toggle_conceals_standings(store):
     assert board["leaderboard"][0]["name"] == "Ada"
 
     store.set_leaderboard_hidden(comp.id, True)
-    # The board goes quiet: no rows are served, and the flag says so. (The
-    # payload reads the record's current state, like the per-request handlers
-    # do; the stale pre-toggle snapshot must not leak into it.)
     board = competition.leaderboard_payload(store, store.get_competition(comp.id))
     assert board["leaderboard"] == []
     assert board["competition"]["leaderboard_hidden"] is True
 
     store.set_leaderboard_hidden(comp.id, False)
-    # The standings come back unchanged (nothing was deleted).
     board = competition.leaderboard_payload(store, store.get_competition(comp.id))
     assert len(board["leaderboard"]) == 1
     assert board["competition"]["leaderboard_hidden"] is False
@@ -386,7 +364,6 @@ def test_extend_runs_moves_live_clocks_and_resumes_expired(store):
     grace = store.get_player_by_box(_box2)
     ends_running = store.get_player_by_box(box_id).ends_at
 
-    # Grace's clock expired and a check-in froze the run as finished.
     store.update_player(grace.player_id, ends_at=1000.0)
     r = _checkin(store, _priv2, _bundle(_box2, 1), 1001.0)
     assert r.run_status == "finished"
@@ -400,12 +377,11 @@ def test_extend_runs_moves_live_clocks_and_resumes_expired(store):
         {"player_id": grace.player_id, "name": "Grace", "ends_at": 2000.0}]
 
     fresh = store.get_player_by_box(box_id)
-    assert fresh.ends_at == ends_running + 900  # running clock slid intact
+    assert fresh.ends_at == ends_running + 900
     resumed = store.get_player(grace.player_id)
     assert resumed.status == "running" and resumed.finished_at is None
-    assert resumed.ends_at == 2000.0  # resumed on an equal footing
+    assert resumed.ends_at == 2000.0
 
-    # The resumed run scores again on the next check-in.
     r2 = _checkin(store, _priv2, _bundle(_box2, 2), 1150.0)
     assert r2.run_status == "running"
 
@@ -422,7 +398,6 @@ def test_extend_runs_skips_invited_and_non_live(store):
     assert store.get_player(bob.player_id).status == "invited"
     assert bob.ends_at is None
 
-    # Refusals: out-of-bounds request, then a non-live competition.
     with pytest.raises(competition.ExtendRefused, match="between 1 minute"):
         competition.extend_runs(store, comp, 0)
     with pytest.raises(competition.ExtendRefused, match="between 1 minute"):
@@ -433,10 +408,9 @@ def test_extend_runs_skips_invited_and_non_live(store):
 
 
 def test_player_board_row_survives_hidden_leaderboard(store):
-    """A hidden public board withholds everyone's standings, but a player's
-    own score/rank is their own data (the on-box report shows it too): /me and
-    the run home page read player_board_row so "hidden" never reads as
-    "not joined" / "waiting for the first check-in"."""
+    """A hidden public board withholds everyone's standings, but a player's own score/rank is
+    their own data (the on-box report shows it too): /me and the run home page read
+    player_board_row so "hidden" never reads as "not joined" / "waiting for the first check-"""
     comp = _comp(store)
     priv, box_id, _payload = _join(store, comp)
     _checkin(store, priv, _bundle(box_id, 1), 1000.0)
@@ -453,7 +427,6 @@ def test_player_board_row_survives_hidden_leaderboard(store):
     assert row["total"] == 10 and row["rank"] == 1 and row["board_total"] == 1
     assert row["services"][0]["state"] == "UP"
 
-    # A seat that never joined has no row even on a hidden board.
     other, _code, err = competition.create_player_with_code(store, comp, "Bo", b"secret")
     assert err is None
     assert competition.player_board_row(store, comp, other, now=now) is None

@@ -10,6 +10,15 @@ from urllib.parse import urlsplit
 from common.adversary import validate_adversary_pool
 from common.check_types import CHECK_TYPES
 from common.matchers import validate_matcher
+from common.scenario_record import (
+    POOL_ACCESS_METHODS as _POOL_ACCESS_METHODS,
+    POOL_GROUPS as _POOL_GROUPS,
+    POOL_KEYS as _POOL_KEYS,
+    RANKED_KEYS as _RANKED_KEYS,
+    SERVICE_KEYS as _SERVICE_KEYS,
+    validate_pool_spec as _validate_pool_spec,
+)
+from common.schema import is_valid_requires_entry
 
 _VALID_MODES = ("honor", "ranked")
 _VALID_CATEGORIES = ("vuln", "penalty", "prohibited")
@@ -17,17 +26,7 @@ _VALID_CATEGORIES = ("vuln", "penalty", "prohibited")
 _TOP_LEVEL_KEYS = frozenset({"scenario", "checks", "services", "theme", "forensics",
                              "adversary", "pool", "ranked"})
 _SCENARIO_KEYS = frozenset({"name", "version", "mode", "hosts", "engine_url"})
-_RANKED_KEYS = frozenset({"engine_url", "checks", "services", "adversary", "pool"})
 
-_POOL_GROUPS = ("Workshop", "Challenge", "Generic")
-_POOL_ACCESS_METHODS = ("ssh", "vnc", "rdp")
-_POOL_KEYS = frozenset({
-    "template_vm_id", "template_vm_access_method", "template_vm_username",
-    "template_vm_password", "vm_count", "guac_link_ttl_seconds",
-    "dispenser", "private", "group",
-})
-
-# Required keys on each `checks[]` entry, per architecture.md §8.
 _REQUIRED_CHECK_KEYS = ("id", "type", "category", "display", "max_points", "collect", "expect")
 _CHECK_KEYS = frozenset(set(_REQUIRED_CHECK_KEYS) |
                         {"host_id", "timeout_s", "is_sla", "requires", "solution"})
@@ -335,7 +334,7 @@ def _validate_checks(checks: list, source_path: str, prefix: str,
                             f"{source_path}: {ref}.requires entries must be "
                             f"non-empty strings, got {req!r}"
                         )
-                    elif "/" in req and not req.startswith("/"):
+                    elif not is_valid_requires_entry(req):
                         errors.append(
                             f"{source_path}: {ref}.requires entry {req!r} must "
                             f"be a bare command name or an absolute path"
@@ -350,6 +349,14 @@ def _validate_checks(checks: list, source_path: str, prefix: str,
                     errors.append(
                         f"{source_path}: {ref}.collect missing required key "
                         f"'{required_key}' for type {check_type!r}"
+                    )
+            if check_type == "registry_value":
+                hive = str(collect.get("hive") or "").strip().upper()
+                if hive in ("HKCU", "HKEY_CURRENT_USER"):
+                    errors.append(
+                        f"{source_path}: {ref}.collect.hive {collect.get('hive')!r} "
+                        "reads SYSTEM's hive at runtime because the agent runs as "
+                        "SYSTEM; use HKU with an explicit user SID or powershell_json"
                     )
 
         expect = check.get("expect")
@@ -382,67 +389,11 @@ def _is_env_placeholder(value) -> bool:
 def _validate_pool(pool, source_path: str) -> list:
     """Validate the ``ranked:`` ``pool`` block. Fields mirror the workshop
     portal's provision API 1:1 so the engine passes them through untouched."""
-    errors = []
     if pool is None or not isinstance(pool, dict) or not pool:
         return [f"{source_path}: 'pool' must be a non-empty mapping"]
-
-    unknown = sorted(set(pool) - _POOL_KEYS)
-    if unknown:
-        errors.append(f"{source_path}: pool has unknown key(s): {', '.join(unknown)}")
-
-    for key in ("template_vm_id", "template_vm_access_method",
-                "template_vm_username", "template_vm_password"):
-        if key not in pool:
-            errors.append(f"{source_path}: pool missing required key '{key}'")
-
-    vm_id = pool.get("template_vm_id")
-    if _is_env_placeholder(vm_id):
-        pass
-    elif vm_id is not None and (isinstance(vm_id, bool) or not isinstance(vm_id, int)
-                                or vm_id < 1):
-        errors.append(f"{source_path}: pool.template_vm_id must be a positive integer")
-
-    access = pool.get("template_vm_access_method")
-    if access is not None and access not in _POOL_ACCESS_METHODS:
-        errors.append(
-            f"{source_path}: pool.template_vm_access_method must be one of "
-            f"{_POOL_ACCESS_METHODS!r}, got {access!r}"
-        )
-
-    for key in ("template_vm_username", "template_vm_password"):
-        value = pool.get(key)
-        if value is not None and (not isinstance(value, str) or not value.strip()):
-            errors.append(f"{source_path}: pool.{key} must be a non-empty string")
-
-    for key, minimum in (("vm_count", 0), ("guac_link_ttl_seconds", 60)):
-        value = pool.get(key)
-        if _is_env_placeholder(value):
-            continue
-        if value is not None and (isinstance(value, bool) or not isinstance(value, int)
-                                  or value < minimum):
-            errors.append(
-                f"{source_path}: pool.{key} must be an integer >= {minimum}"
-            )
-
-    for key in ("dispenser", "private"):
-        value = pool.get(key)
-        if value is not None and not isinstance(value, bool):
-            errors.append(f"{source_path}: pool.{key} must be a boolean")
-
-    group = pool.get("group")
-    if group is not None and group not in _POOL_GROUPS:
-        errors.append(
-            f"{source_path}: pool.group must be one of {_POOL_GROUPS!r}, got {group!r}"
-        )
-
-    return errors
-
-
-_SERVICE_KEYS = frozenset({
-    "id", "display", "type", "collect", "expect", "interval_s",
-    "points_per_interval", "hysteresis_fail_n", "hysteresis_ok_n",
-    "max_intervals_per_checkin", "timeout_s", "solution",
-})
+    return _validate_pool_spec(
+        pool, allow_env_placeholders=True, prefix=source_path
+    )
 
 
 def _validate_services(services, checks, source_path: str) -> list:

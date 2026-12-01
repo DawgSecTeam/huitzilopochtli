@@ -1,8 +1,6 @@
-"""Minimal stdlib client for workshop-vm-distribution's claim API.
-
-The engine asks the workshop portal to claim a VM from a pool and returns the
-Guacamole URL. It never receives Proxmox credentials.
-"""
+"""Minimal stdlib client for workshop-vm-distribution's claim API. The engine
+asks the portal to claim a VM and gets a Guacamole URL back; it never
+receives Proxmox credentials."""
 import json
 import time
 import urllib.error
@@ -32,7 +30,12 @@ def _call(base_url: str, method: str, path: str, body: Optional[dict] = None,
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
-            return json.loads(raw) if raw else {}
+            try:
+                return json.loads(raw) if raw else {}
+            except ValueError as exc:
+                raise WorkshopError(
+                    f"workshop portal returned non-JSON response: {exc}"
+                ) from exc
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
         try:
@@ -50,13 +53,10 @@ def claim_vm(base_url: str, pool_code: str, *, code: Optional[str] = None,
              secret: Optional[str] = None, back_url: str = "",
              timeout: float = 15.0) -> dict:
     """POST /api/claim. Returns {url,...} or {status:'provisioning',ticket}.
-
-    With ``code`` and ``secret`` the claim is *pre-bound*: the portal keeps the
-    one-time join code and runs ``huitz join`` inside the guest when the player
-    opens the VM link, so the player never types anything. ``open_url`` in the
-    reply is the stable portal link to hand the player; ``url`` is the raw,
-    short-lived Guacamole session URL.
-    """
+    
+    With ``code`` and ``secret`` the claim is pre-bound: the portal keeps the
+    one-time join code and runs ``huitz join`` in the guest when the player opens
+    the VM link. ``open_url`` is the stable link; ``url`` the short-lived one."""
     body: dict = {"code": pool_code}
     headers = None
     if code and secret:
@@ -67,39 +67,31 @@ def claim_vm(base_url: str, pool_code: str, *, code: Optional[str] = None,
 
 def push_prebind(base_url: str, uid: str, code: str, *, secret: str,
                  back_url: str = "", timeout: float = 10.0) -> dict:
-    """Rotate the join code held by the portal for an already-claimed VM."""
     return _call(base_url, "POST", "/api/prebind",
                  {"uid": uid, "code": code, "back_url": back_url},
                  timeout, headers={"X-Huitz-Secret": secret})
 
 
 def release_vm(base_url: str, uid: str, timeout: float = 10.0) -> dict:
-    """POST /api/release. The portal destroys the VM and frees the seat."""
     return _call(base_url, "POST", "/api/release", {"uid": uid}, timeout)
 
 
 def poll_ticket(base_url: str, ticket: str, *, secret: Optional[str] = None,
                 timeout: float = 15.0) -> dict:
-    """GET /api/redeem/<ticket>. Returns {status:'ready',url,...} or pending.
-
-    ``secret`` identifies the engine to the portal so its own polling is not
-    counted against the portal's per-IP rate limit."""
+    """GET /api/redeem/<ticket>. The secret identifies the engine so its own
+    polling is not counted against the portal's per-IP rate limit."""
     headers = {"X-Huitz-Secret": secret} if secret else None
     return _call(base_url, "GET", f"/api/redeem/{ticket}", timeout=timeout,
                  headers=headers)
 
 
 def _admin_headers(admin_password: str) -> dict:
-    """Basic auth header for the portal's /api/admin/* endpoints."""
     import base64
     token = base64.b64encode(f"admin:{admin_password}".encode()).decode()
     return {"Authorization": f"Basic {token}"}
 
 
 def list_pools(base_url: str, admin_password: str, timeout: float = 10.0) -> list:
-    """GET /api/admin/pools (portal Basic auth; username is ignored).
-
-    Each pool carries {code, name, available, total, in_use, config, ...}."""
     return _call(base_url, "GET", "/api/admin/pools", timeout=timeout,
                  headers=_admin_headers(admin_password))
 
@@ -119,28 +111,17 @@ def find_pool_by_name(pools: list, name: str) -> Optional[dict]:
 def provision_pool(base_url: str, admin_password: str, slug: str, spec: dict,
                    timeout: float = 20.0,
                    pool_name: Optional[str] = None) -> dict:
-    """POST /api/admin/provision: a dedicated pool for one competition.
-
-    ``spec`` is the scenario's validated ``pool`` block; field names pass
-    through to the portal 1:1. The portal saves the pool config synchronously
-    (generating the pool code) and provisions VMs on a background job, so the
-    reply carries only the job id — the code is captured by re-listing pools
-    by name right after. Claims work immediately either way: the pool is a
-    dispenser and clones on demand.
-
-    ``pool_name`` overrides the derived ``huitz-ranked-<slug>`` name; only a
-    multi-scenario competition's per-lineup-entry pools do (each entry needs a
-    distinct portal object), and every caller predating that keeps the exact
-    legacy name.
-    """
+    """POST /api/admin/provision: a dedicated pool for one competition, with
+    field names passed through to the portal. The reply carries only the job id;
+    the code is captured by re-listing pools by name. ``pool_name`` overrides the
+    derived ``huitz-ranked-<slug>`` name for a multi-box entry's own pool."""
     name = pool_name or competition_pool_name(slug)
     missing = [key for key in ("template_vm_id", "template_vm_access_method",
                                "template_vm_username", "template_vm_password")
                if spec.get(key) in (None, "")]
     if missing:
         # A hand-edited pools file can reach here without authoring's
-        # validation; a KeyError would surface as an engine 500, not a fixable
-        # message. Say which key is missing instead.
+        # validation; name the missing key instead of surfacing a KeyError.
         raise WorkshopError(
             "the scenario's pool block is missing "
             + ", ".join(repr(key) for key in missing))
@@ -160,10 +141,9 @@ def provision_pool(base_url: str, admin_password: str, slug: str, spec: dict,
               if isinstance(p, dict)}
     result = _call(base_url, "POST", "/api/admin/provision", body, timeout,
                    headers=_admin_headers(admin_password))
-    # Another engine call may create a same-named pool concurrently, and the
-    # portal deletes a config whose provision job was refused. Prefer a code
-    # this call did not see before the POST, so a losing call never returns a
-    # pool its own 409 cleanup is about to delete.
+    # Another engine call may create a same-named pool concurrently, and
+    # the portal deletes a config whose provision job was refused. Prefer a
+    # code this call did not see before the POST.
     after = list_pools(base_url, admin_password, timeout)
     found = next((p for p in after if isinstance(p, dict)
                   and p.get("name") == name and p.get("code") not in before),
@@ -232,14 +212,9 @@ def list_vms(base_url: str, admin_password: str, timeout: float = 15.0) -> list:
 
 def extend_vms(base_url: str, admin_password: str, vmids, hours: int,
                timeout: float = 10.0) -> list:
-    """POST /api/admin/extend for each VMID: push the portal's reclaim clock.
-
-    The portal expires claimed VMs on its own schedule regardless of the
-    engine's run clocks, so a competition that runs past that schedule needs
-    the VMs' expiry bumped too. The portal takes one VMID per call with an
-    integral ``hours`` (minimum 1). Best effort: returns one outcome per
-    VMID, never raises, so an extend is not lost to a portal blip.
-    """
+    """POST /api/admin/extend for each VMID: the portal expires VMs on its own
+    schedule regardless of the engine's run clocks. Best effort: one outcome per
+    VMID, never raises."""
     ids = sorted({int(v) for v in vmids if v is not None})
     hours = int(hours)
     outcomes = []
@@ -257,19 +232,15 @@ def extend_vms(base_url: str, admin_password: str, vmids, hours: int,
 
 def destroy_vms(base_url: str, admin_password: str, vmids,
                 timeout: float = 10.0, wait_s: float = 60.0) -> dict:
-    """POST /api/admin/destroy (specific VMIDs) and wait for the teardown job.
-
-    The portal runs destruction asynchronously. Waiting here keeps the
-    competition-end path honest: when this returns, the competition's own
-    clones are gone (or the caller sees ``status != "done"`` and can retry).
-    """
+    """POST /api/admin/destroy (specific VMIDs) and wait for the teardown job:
+    when this returns, the competition's own clones are gone (or status != "done"
+    and the caller can retry)."""
     ids = [int(v) for v in vmids if v is not None]
     if not ids:
         return {"status": "done", "vmids": [], "job_id": None}
     result = None
     # The portal allows one destroy job at a time: wait out a 409 "already
-    # running" instead of failing cleanup (the caller would drop the pin and
-    # leak the pool).
+    # running" instead of failing cleanup (dropping the pin would leak).
     for attempt in range(61):
         try:
             result = _call(base_url, "POST", "/api/admin/destroy",

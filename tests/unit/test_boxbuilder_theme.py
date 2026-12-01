@@ -140,10 +140,7 @@ def test_readme_file_alone_creates_single_readme_entry(tmp_path, fake_vulndb):
     }))
     [entry] = result
     assert entry["name"] == "theme-readme"
-    # Markdown is rendered to a themed page first, so the attachment (and the
-    # on-box Desktop copy) is README.html, not the authored filename.
     assert entry["vars"]["README_FILENAME"] == "fakehash-README.html"
-    # Forensics questions ride the manifest/rubric pipeline now, not theme vars.
     assert "FORENSICS_TEXT" not in entry["vars"]
     upload_calls = [c for c in fake_vulndb if c[0] == "ensure_attachment"]
     assert len(upload_calls) == 1
@@ -210,7 +207,6 @@ def test_multiple_shortcuts_plus_auto_report_shortcut(tmp_path, fake_vulndb):
          "vars": {"SHORTCUT_NAME": "Scoring Report",
                   "SHORTCUT_EXEC": "sh -c 'xdg-open $HOME/Documents/huitzilopochtli/report.html'"}},
     ]
-    # ensure_configuration called once for theme-shortcuts regardless of shortcut count.
     assert fake_vulndb.count(("ensure_configuration", "theme-shortcuts")) == 1
 
 
@@ -237,20 +233,12 @@ def test_full_theme_produces_all_four_entries_in_order(tmp_path, fake_vulndb):
                       "theme-shortcuts", "theme-shortcuts"]
 
 
-# --- the bundled seed scripts themselves -----------------------------------------
-# Their contents are what actually runs on a box, so the declutter + launcher-trust
-# behavior is pinned at the seed level too (a catalog row never auto-updates unless
-# ensure_configuration(sync=True) sees the repo seed's new script).
-
 def test_theme_readme_seed_targets_documents_mirror():
     import json
     seed = json.load(open("boxbuilder/vulndb_theme_configs/theme-readme.json",
                           encoding="utf-8"))
-    # Off the Desktop, under $HOME (snap-confined browsers can't see /opt).
     assert "Documents/huitzilopochtli" in seed["script"]
     assert "XDG_DOCUMENTS_DIR" in seed["script"]
-    # The Desktop is no longer a destination -- but the seed does clean up the
-    # legacy Desktop copy older builds left behind (fixed name, its own file).
     assert "Desktop/" not in seed["script"].replace("rm -f \"$home/Desktop/README.html\"", "")
     assert "$desktop" not in seed["script"]
     assert 'rm -f "$home/Desktop/README.html"' in seed["script"]
@@ -262,8 +250,6 @@ def test_theme_readme_win_seed_targets_public_documents():
     seed = json.load(open("boxbuilder/vulndb_theme_configs/theme-readme-win.json",
                           encoding="utf-8"))
     assert "Documents\\huitzilopochtli" in seed["script"]
-    # The Desktop is no longer a destination (no 'Desktop' Join-Path target;
-    # prose mentions and the legacy-copy cleanup are fine).
     assert "'Desktop'" not in seed["script"]
     assert "Desktop\\README.html" in seed["script"]
 

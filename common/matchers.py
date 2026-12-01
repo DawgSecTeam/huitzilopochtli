@@ -50,8 +50,9 @@ so `expect: {equals: "no"}` arrives as {"tag": "equals", "equals": "no"} —
 predicates therefore also read the value from a key named after their own
 tag when "value"/"pattern" is absent.
 """
+import functools
+import math
 import re
-import string
 from typing import Callable
 
 MATCHERS: dict[str, Callable[[dict, dict], tuple]] = {}
@@ -59,16 +60,19 @@ MATCHERS: dict[str, Callable[[dict, dict], tuple]] = {}
 # stdlib re has no per-match timeout and holds the GIL while running, so the
 # haystack is capped; pathological trusted patterns are an operator concern.
 _REGEX_HAYSTACK_LIMIT = 1_000_000
-_REGEX_CACHE: dict[str, "re.Pattern"] = {}
 
 
+@functools.lru_cache(maxsize=512)
 def _compile_pattern(pattern: str) -> "re.Pattern":
-    """Cached compile of a regex pattern (patterns recur across check-ins)."""
-    compiled = _REGEX_CACHE.get(pattern)
-    if compiled is None:
-        compiled = re.compile(pattern)
-        _REGEX_CACHE[pattern] = compiled
-    return compiled
+    """Bounded cached compile of a regex pattern (patterns recur across check-ins)."""
+    return re.compile(pattern)
+
+
+def _strict_eq(actual, expected) -> bool:
+    """Equality that keeps bool distinct from int (Python True == 1, False == 0)."""
+    if isinstance(actual, bool) is not isinstance(expected, bool):
+        return False
+    return actual == expected
 
 
 def register(tag: str):
@@ -159,11 +163,11 @@ def validate_matcher(matcher: dict) -> list:
         if not isinstance(allowed, list) or not all(isinstance(a, str) for a in allowed):
             errors.append("group_members_subset_of requires allowed to be a list of strings")
     elif tag == "answer_equals":
-        value = matcher.get("value")
+        value = _expected_value(matcher, "answer_equals")
         accept = matcher.get("accept")
-        if value is None and accept is None:
+        if value is _MISSING and accept is None:
             errors.append("answer_equals requires value or accept")
-        if value is not None and not isinstance(value, str):
+        if value is not _MISSING and (value is None or not isinstance(value, str)):
             errors.append("answer_equals value must be a string")
         if accept is not None and (
             not isinstance(accept, list) or not all(isinstance(a, str) for a in accept)
@@ -190,10 +194,16 @@ def validate_matcher(matcher: dict) -> list:
     elif tag == "data_in_range":
         if "field" not in matcher:
             errors.append("data_in_range matcher requires a 'field'")
+        bounds_ok = True
         for bound in ("min", "max"):
-            if bound not in matcher or isinstance(matcher[bound], bool) or \
-                    not isinstance(matcher[bound], (int, float)):
-                errors.append(f"data_in_range {bound} must be a number")
+            val = matcher.get(bound)
+            if (bound not in matcher or isinstance(val, bool)
+                    or not isinstance(val, (int, float))
+                    or not math.isfinite(val)):
+                errors.append(f"data_in_range {bound} must be a finite number")
+                bounds_ok = False
+        if bounds_ok and matcher["min"] > matcher["max"]:
+            errors.append("data_in_range min must be <= max")
     elif tag in ("data_present", "data_absent"):
         if not matcher.get("field"):
             errors.append(f"{tag} matcher requires a non-empty 'field'")
@@ -279,7 +289,7 @@ def _equals(matcher: dict, raw: dict) -> tuple:
     actual = _get_raw(raw, field)
     if actual is _MISSING:
         return False, f"raw evidence missing field {field!r}"
-    if actual == expected:
+    if _strict_eq(actual, expected):
         return True, f"{field}={actual!r} equals expected {expected!r}"
     return False, f"{field}={actual!r} does not equal expected {expected!r}"
 
@@ -293,7 +303,7 @@ def _not_equals(matcher: dict, raw: dict) -> tuple:
     actual = _get_raw(raw, field)
     if actual is _MISSING:
         return False, f"raw evidence missing field {field!r}"
-    if actual != expected:
+    if not _strict_eq(actual, expected):
         return True, f"{field}={actual!r} does not equal forbidden {expected!r}"
     return False, f"{field}={actual!r} equals forbidden {expected!r}"
 
@@ -378,13 +388,28 @@ def _answer_equals(matcher: dict, raw: dict) -> tuple:
     return False, f"answer {actual!r} is not correct"
 
 
-def normalize_answer(value: str) -> str:
-    """Casefold, collapse whitespace, strip surrounding punctuation.
+_SURROUNDING_QUOTES = "\"'`\u201c\u201d\u2018\u2019"
+_PLACEHOLDER_UNDERSCORES_RE = re.compile(r"^(?:_{2,}\s*)+|(?:\s*_{2,})+$")
 
-    The single definition of "blank" — the matcher and the board's submitted
-    flag must agree with it."""
+
+def normalize_answer(value: str) -> str:
+    """Casefold, collapse whitespace, and strip surrounding quotes/placeholders.
+
+    Preserves path and identifier punctuation (``/``, ``\\``, leading ``.``,
+    ``-``, ``_``, ``{}``, ``[]``) so dotfiles, root paths, flags, and CLI flags
+    remain distinct, while stripping surrounding quotes, ``____`` fill-in
+    placeholders, and trailing sentence punctuation.
+    """
     collapsed = " ".join(str(value).casefold().split())
-    return collapsed.strip(string.punctuation + "\u201c\u201d\u2018\u2019")
+    if not collapsed:
+        return ""
+    stripped = collapsed.strip(_SURROUNDING_QUOTES + " ")
+    stripped = _PLACEHOLDER_UNDERSCORES_RE.sub("", stripped).strip(_SURROUNDING_QUOTES + " ")
+    if not stripped or set(stripped) == {"."}:
+        return ""
+    if len(stripped) > 1:
+        stripped = stripped.rstrip(".,;:!?").strip(_SURROUNDING_QUOTES + " ")
+    return stripped
 
 
 @register("mode_at_most")
@@ -464,7 +489,7 @@ def _data_equals(matcher: dict, raw: dict) -> tuple:
     actual = _get_data_field(raw, field)
     if actual is _MISSING:
         return False, f"raw data missing field {field!r}"
-    if actual == expected:
+    if _strict_eq(actual, expected):
         return True, f"data.{field}={actual!r} equals expected {expected!r}"
     return False, f"data.{field}={actual!r} does not equal expected {expected!r}"
 
@@ -478,7 +503,7 @@ def _data_not_equals(matcher: dict, raw: dict) -> tuple:
     actual = _get_data_field(raw, field)
     if actual is _MISSING:
         return False, f"raw data missing field {field!r}"
-    if actual != expected:
+    if not _strict_eq(actual, expected):
         return True, f"data.{field}={actual!r} does not equal forbidden {expected!r}"
     return False, f"data.{field}={actual!r} equals forbidden {expected!r}"
 
@@ -533,16 +558,20 @@ def _data_in_range(matcher: dict, raw: dict) -> tuple:
     field = matcher.get("field", "value")
     lo = matcher.get("min")
     hi = matcher.get("max")
-    if lo is None or hi is None:
+    if lo is None or hi is None or isinstance(lo, bool) or isinstance(hi, bool):
         return False, "data_in_range requires numeric min and max"
     actual = _get_data_field(raw, field)
     if actual is _MISSING or actual is None:
         return False, f"raw data missing field {field!r}"
+    if isinstance(actual, bool):
+        return False, f"data.{field}={actual!r} is not numeric"
     try:
         value = float(actual)
         lo_f, hi_f = float(lo), float(hi)
     except (TypeError, ValueError):
         return False, f"data.{field}={actual!r} is not numeric"
+    if not (math.isfinite(value) and math.isfinite(lo_f) and math.isfinite(hi_f)):
+        return False, f"data.{field}={actual!r} or range [{lo}, {hi}] is not finite"
     if lo_f <= value <= hi_f:
         return True, f"data.{field}={actual!r} is within [{lo}, {hi}]"
     return False, f"data.{field}={actual!r} is outside [{lo}, {hi}]"

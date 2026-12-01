@@ -1,15 +1,4 @@
-"""Unit tests for the 8 check plugins under agent/checks/.
-
-Each check's collect(spec, ctx) contract:
-- file_regex: collect_params {"path": str, "extract": str}; raw {"matched": str|None, "present": bool}
-- permission: collect_params {"path": str}; raw {"mode": str|None, "uid": int|None, "gid": int|None, "exists": bool|None}
-- user_group: collect_params {}; raw {"users": list[str]|None, "group_members": dict|None}
-- service_state: collect_params {"service": str}; raw {"active": bool, "enabled": bool}; needs PlatformContext
-- package: collect_params {"package": str}; raw {"installed": bool, "version": str|None}; needs PlatformContext
-- process_state: collect_params {"pattern": str}; raw {"running": bool, "count": int, "pids": list[int], "sample_cmdline": str|None}
-- http_uptime: collect_params {"url": str}; raw {"status": int|None, "body": str, "error": str|None}
-- db_query: collect_params {"host": str, "port": int}; raw {"ok": bool, "error": str|None}
-"""
+"""Unit tests for the 8 check plugins under agent/checks/."""
 import http.server
 import os
 import re
@@ -56,8 +45,6 @@ def assert_well_formed(ev):
     assert isinstance(ev.collected_wall_claim, float)
 
 
-# --- file_regex --------------------------------------------------------------
-
 def test_file_regex_matches(tmp_path):
     f = tmp_path / "sshd_config"
     f.write_text("Port 22\nPermitRootLogin yes\n")
@@ -88,10 +75,7 @@ def test_file_regex_missing_file(tmp_path):
 
 
 def test_file_regex_missing_path_param_returns_clear_error():
-    # BUG: a missing 'path' used to raise TypeError("open(None)") surfaced as a
-    # confusing "unexpected error"; sibling checks validate required params, so
-    # mirror that. Now returns a clear ERROR reason naming the missing key.
-    spec = make_spec("file_regex", {"extract": r"(\w+)"})  # no 'path'
+    spec = make_spec("file_regex", {"extract": r"(\w+)"})
     ev = FileRegexCheck().collect(spec, None)
     assert_well_formed(ev)
     assert ev.status == CollectorStatus.ERROR
@@ -99,7 +83,7 @@ def test_file_regex_missing_path_param_returns_clear_error():
 
 
 def test_file_regex_missing_extract_param_returns_clear_error():
-    spec = make_spec("file_regex", {"path": "/etc/hostname"})  # no 'extract'
+    spec = make_spec("file_regex", {"path": "/etc/hostname"})
     ev = FileRegexCheck().collect(spec, None)
     assert_well_formed(ev)
     assert ev.status == CollectorStatus.ERROR
@@ -130,8 +114,6 @@ def test_file_regex_invalid_pattern_returns_clear_error(tmp_path):
     assert "invalid extract regex" in ev.reason
 
 
-# --- permission ----------------------------------------------------------------
-
 def test_permission_existing_file(tmp_path):
     f = tmp_path / "secret"
     f.write_text("hi")
@@ -147,8 +129,6 @@ def test_permission_existing_file(tmp_path):
 
 
 def test_permission_nonexistent_path_is_ok(tmp_path):
-    # Per permission.py's docstring/contract: a nonexistent path is a valid OK
-    # observation (absence of a file is itself informative), not an ERROR.
     missing = tmp_path / "nope"
     spec = make_spec("permission", {"path": str(missing)})
     ev = PermissionCheck().collect(spec, None)
@@ -158,18 +138,13 @@ def test_permission_nonexistent_path_is_ok(tmp_path):
 
 
 def test_permission_missing_path_param_returns_error():
-    # A check spec missing the required 'path' param must return a structured
-    # ERROR with an actionable reason, not raise KeyError (which the outer
-    # run_all would catch as a generic "collection error: 'path'").
-    spec = make_spec("permission", {})  # no 'path'
+    spec = make_spec("permission", {})
     ev = PermissionCheck().collect(spec, None)
     assert_well_formed(ev)
     assert ev.status == CollectorStatus.ERROR
     assert "path" in ev.reason
     assert ev.raw == {"mode": None, "uid": None, "gid": None, "exists": None}
 
-
-# --- user_group ------------------------------------------------------------------
 
 def test_user_group_parses_real_files():
     spec = make_spec("user_group", {})
@@ -187,8 +162,6 @@ def test_user_group_custom_passwd_file(tmp_path, monkeypatch):
     group = tmp_path / "group"
     group.write_text("wheel:x:10:root,backdoor\n")
 
-    # user_group.py hardcodes /etc/passwd and /etc/group paths, so exercise
-    # the parsing helpers directly rather than monkeypatching the module.
     import agent.checks.user_group as ug_mod
     users = ug_mod._parse_passwd(str(passwd))
     groups = ug_mod._parse_group(str(group))
@@ -210,14 +183,12 @@ def test_user_group_missing_passwd_file(monkeypatch):
     assert ev.raw == {"users": None, "group_members": None}
 
 
-# --- service_state / package: mock PlatformContext ------------------------------
-
 class MockPlatformContext(PlatformContext):
     """Minimal stub PlatformContext for testing checks that need one."""
 
     def __init__(self, services=None, packages=None, raise_on_service=False, raise_on_package=False):
-        self._services = services or {}  # name -> (active, enabled)
-        self._packages = packages or {}  # name -> (installed, version)
+        self._services = services or {}
+        self._packages = packages or {}
         self._raise_on_service = raise_on_service
         self._raise_on_package = raise_on_package
 
@@ -291,8 +262,6 @@ def test_package_ctx_raises_degrades_to_error():
     assert ev.raw == {"installed": False, "version": None}
 
 
-# --- process_state: real short-lived subprocess, scanned via /proc ---------------
-
 @pytest.fixture
 def marker_process():
     """A real, short-lived child process with a unique, greppable cmdline
@@ -342,9 +311,6 @@ def test_process_state_no_match():
 
 
 def test_process_state_excludes_self():
-    # Build a pattern guaranteed to match this test process's own cmdline
-    # (rather than assuming e.g. "python" appears, which depends on how
-    # pytest itself was invoked).
     with open(f"/proc/{os.getpid()}/cmdline", "rb") as f:
         own_cmdline = f.read().replace(b"\x00", b" ").decode().strip()
     token = own_cmdline.split()[0]
@@ -370,8 +336,6 @@ def test_process_state_invalid_regex_returns_clear_error():
     assert ev.status == CollectorStatus.ERROR
 
 
-# --- http_uptime: real HTTPServer in a background thread -------------------------
-
 class _OkHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -380,7 +344,7 @@ class _OkHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"hello world")
 
     def log_message(self, format, *args):
-        pass  # silence test output
+        pass
 
 
 @pytest.fixture
@@ -419,8 +383,6 @@ def test_http_uptime_connection_refused():
     assert ev.raw["error"] is not None
 
 
-# --- db_query: real socket probes -------------------------------------------------
-
 @pytest.fixture
 def open_socket():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -443,8 +405,6 @@ def test_db_query_open_port(open_socket):
 
 
 def test_db_query_closed_port():
-    # Bind-and-immediately-close to get a port that is very likely to refuse
-    # connections deterministically (nothing else can grab it in this window).
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
@@ -453,14 +413,10 @@ def test_db_query_closed_port():
     spec = make_spec("db_query", {"host": "127.0.0.1", "port": port}, timeout_s=1.0)
     ev = DbQueryCheck().collect(spec, None)
     assert_well_formed(ev)
-    # db_query.py's contract: a refused connection is still a successful
-    # *probe* (OK status) carrying ok=False in raw, not a CollectorStatus.ERROR.
     assert ev.status == CollectorStatus.OK
     assert ev.raw["ok"] is False
     assert ev.raw["error"] is not None
 
-
-# --- command_json ------------------------------------------------------------
 
 from agent.checks.command_json import CommandJsonCheck
 from common.matchers import evaluate_matcher
@@ -507,8 +463,6 @@ def test_command_json_nonzero_rc_without_output_errors():
 
 
 def test_command_json_nonzero_rc_with_output_still_parses():
-    # Mirrors powershell_json: a nonzero rc is not fatal while there is
-    # stdout to parse (tools chatter to stderr on success paths).
     spec = make_spec("command_json", {"script": "echo '[1, 2]'; exit 1"})
     ev = CommandJsonCheck().collect(spec, None)
     assert_well_formed(ev)
@@ -519,14 +473,27 @@ def test_command_json_nonzero_rc_with_output_still_parses():
 def test_command_json_timeout_errors(monkeypatch):
     import subprocess as _subprocess
 
-    def _hang(*args, **kwargs):
-        raise _subprocess.TimeoutExpired(cmd="sh", timeout=1)
+    killed = []
 
-    monkeypatch.setattr("agent.checks.command_json.subprocess.run", _hang)
+    class _FakeProc:
+        pid = 999999
+        returncode = -9
+
+        def communicate(self, timeout=None):
+            raise _subprocess.TimeoutExpired(cmd="sh", timeout=timeout or 1)
+
+        def wait(self):
+            return self.returncode
+
+    monkeypatch.setattr("agent.checks.command_json.subprocess.Popen",
+                        lambda *a, **kw: _FakeProc())
+    monkeypatch.setattr("agent.checks.command_json.os.killpg",
+                        lambda pid, sig: killed.append((pid, sig)))
     spec = make_spec("command_json", {"script": "while true; do :; done"})
     ev = CommandJsonCheck().collect(spec, None)
     assert_well_formed(ev)
-    assert ev.status == CollectorStatus.ERROR
+    assert ev.status == CollectorStatus.TIMEOUT
+    assert killed and killed[0][0] == 999999
     assert "exceeded" in ev.reason
 
 
@@ -561,8 +528,6 @@ def test_command_json_windows_platform_errors(monkeypatch):
 
 
 def test_command_json_evidence_scores_through_matcher():
-    # The scoring path: a flat scalar under raw["data"] matched by the
-    # equals matcher, exactly how authored command_json checks score.
     spec = make_spec("command_json", {"script": "echo '\"DROP\"'"})
     ev = CommandJsonCheck().collect(spec, None)
     passed, reason = evaluate_matcher(

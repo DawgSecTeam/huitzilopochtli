@@ -19,9 +19,6 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__f
 _SUBPROCESS_TIMEOUT_S = 30
 
 
-# --- helpers ----------------------------------------------------------------
-
-
 def _write_scenario_yaml(path, checks_yaml_snippet, name="honor-test-scenario"):
     yaml_text = f"""
 scenario:
@@ -75,9 +72,6 @@ def _write_agent_config(
     return config_path
 
 
-# --- fixtures-as-setup -------------------------------------------------------
-
-
 def _compile_basic_scenario(tmp_path):
     """Compile a scenario with one vuln (file_regex, matched) and one
     penalty (permission, intact) check. Returns
@@ -124,9 +118,6 @@ def _compile_basic_scenario(tmp_path):
     return outputs, priv_key
 
 
-# --- 1. happy path -----------------------------------------------------------
-
-
 def test_happy_path_end_to_end_report(tmp_path):
     outputs, _priv_key = _compile_basic_scenario(tmp_path)
 
@@ -147,23 +138,14 @@ def test_happy_path_end_to_end_report(tmp_path):
     assert report_path.exists(), "report.html was not written"
 
     html = report_path.read_text(encoding="utf-8")
-    # vuln (+10, matched) + penalty (0, intact) = 10
-    # Honor is positive-only (CyberPatriot-style): only passed vulns and
-    # active penalties surface by display_title; failed/zero rows and raw
-    # check_ids/reasons are hidden.
     assert "Total: 10" in html
     assert "Flag file contains FOUND marker" in html
     assert "vuln-flag-present" not in html
-    # penalty intact (0) must not appear as a row — only active penalties surface
     assert "penalty-perm-intact" not in html
     assert "Sensitive file is not world-writable" not in html
-    # CyberPatriot-style affordances: progress, countdown, no leak
     assert 'id="countdown"' in html
     assert "Next check in" in html
     assert 'class="progress"' in html
-
-
-# --- 1b. obfuscated on-box rubric --------------------------------------------
 
 
 def test_encoded_rubric_end_to_end(tmp_path):
@@ -196,9 +178,6 @@ def test_encoded_rubric_end_to_end(tmp_path):
     assert "Total: 10" in report_path.read_text(encoding="utf-8")
 
 
-# --- 2. manifest signature verification: valid -------------------------------
-
-
 def test_manifest_signature_valid_no_verification_error(tmp_path):
     outputs, _priv_key = _compile_basic_scenario(tmp_path)
 
@@ -220,9 +199,6 @@ def test_manifest_signature_valid_no_verification_error(tmp_path):
     assert "Total: 10" in report_path.read_text(encoding="utf-8")
 
 
-# --- 3. manifest signature verification: tampered ----------------------------
-
-
 def test_manifest_signature_tampered_rejected(tmp_path):
     outputs, _priv_key = _compile_basic_scenario(tmp_path)
 
@@ -230,7 +206,6 @@ def test_manifest_signature_tampered_rejected(tmp_path):
     with open(manifest_path, "r", encoding="utf-8") as f:
         manifest_dict = json.load(f)
 
-    # Mutate a field that is part of the signed payload without re-signing.
     manifest_dict["scenario_version"] = manifest_dict["scenario_version"] + 1
 
     with open(manifest_path, "w", encoding="utf-8") as f:
@@ -257,7 +232,6 @@ def test_manifest_signature_tampered_rejected(tmp_path):
     assert "signature verification" in result.stderr.lower()
 
 
-# --- 4. manifest signature verification: fail-closed, explicit opt-out ------
 # (§6.7/§16: an unverifiable manifest must not run without an explicit config
 # opt-out, since replacing manifest.signed.json would mean arbitrary checks.)
 
@@ -266,7 +240,6 @@ def test_manifest_signature_no_public_key_fails_closed(tmp_path):
     outputs, _priv_key = _compile_basic_scenario(tmp_path)
 
     report_path = tmp_path / "report.html"
-    # Deliberately omit authoring_public_key_path entirely.
     config_path = _write_agent_config(
         tmp_path,
         manifest_path=outputs["manifest"],
@@ -286,7 +259,6 @@ def test_manifest_signature_backcompat_explicit_opt_out(tmp_path):
     outputs, _priv_key = _compile_basic_scenario(tmp_path)
 
     report_path = tmp_path / "report.html"
-    # Explicit dev opt-out: run without a verification key.
     config_path = _write_agent_config(
         tmp_path,
         manifest_path=outputs["manifest"],
@@ -305,9 +277,6 @@ def test_manifest_signature_backcompat_explicit_opt_out(tmp_path):
     assert "SKIPPED" in result.stderr
     assert report_path.exists()
     assert "Total: 10" in report_path.read_text(encoding="utf-8")
-
-
-# --- 5. multiple check categories in one scenario ----------------------------
 
 
 def test_multiple_categories_total_is_correct_sum(tmp_path):
@@ -383,12 +352,6 @@ def test_multiple_categories_total_is_correct_sum(tmp_path):
     assert report_path.exists()
 
     html = report_path.read_text(encoding="utf-8")
-    # vuln: matched -> +10
-    # penalty: intact (matcher passes) -> 0 (no penalty applied)
-    # prohibited: forbidden state matched/present -> -7
-    # total = 10 + 0 - 7 = 3
-    # Honor is positive-only: show vuln + active prohibited by display_title,
-    # hide intact penalty and all raw check_ids/reasons.
     assert "Total: 3" in html
     assert "Vuln marker present" in html
     assert "Backdoor marker absent" in html
@@ -396,11 +359,7 @@ def test_multiple_categories_total_is_correct_sum(tmp_path):
     assert "vuln-check" not in html
     assert "penalty-check" not in html
     assert "prohibited-check" not in html
-    # penalty intact must not surface
     assert "Sensitive file permission intact" not in html
-
-
-# --- 6. re-arm ---------------------------------------------------------------
 
 
 def test_rearm_removes_report(tmp_path):
@@ -434,8 +393,6 @@ def test_rearm_removes_report(tmp_path):
     )
     assert not report_path.exists(), "rearm.py must delete the cached report"
 
-
-# --- huitz CLI over the real pipeline ----------------------------------------
 
 def _compile_scenario_with_forensics(tmp_path):
     """Compile a scenario with one vuln check + one forensics question whose
@@ -509,7 +466,6 @@ def test_cli_score_forensics_and_regrade_end_to_end(tmp_path):
         authoring_public_key_path=outputs["authoring_public_key"],
     )
 
-    # First grade: vuln fixed, forensics unanswered.
     result = _run_agent(config_path)
     assert result.returncode == 0, result.stderr
 
@@ -520,22 +476,17 @@ def test_cli_score_forensics_and_regrade_end_to_end(tmp_path):
     assert snap["forensics"][0]["answered"] is False
     assert "results" not in snap, "honor snapshot must not spoil failed checks"
 
-    # `huitz score` renders that snapshot.
     score_run = _run_cli(["score", "--report", str(report_path)])
     assert score_run.returncode == 0, score_run.stderr
-    # 1 of 1: the vuln check is fixed; the forensics question is accounted
-    # separately (excluded from the vulnerabilities-fixed denominator).
     assert "VULNERABILITIES FIXED — 1 of 1" in score_run.stdout
     assert "Which account did the attacker create?" in score_run.stdout
     assert chr(27) not in score_run.stdout, "piped output must be plain (no ANSI)"
 
-    # Answer the forensics question from the terminal.
     answer_run = _run_cli(
         ["forensics", "1", "svc-backup", "--report", str(report_path)])
     assert answer_run.returncode == 0, answer_run.stderr
     assert "Answer: svc-backup" in answers_file.read_text(encoding="utf-8")
 
-    # Second grade: the answer earns its points; the CLI shows the banner.
     result = _run_agent(config_path)
     assert result.returncode == 0, result.stderr
     snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
@@ -547,8 +498,6 @@ def test_cli_score_forensics_and_regrade_end_to_end(tmp_path):
     assert score_run.returncode == 0, score_run.stderr
     assert "+20 pts since the last grading pass" in score_run.stdout
 
-    # `huitz grade` (root-only, honor) refuses for non-root with guidance
-    # rather than silently no-op'ing.
     grade_run = _run_cli(["grade", "--config", str(config_path)])
     assert grade_run.returncode == 1
     assert "sudo huitz grade" in grade_run.stderr

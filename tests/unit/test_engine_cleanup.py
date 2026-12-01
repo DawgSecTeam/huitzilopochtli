@@ -55,7 +55,7 @@ def test_all_ended_sweeps_only_ended_competitions_with_a_pin(tmp_path, capsys,
         scenario_version=1, max_players=4, duration_s=600,
         workshop_pool_code="POOL2")
     store.start_competition(second.id)
-    store.end_competition(first.id)   # draft -> ended
+    store.end_competition(first.id)
     # `second` is still live: it must not be swept.
 
     seen = []

@@ -103,10 +103,6 @@ def _adversary_rows(db_path, box_id):
         conn.close()
 
 
-# --------------------------------------------------------------------------
-# 1: directive delivery -> execution -> dedup across resends and restarts
-# --------------------------------------------------------------------------
-
 def test_directive_fires_executes_once_and_survives_restart(tmp_path):
     engine = lb._EngineProc(
         tmp_path, env_extra={"HUITZILOPOCHTLI_CHECKIN_INTERVAL_S": "2"})
@@ -159,9 +155,6 @@ def test_directive_fires_executes_once_and_survives_restart(tmp_path):
         adv_dir = tmp_path / "adv"
         marker = adv_dir / "marker-e2e.txt"
 
-        # Run the agent until the directive's effect lands on disk: the fire
-        # window is [t0+0.5, t0+2.0] and each check-in cycle costs a few
-        # seconds of Ed25519, so give the poll generous room.
         proc = lb._run_agent(str(config_path), env_extra={
             "HUITZILOPOCHTLI_ARTIFACT_DIR": str(adv_dir)})
         try:
@@ -178,14 +171,12 @@ def test_directive_fires_executes_once_and_survives_restart(tmp_path):
         )
         assert marker.read_text().startswith("HUITZILOPOCHTLI adversary marker")
 
-        # Engine side: issued exactly once.
         with open(identity_path) as f:
             box_id = json.load(f)["box_id"]
         rows = _adversary_rows(engine.db_path, box_id)
         assert [r["event_id"] for r in rows] == ["ev-marker"], rows
         assert rows[0]["action"] == "drop_inert_artifact"
 
-        # The agent recorded the execution (identity.json.directives).
         record_path = str(identity_path) + ".directives"
         with open(record_path) as f:
             assert json.load(f) == ["ev-marker"]
@@ -203,7 +194,7 @@ def test_directive_fires_executes_once_and_survives_restart(tmp_path):
         proc = lb._run_agent(str(config_path), env_extra={
             "HUITZILOPOCHTLI_ARTIFACT_DIR": str(adv_dir)})
         try:
-            deadline = time.time() + 12.0  # ~2 crypto-bound cycles
+            deadline = time.time() + 12.0
             while time.time() < deadline:
                 assert marker_untouched(), (
                     "agent re-executed an already-run directive on a resend"
@@ -213,9 +204,6 @@ def test_directive_fires_executes_once_and_survives_restart(tmp_path):
             out2, err2 = lb._stop_agent(proc)
         assert "Traceback" not in err2, f"agent crashed on resend run:\n{err2}"
 
-        # And again after a full agent restart: executed-directives state
-        # persists adjacent to the identity, so the directive still runs
-        # exactly once in the box's lifetime.
         proc = lb._run_agent(str(config_path), env_extra={
             "HUITZILOPOCHTLI_ARTIFACT_DIR": str(adv_dir)})
         try:
@@ -233,10 +221,6 @@ def test_directive_fires_executes_once_and_survives_restart(tmp_path):
     finally:
         engine.stop()
 
-
-# --------------------------------------------------------------------------
-# 2: the service the SLA watches actually dies -> DOWN, accrual freezes
-# --------------------------------------------------------------------------
 
 def test_sla_goes_down_when_monitored_service_dies(tmp_path):
     http_server = HTTPServer(("127.0.0.1", 0), _AlwaysOkHandler)
@@ -261,7 +245,6 @@ def test_sla_goes_down_when_monitored_service_dies(tmp_path):
             manifest_path, identity_path, tmp_path / "report.html",
             checkin_interval_s=1, enrollment_token=token))
 
-        # Phase 1: accrue while the service is up.
         proc = lb._run_agent(str(config_path))
         try:
             deadline = time.time() + 30.0
@@ -279,8 +262,6 @@ def test_sla_goes_down_when_monitored_service_dies(tmp_path):
                 f"is meaningful"
             )
 
-            # Phase 2: kill the monitored service; the very next observation
-            # fails and (hysteresis_fail_n=1) flips the state DOWN.
             http_server.shutdown()
 
             deadline = time.time() + 30.0
@@ -295,8 +276,6 @@ def test_sla_goes_down_when_monitored_service_dies(tmp_path):
             )
             frozen_at = row["accrued_points"]
 
-            # Phase 3: accrual is frozen while DOWN -- two more crypto-bound
-            # cycles pass without the score moving.
             time.sleep(10.0)
             row = _sla_state(engine.db_path,
                              _box_id_when_known(identity_path))
@@ -310,6 +289,5 @@ def test_sla_goes_down_when_monitored_service_dies(tmp_path):
         assert "Traceback" not in err, f"agent crashed during SLA run:\n{err}"
     finally:
         engine.stop()
-        # In case phase 1 failed before the shutdown, stop the server thread.
         http_server.shutdown()
         http_thread.join(timeout=2)

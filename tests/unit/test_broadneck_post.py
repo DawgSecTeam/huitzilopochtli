@@ -17,12 +17,7 @@ def _parsed():
 
 
 def test_cold_start_probes_have_timeout_headroom():
-    """A cold postfix pays ~7s of TLS/DH init before it answers.
-
-    The default 5s check budget turns that into a false negative. The SMTP
-    greeting, submission handshake, and domain/doveadm probe must all have
-    at least 15 seconds.
-    """
+    """A cold postfix pays ~7s of TLS/DH init before it answers."""
     checks = {c["id"]: c for c in _parsed()["checks"]}
     for check_id in ("smtp_listener_answers", "submission_auth_required",
                      "local_domain_configured"):

@@ -49,7 +49,7 @@ def test_ranked_services_are_the_school_day():
     ranked = _parsed()["ranked"]
     services = {s["id"]: s for s in ranked["services"]}
     assert set(services) == {"portal", "records", "rdp"}
-    assert services["portal"]["type"] == "http_uptime"  # first live HTTP SLA on Windows
+    assert services["portal"]["type"] == "http_uptime"
     assert services["portal"]["collect"]["url"] == "http://127.0.0.1/"
     assert services["records"]["collect"]["port"] == 445
     assert services["rdp"]["collect"]["port"] == 3389

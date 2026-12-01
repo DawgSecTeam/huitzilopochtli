@@ -1,7 +1,6 @@
 """`service_state` check type. See architecture.md §9.2, §9.3.
 
-collect_params: {"service": str}.
-Evidence.raw shape: {"active": bool, "enabled": bool}.
+collect_params: {"service": str}. Evidence.raw: {"active", "enabled"}.
 """
 import time
 
@@ -28,8 +27,11 @@ class ServiceStateCheck(Check):
             )
 
         try:
-            active = ctx.service_active(name)
-            enabled = ctx.service_enabled(name)
+            if hasattr(ctx, "service_state"):
+                active, enabled = ctx.service_state(name)
+            else:
+                active = ctx.service_active(name)
+                enabled = ctx.service_enabled(name)
         except Exception as exc:
             return Evidence(
                 check_id=spec.id,

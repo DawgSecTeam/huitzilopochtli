@@ -284,7 +284,8 @@ class SshHandle(BoxHandle):
         )
         if not shim.ok:
             print(f"WARNING: could not install the huitz CLI shim "
-                  f"(/usr/local/bin/huitz): {shim.stderr.strip()}")
+                  f"(/usr/local/bin/huitz): {shim.stderr.strip()}",
+                  file=sys.stderr)
         if kind == "none":
             return
         if kind == "systemd":
@@ -402,6 +403,17 @@ class SshHandle(BoxHandle):
             if not res.ok:
                 raise RuntimeError(
                     f"failed to disable the agent task: "
+                    f"{res.stderr.strip() or res.stdout.strip()}")
+        elif ranked:
+            # Ranked boxes skip synchronous execution inside the installer so
+            # the long-running check-in loop does not block SSH; kick off the
+            # registered scheduled task asynchronously when pre-enrolled.
+            res = self.run_ps(
+                "schtasks.exe /Run /TN 'HuitzilopochtliAgent'; "
+                "exit $LASTEXITCODE")
+            if not res.ok:
+                raise RuntimeError(
+                    f"failed to start the ranked agent task: "
                     f"{res.stderr.strip() or res.stdout.strip()}")
 
     def export(self, out_path: str, fmt: str = "ova") -> ExportResult:

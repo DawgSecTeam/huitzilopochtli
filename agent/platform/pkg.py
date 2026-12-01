@@ -14,10 +14,16 @@ def _dpkg_check(name: str) -> tuple:
     if proc is None or proc.returncode != 0:
         return (False, None)
     version = None
+    installed = False
     for line in proc.stdout.splitlines():
-        if line.startswith("Version:"):
+        if line.startswith("Status:"):
+            status_tokens = line.split(":", 1)[1].strip().split()
+            if len(status_tokens) >= 3 and status_tokens[2] == "installed":
+                installed = True
+        elif line.startswith("Version:"):
             version = line.split(":", 1)[1].strip()
-            break
+    if not installed:
+        return (False, None)
     return (True, version)
 
 def _rpm_check(name: str) -> tuple:

@@ -43,14 +43,9 @@ def minimal_rubric_entry():
     return {
         "check_id": "chk-1",
         "category": "vuln",
-        # Resolvable shorthand matcher (validate_rubric rejects matchers no
-        # registered predicate can claim -- they would KeyError at evaluation).
         "matcher": {"equals": "yes"},
         "points": 10,
     }
-
-
-# --- validate_manifest: top-level -------------------------------------------
 
 
 def test_minimal_valid_manifest_returns_no_errors():
@@ -94,9 +89,6 @@ def test_manifest_mode_ranked_with_engine_url_accepted():
     assert errors == []
 
 
-# --- validate_manifest: checks[] ---------------------------------------------
-
-
 _CHECK_SPEC_REQUIRED_KEYS = (
     "id", "type", "category", "host_id", "collect_params",
     "display_title", "display_max_points",
@@ -127,7 +119,7 @@ def test_check_spec_invalid_category_rejected():
 def test_check_spec_duplicate_ids_rejected():
     manifest = minimal_manifest()
     check_a = minimal_check()
-    check_b = minimal_check()  # same id "chk-1"
+    check_b = minimal_check()
     manifest["checks"] = [check_a, check_b]
     errors = validate_manifest(manifest)
     assert errors != []
@@ -155,9 +147,6 @@ def test_check_spec_collect_params_without_leak_is_fine():
     assert validate_manifest(manifest) == []
 
 
-# --- validate_rubric: top-level ----------------------------------------------
-
-
 def test_minimal_valid_rubric_returns_no_errors():
     assert validate_rubric(minimal_rubric()) == []
 
@@ -172,9 +161,6 @@ def test_rubric_missing_each_required_key(missing_key):
     errors = validate_rubric(rubric)
     assert errors != []
     assert any(missing_key in e for e in errors)
-
-
-# --- validate_rubric: entries[] ----------------------------------------------
 
 
 _RUBRIC_ENTRY_REQUIRED_KEYS = ("check_id", "category", "matcher", "points")
@@ -204,7 +190,7 @@ def test_rubric_entry_invalid_category_rejected():
 def test_rubric_entry_non_int_points_rejected():
     rubric = minimal_rubric()
     entry = minimal_rubric_entry()
-    entry["points"] = "10"  # string, not int
+    entry["points"] = "10"
     rubric["entries"] = [entry]
     errors = validate_rubric(rubric)
     assert errors != []
@@ -238,7 +224,7 @@ def test_rubric_entry_non_dict_matcher_rejected():
 def test_rubric_entry_duplicate_check_id_rejected():
     rubric = minimal_rubric()
     entry_a = minimal_rubric_entry()
-    entry_b = minimal_rubric_entry()  # same check_id "chk-1"
+    entry_b = minimal_rubric_entry()
     rubric["entries"] = [entry_a, entry_b]
     errors = validate_rubric(rubric)
     assert errors != []
@@ -275,7 +261,6 @@ def test_rubric_entry_sla_dict_is_fine():
                                  "max_intervals_per_checkin"])
 @pytest.mark.parametrize("bad", [0, -1, 1.5, True, "2"])
 def test_rubric_entry_sla_optional_counters_must_be_positive_ints(key, bad):
-    # hysteresis_fail_n=0 pinned an always-UP box DOWN (round-3 S5 finding).
     rubric = minimal_rubric()
     entry = minimal_rubric_entry()
     entry["sla"] = {"interval_s": 60, "points_per_interval": 1, key: bad}
@@ -285,8 +270,6 @@ def test_rubric_entry_sla_optional_counters_must_be_positive_ints(key, bad):
 
 
 def test_rubric_entry_sla_unknown_key_rejected():
-    # The engine rebuilds SlaParams(**sla) per check-in; a typo'd key used to
-    # pass upload and then 500 every check-in for the scenario.
     rubric = minimal_rubric()
     entry = minimal_rubric_entry()
     entry["sla"] = {"interval_s": 60, "points_per_interval": 1,
@@ -305,8 +288,6 @@ def test_rubric_entry_sla_all_known_keys_fine():
     rubric["entries"] = [entry]
     assert validate_rubric(rubric) == []
 
-
-# --- Manifest.theme (additive field) -----------------------------------------------
 
 def test_manifest_theme_absent_is_fine():
     """theme is not in _REQUIRED_MANIFEST_KEYS -- an old-shape manifest dict compiled
@@ -350,8 +331,6 @@ def test_manifest_dataclass_theme_round_trips():
     assert validate_manifest(d) == []
 
 
-# --- 1.0: strict structural/type validation ---------------------------------
-
 @pytest.mark.parametrize("mutate, needle", [
     (lambda m: m.update(scenario_version="1"), "scenario_version"),
     (lambda m: m.update(scenario_name=""), "scenario_name"),
@@ -389,7 +368,7 @@ def test_rubric_rejects_unhashable_check_id_without_crashing():
     entry = minimal_rubric_entry()
     entry["check_id"] = ["not", "hashable"]
     rubric["entries"] = [entry]
-    errors = validate_rubric(rubric)  # must not raise TypeError
+    errors = validate_rubric(rubric)
     assert any("check_id" in e for e in errors)
 
 

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Refuse an engine code deploy while a competition is live: a mid-run
-redeploy races pool cleanup and orphans clones. install.sh pipes the local
-/health body through this guard before copying. HUITZ_DEPLOY_FORCE=1
-is the explicit operator override.
-"""
+redeploy races pool cleanup and orphans clones. HUITZ_DEPLOY_FORCE=1 is the
+explicit operator override."""
 import json
 import os
 import sys
@@ -19,7 +17,6 @@ def live_count(payload) -> int:
 
 
 def live_names(payload) -> list:
-    """Names of the live competitions, when /health listed them."""
     try:
         data = json.loads(payload) if isinstance(payload, str) else payload
         rows = (data or {}).get("live_competitions") or []

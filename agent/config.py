@@ -11,26 +11,19 @@ from common.schema import Mode
 class AgentConfig:
     mode: Mode
     manifest_path: str
-    rubric_path: Optional[str]        # honor only
-    identity_path: Optional[str]      # ranked only
+    rubric_path: Optional[str]
+    identity_path: Optional[str]
     report_path: str
-    checkin_interval_s: Optional[int]  # ranked only
-    authoring_public_key_path: Optional[str] = None  # for manifest signature verification
-    enrollment_token: Optional[str] = None  # ranked only; consumed once on first boot
+    checkin_interval_s: Optional[int]
+    authoring_public_key_path: Optional[str] = None
+    enrollment_token: Optional[str] = None  # consumed once on first boot
     allow_unsigned_manifest: bool = False  # dev escape hatch; fails closed when unset
-    notifications: bool = True  # sound + desktop toast on score change (agent/notify.py)
+    notifications: bool = True
 
 
 def load_config(config_path: str) -> AgentConfig:
     """Read and validate the on-box JSON config, returning an AgentConfig.
-
-    Shape: {"mode": "honor"|"ranked", "manifest_path": str,
-            "rubric_path"?: str|null, "identity_path"?: str|null,
-            "report_path": str, "checkin_interval_s"?: int|null,
-            "authoring_public_key_path"?: str|null, "enrollment_token"?: str,
-            "allow_unsigned_manifest"?: bool, "notifications"?: bool}
-    No verification key + no allow_unsigned_manifest => the agent refuses to
-    run (fail closed)."""
+    No verification key + no allow_unsigned_manifest => refuses to run."""
     with open(config_path, "r", encoding="utf-8") as f:
         data = json.load(f)
 
@@ -41,11 +34,8 @@ def load_config(config_path: str) -> AgentConfig:
                 f"(got {type(data[key]).__name__}); refusing to guess"
             )
 
-    # Unknown keys are the classic silent-trap: an operator writes
-    # "engine_url": ... into the config, the agent never reads it (the
-    # SIGNED manifest's engine_url is authoritative by design), and joins
-    # dial the manifest address for a very confusing debugging cycle. Name
-    # anything the loader will ignore.
+    # Unknown keys are a silent trap: the SIGNED manifest's engine_url is
+    # authoritative, never this config.
     known = {"mode", "manifest_path", "rubric_path", "identity_path",
              "report_path", "checkin_interval_s", "authoring_public_key_path",
              "enrollment_token", "allow_unsigned_manifest", "notifications"}

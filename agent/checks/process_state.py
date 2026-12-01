@@ -1,10 +1,9 @@
 """`process_state` check type. See architecture.md §9.2.
 
-collect_params: {"pattern": str} (regex).
-Evidence.raw shape: {"running": bool, "count": int, "pids": list[int], "sample_cmdline": str|None}.
-
-Scans /proc directly (stdlib, no platform layer, §9.3): rewards finding and
-killing a live rogue process, not just removing its launch artifact.
+collect_params: {"pattern": str} (regex). Evidence.raw: {"running", "count",
+"pids", "sample_cmdline"}. Scans /proc directly (stdlib, no platform layer,
+§9.3): rewards finding and killing a live rogue process, not just removing its
+launch artifact.
 """
 import json
 import os
@@ -35,9 +34,8 @@ def _read_comm(pid: str) -> str:
 def _process_haystack(pid: str) -> str:
     """The string a check pattern is matched against for one pid.
 
-    cmdline first: a shebang-launched payload runs as `/bin/sh /opt/x/daemon`,
-    so comm truncates to "sh" and hides the disguised name. comm is only the
-    fallback for empty/unreadable cmdlines (kernel threads, other users)."""
+    cmdline first: a shebang payload runs as `/bin/sh /opt/x/daemon`, so comm
+    truncates to "sh". comm is the fallback for empty/unreadable cmdlines."""
     try:
         cmdline = _read_cmdline(pid)
         if cmdline:
@@ -130,8 +128,8 @@ class ProcessStateCheck(Check):
 
     def _collect_windows(self, spec: CheckSpec, pattern: str) -> Evidence:
         """Windows branch: scan Win32_Process via PowerShell, matching the
-        pattern against each process's command line (falling back to its
-        executable name, the analog of the POSIX comm fallback)."""
+        pattern against each process's command line, then its executable name
+        (the analog of the POSIX comm fallback)."""
         script = (
             "Get-CimInstance -ClassName Win32_Process | ForEach-Object { "
             "[pscustomobject]@{ p = $_.ProcessId; c = $_.CommandLine; "

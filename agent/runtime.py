@@ -1,0 +1,648 @@
+"""Honor and ranked agent runtime orchestration (stdlib-only)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zlib
+from urllib.parse import urlsplit
+
+import agent.adversary.executor
+import agent.answers
+import agent.collector
+import agent.identity
+import agent.notify
+import agent.reporter
+import agent.runlock
+import agent.snapshot
+import agent.transport
+import common.evaluator
+from common import rubric_codec
+from common.schema import (
+    Bundle,
+    Category,
+    CheckinResponse,
+    CheckResult,
+    Mode,
+    Rubric,
+    SCHEMA_VERSION,
+    ScoreBreakdown,
+    SlaStatus,
+    validate_rubric,
+)
+from common.version import AGENT_VERSION
+
+_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+
+
+class _WallClock:
+    """Clock for honor mode (box wall time; untimed, diagnostic only)."""
+
+    def now(self) -> float:
+        return time.time()
+
+
+def _read_boot_id() -> str:
+    try:
+        with open(_BOOT_ID_PATH, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return str(uuid.uuid4())
+
+
+def _primary_desktop_dir() -> str | None:
+    """Best-effort Desktop dir of the first real interactive account
+    (uid >= 1000, real login shell; Windows: the Public Desktop).
+    None means callers fall back to the agent config dir."""
+    if os.name == "nt":
+        pub = os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "Desktop")
+        return pub if os.path.isdir(pub) else None
+    try:
+        import pwd
+    except ImportError:
+        return None
+    for entry in pwd.getpwall():
+        if entry.pw_uid < 1000:
+            continue
+        shell = entry.pw_shell or ""
+        if shell.endswith("/nologin") or shell.endswith("/false"):
+            continue
+        return os.path.join(entry.pw_dir, "Desktop")
+    return None
+
+
+def _grant_windows_write_acl(path: str) -> None:
+    """Grant BUILTIN\\Users modify on the answers file (Windows only).
+
+    os.chmod can't express NTFS ACLs: without this the SYSTEM-written file
+    lands read-only for the desktop users who must edit it. Best-effort (§9.1).
+    """
+    try:
+        subprocess.run(
+            ["icacls", path, "/grant", "*S-1-5-32-545:M"],
+            check=False, timeout=15,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _non_root_dir_owner(path: str):
+    """(uid, gid) of path's directory when we run as root on POSIX and that
+    directory belongs to another user; None otherwise (nothing to guard)."""
+    if os.name == "nt" or os.geteuid() != 0:
+        return None
+    try:
+        st = os.stat(os.path.dirname(os.path.abspath(path)))
+    except OSError:
+        return None
+    if st.st_uid == 0:
+        return None
+    try:
+        import pwd
+        return st.st_uid, pwd.getpwuid(st.st_uid).pw_gid
+    except (ImportError, KeyError):
+        return st.st_uid, st.st_gid
+
+
+def _write_forensics_template(path: str, questions: list) -> None:
+    """Write the answers template for `questions` [(ordinal, text)] at `path`
+    via tmp + rename, group/other-writable (the agent runs as root; teams type
+    the answers; see _non_root_dir_owner). Format lives in agent/answers.py."""
+    lines = agent.answers.render_template(questions)
+
+    owner = _non_root_dir_owner(path)
+    if owner is not None:
+        agent.answers.write_as_owner(path, lines, owner[0], owner[1], 0o666)
+        return
+
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(lines)
+    try:
+        os.chmod(tmp, 0o666)
+    except OSError:
+        pass
+    if os.name == "nt":
+        _grant_windows_write_acl(tmp)
+    os.replace(tmp, path)
+
+
+def _honor_interval_s() -> int | None:
+    """Report-countdown anchor for honor mode, per platform.
+
+    POSIX: None (reporter default 70s = the systemd timer). Windows: 300s,
+    the scheduled task's cadence — 70s isn't expressible there.
+    """
+    return 300 if os.name == "nt" else None
+
+
+def prepare_forensics(manifest, config_dir: str) -> None:
+    """Resolve answers-file paths and write missing templates (both modes).
+
+    The sentinel "Forensics-Questions.txt" resolves to the primary desktop
+    (fallback: config dir); explicit paths are honored as-is. Templates are
+    written ONLY when the file is missing — after that it belongs to the team."""
+    if not manifest.forensics:
+        return
+
+    default_dir = _primary_desktop_dir() or config_dir
+    try:
+        os.makedirs(default_dir, exist_ok=True)
+    except OSError:
+        default_dir = config_dir
+
+    by_path = {}
+    for spec in manifest.checks:
+        if spec.type != "forensics_answer":
+            continue
+        path = spec.collect_params.get("path")
+        if not isinstance(path, str) or not path:
+            continue
+        if path == "Forensics-Questions.txt":
+            path = os.path.join(default_dir, path)
+        elif not os.path.isabs(path):
+            path = os.path.join(config_dir, path)
+        spec.collect_params["path"] = path
+        by_path.setdefault(path, []).append(spec)
+
+    for path, specs in by_path.items():
+        specs.sort(key=lambda s: s.collect_params.get("ordinal", 0))
+        questions = [
+            (s.collect_params.get("ordinal", 0), s.display_title) for s in specs
+        ]
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+                    current = f.read(agent.answers.CONTENT_LIMIT + 1)
+            except OSError:
+                continue
+            if not (len(current) <= agent.answers.CONTENT_LIMIT
+                    and agent.answers.is_stale_blank_template(current, questions)):
+                continue
+        parent = os.path.dirname(path)
+        if parent:
+            try:
+                os.makedirs(parent, exist_ok=True)
+            except OSError:
+                pass
+        try:
+            _write_forensics_template(path, questions)
+        except OSError as e:
+            print(
+                f"WARNING: could not write forensics answers template "
+                f"{path!r}: {e}",
+                file=sys.stderr,
+            )
+
+
+def _theme_title(manifest) -> str:
+    """Human-facing scenario title for notifications (theme override wins)."""
+    theme = manifest.theme or {}
+    return theme.get("title") or manifest.scenario_name
+
+
+def _sync_desktop_copies(config) -> None:
+    """Mirror report files to the user-readable Desktop/Documents copies."""
+    script = os.path.join(
+        os.path.dirname(os.path.abspath(config.report_path)), "sync-report.sh")
+    if not os.path.isfile(script):
+        return
+    try:
+        subprocess.run([script], timeout=15, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _load_rubric(config) -> Rubric:
+    """Read + decode the on-box honor rubric (0600 obfuscated dotfile per
+    common/rubric_codec.py; plain JSON still accepted for old installs)."""
+    try:
+        with open(config.rubric_path, "rb") as f:
+            rubric_raw = f.read()
+        if rubric_codec.looks_encoded(rubric_raw):
+            rubric_dict = rubric_codec.decode_rubric(rubric_raw)
+        else:
+            rubric_dict = json.loads(rubric_raw.decode("utf-8"))
+        errors = validate_rubric(rubric_dict)
+        if errors:
+            raise ValueError(
+                "rubric failed validation: " + "; ".join(errors[:6]))
+        return Rubric.from_dict(rubric_dict)
+    except (OSError, ValueError, KeyError, TypeError, EOFError,
+            zlib.error) as e:
+        raise ValueError(
+            f"honor-mode rubric at {config.rubric_path!r} is missing, "
+            f"unreadable, or corrupt ({e}) -- the box cannot score without "
+            f"it; restore the file or reinstall the agent"
+        ) from e
+
+
+def _write_text_atomic(path: str, text: str, mode: int = 0o644) -> None:
+    """Write a file via a same-directory temp + rename (never a partial read)."""
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".huitz-write-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def honor_grade(config, manifest, ctx) -> tuple:
+    """One honor grade: collect -> evaluate -> report + snapshot.
+    Returns (score, delta, snapshot-dict)."""
+    lock = None
+    report_path = getattr(config, "report_path", None)
+    if report_path:
+        lock = agent.runlock.RunLock(
+            os.path.join(os.path.dirname(os.path.abspath(report_path)),
+                         ".grade.lock"))
+        if not lock.acquire():
+            raise agent.runlock.AlreadyRunning(
+                "another grade is already running on this box")
+    try:
+        rubric = _load_rubric(config)
+        evidence = agent.collector.run_all(manifest.checks, ctx)
+
+        score = common.evaluator.evaluate(evidence, rubric, _WallClock())
+        state_path = agent.notify.state_path_for(config.report_path)
+        delta = agent.notify.peek_delta(
+            state_path, score.total, manifest.scenario_version)
+        honor_interval_s = _honor_interval_s() or 70
+        html = agent.reporter.render_report(
+            score, Mode.HONOR, None, theme=manifest.theme, manifest=manifest,
+            score_delta=delta,
+            honor_interval_s=honor_interval_s,
+            evidence=evidence,
+        )
+        _write_text_atomic(config.report_path, html)
+
+        snap = agent.snapshot.build_snapshot(
+            score, manifest, mode="honor", agent_version=AGENT_VERSION,
+            delta=delta, computed_at=score.computed_at,
+            honor_interval_s=honor_interval_s,
+            evidence=evidence,
+        )
+        agent.snapshot.write(config.report_path, snap)
+        agent.notify.record_score(
+            state_path, score.total, manifest.scenario_version)
+
+        if delta:
+            agent.notify.announce(
+                delta, score.total, title=_theme_title(manifest),
+                enabled=config.notifications,
+            )
+        _sync_desktop_copies(config)
+        return score, delta, snap
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def _run_honor(config, manifest, ctx) -> None:
+    try:
+        honor_grade(config, manifest, ctx)
+    except agent.runlock.AlreadyRunning as e:
+        print(f"WARNING: {e}; skipping this timed grade", file=sys.stderr)
+
+
+def _enrolled_marker_path(identity_path: str) -> str:
+    return identity_path + ".enrolled"
+
+
+def _mark_enrolled(identity_path: str) -> None:
+    marker = _enrolled_marker_path(identity_path)
+    if os.path.exists(marker):
+        return
+    tmp = marker + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("ok")
+    os.replace(tmp, marker)
+
+
+def _executed_directives_path(identity_path: str) -> str:
+    return identity_path + ".directives"
+
+
+def _load_executed_directives(identity_path: str) -> set:
+    try:
+        with open(_executed_directives_path(identity_path), "r",
+                  encoding="utf-8") as f:
+            ids = json.load(f)
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as e:
+        raise RuntimeError(
+            f"cannot read executed-directives file: {e}; refusing to run "
+            f"directives until it is repaired or removed") from e
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise RuntimeError(
+            "executed-directives file is not a JSON list of event-id strings; "
+            "refusing to run directives until it is repaired or removed"
+        )
+    return set(ids)
+
+
+def _save_executed_directives(identity_path: str, ids: set) -> None:
+    path = _executed_directives_path(identity_path)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(sorted(ids), f)
+    os.replace(tmp, path)
+
+
+def _run_directives(response, identity_path: str, ctx) -> None:
+    try:
+        done = _load_executed_directives(identity_path)
+    except RuntimeError as e:
+        print(f"WARNING: {e}", file=sys.stderr)
+        return
+    pending = list(response.directives) + list(
+        getattr(response, "issued_directives", None) or [])
+    for directive in pending:
+        if directive.event_id in done:
+            continue
+        try:
+            agent.adversary.executor.execute(directive, ctx)
+        except Exception as e:  # noqa: BLE001
+            print(
+                f"WARNING: directive {directive.event_id!r} "
+                f"({directive.action!r}) failed: {e}",
+                file=sys.stderr,
+            )
+        done.add(directive.event_id)
+        try:
+            _save_executed_directives(identity_path, done)
+        except OSError as e:
+            print(f"WARNING: could not record executed directive "
+                  f"{directive.event_id!r}: {e}", file=sys.stderr)
+            return
+
+
+def _ensure_enrolled(config, manifest, identity) -> bool:
+    marker = _enrolled_marker_path(config.identity_path)
+    if os.path.exists(marker):
+        return False
+
+    if config.enrollment_token is None:
+        raise ValueError(
+            "ranked mode requires enrollment_token in agent_config.json "
+            "(enrollment has not completed yet)"
+        )
+
+    try:
+        agent.identity.enroll(
+            manifest.engine_url, config.enrollment_token, identity,
+            AGENT_VERSION, manifest.scenario_name, manifest.scenario_version,
+        )
+    except agent.identity.EnrollmentTokenConsumed as e:
+        print(
+            f"WARNING: {e}; the enrolled-marker will only be written after a "
+            f"confirmed check-in",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _warn_if_plain_http(manifest) -> None:
+    url = urlsplit(getattr(manifest, "engine_url", None) or "")
+    if url.scheme != "http":
+        return
+    if url.hostname in ("127.0.0.1", "localhost", "::1"):
+        return
+    print(
+        f"WARNING: engine_url {manifest.engine_url!r} uses plain HTTP over a "
+        f"non-loopback network: check-ins, scores and adversary directives "
+        f"are readable and forgeable on-path. Set up TLS on the engine and "
+        f"https in the manifest for anything beyond an isolated lab.",
+        file=sys.stderr,
+    )
+
+
+def _cached_ranked_response(config, manifest):
+    try:
+        snap = agent.snapshot.read(agent.snapshot.snapshot_path_for(config.report_path))
+    except Exception:
+        return None
+    if snap.get("mode") != "ranked" or snap.get("awaiting_engine"):
+        return None
+    if snap.get("scenario_name") != manifest.scenario_name:
+        return None
+    if snap.get("scenario_version") != manifest.scenario_version:
+        return None
+    try:
+        results = [
+            CheckResult(
+                check_id=r["check_id"],
+                category=Category(r["category"]),
+                awarded_points=r["awarded_points"],
+                passed=r["passed"],
+                reason=r.get("reason", ""),
+                title=r.get("title", ""),
+            )
+            for r in snap.get("results") or []
+        ]
+        sla = [
+            SlaStatus(check_id=s["check_id"], state=s["state"],
+                      accrued_points=s["accrued_points"],
+                      history=list(s.get("history") or []))
+            for s in snap.get("sla_status") or []
+        ]
+        score = ScoreBreakdown(
+            scenario_name=snap["scenario_name"],
+            scenario_version=snap["scenario_version"],
+            total=snap["total"],
+            results=results,
+            sla_status=sla,
+            computed_at=snap.get("computed_at") or 0.0,
+        )
+        next_s = snap.get("next_checkin_s") or config.checkin_interval_s or 60
+        return CheckinResponse(
+            server_time=snap.get("last_confirmed_at") or score.computed_at,
+            score=score,
+            directives=[],
+            next_checkin_s=int(next_s),
+            last_seq=0,
+            issued_directives=[],
+            run_ends_at=snap.get("run_ends_at"),
+            rank=snap.get("rank"),
+            rank_total=snap.get("rank_total"),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def run_ranked(config, manifest, ctx) -> None:
+    queue_path = config.identity_path + ".queue"
+    last_response = _cached_ranked_response(config, manifest)
+
+    _warn_if_plain_http(manifest)
+    identity = agent.identity.load_or_create(config.identity_path)
+    while True:
+        try:
+            _ensure_enrolled(config, manifest, identity)
+            break
+        except (agent.identity.EnrollmentConflict,
+                agent.identity.EnrollmentRejected,
+                ValueError, FileNotFoundError) as e:
+            print(f"FATAL: enrollment cannot succeed without operator action: {e}",
+                  file=sys.stderr)
+            raise SystemExit(1)
+        except Exception as e:  # noqa: BLE001
+            print(f"WARNING: enrollment failed, retrying later: {e}",
+                  file=sys.stderr)
+            time.sleep(max(config.checkin_interval_s or 0, 60))
+
+    run_over = False
+    run_finished = False
+    finished_logged = False
+    while True:
+        evidence = agent.collector.run_all(manifest.checks, ctx)
+        bundle = Bundle(
+            box_id=identity.box_id,
+            seq=identity.last_seq + 1,
+            boot_id=_read_boot_id(),
+            agent_version=AGENT_VERSION,
+            scenario_name=manifest.scenario_name,
+            scenario_version=manifest.scenario_version,
+            evidence=evidence,
+            created_wall_claim=time.time(),
+            schema_version=SCHEMA_VERSION,
+        )
+
+        identity.last_seq = bundle.seq
+        agent.identity.save(config.identity_path, identity)
+
+        client = agent.transport.TransportClient(
+            manifest.engine_url, identity, queue_path=queue_path
+        )
+        try:
+            response = client.checkin(bundle)
+        except agent.transport.FatalTransportError as e:
+            print(f"FATAL: {e}; fix the engine certificate before retrying",
+                  file=sys.stderr)
+            raise SystemExit(1)
+        except agent.transport.PermanentRejection as e:
+            print(f"WARNING: {e}", file=sys.stderr)
+            if e.last_seq is not None:
+                identity.last_seq = e.last_seq
+                agent.identity.save(config.identity_path, identity)
+            response = None
+
+        if response is not None:
+            last_response = response
+            _mark_enrolled(config.identity_path)
+            _run_directives(response, config.identity_path, ctx)
+            if getattr(response, "disqualified", False):
+                print("DISQUALIFIED: you may keep working until your clock "
+                      "ends, but your score is excluded from the "
+                      "leaderboard.", file=sys.stderr)
+            status = getattr(response, "run_status", "running")
+            if status == "ended":
+                print(
+                    f"run {status}: {response.player_name or 'player'}"
+                    f" — final score {response.score.total}", file=sys.stderr)
+                run_over = True
+                run_finished = False
+            elif status == "finished":
+                if not finished_logged:
+                    print(
+                        f"run {status}: {response.player_name or 'player'}"
+                        f" — final score {response.score.total}", file=sys.stderr)
+                    finished_logged = True
+                run_finished = True
+            else:
+                run_finished = False
+                finished_logged = False
+
+        delta = None
+        try:
+            if last_response is not None:
+                state_path = agent.notify.state_path_for(config.report_path)
+                delta = agent.notify.peek_delta(
+                    state_path, last_response.score.total,
+                    manifest.scenario_version,
+                )
+                html = agent.reporter.render_report(
+                    last_response.score, Mode.RANKED, last_response.server_time,
+                    theme=manifest.theme, manifest=manifest,
+                    next_checkin_s=last_response.next_checkin_s,
+                    score_delta=delta,
+                    rank=getattr(last_response, "rank", None),
+                    rank_total=getattr(last_response, "rank_total", None),
+                    run_ends_at=getattr(last_response, "run_ends_at", None),
+                    disqualified=getattr(last_response, "disqualified", False),
+                    evidence=evidence,
+                )
+                snap = agent.snapshot.build_snapshot(
+                    last_response.score, manifest, mode="ranked",
+                    agent_version=AGENT_VERSION, delta=delta,
+                    computed_at=last_response.score.computed_at,
+                    server_time=last_response.server_time,
+                    next_checkin_s=last_response.next_checkin_s,
+                    rank=getattr(last_response, "rank", None),
+                    rank_total=getattr(last_response, "rank_total", None),
+                    run_ends_at=getattr(last_response, "run_ends_at", None),
+                    evidence=evidence,
+                )
+            else:
+                placeholder = ScoreBreakdown(
+                    scenario_name=manifest.scenario_name,
+                    scenario_version=manifest.scenario_version,
+                    total=0,
+                    results=[],
+                    sla_status=[],
+                    computed_at=time.time(),
+                )
+                html = agent.reporter.render_report(
+                    placeholder, Mode.RANKED, None, theme=manifest.theme, manifest=manifest
+                )
+                snap = agent.snapshot.build_snapshot(
+                    placeholder, manifest, mode="ranked",
+                    agent_version=AGENT_VERSION, delta=None,
+                    computed_at=placeholder.computed_at,
+                    awaiting_engine=True,
+                )
+            _write_text_atomic(config.report_path, html)
+            agent.snapshot.write(config.report_path, snap)
+            if last_response is not None:
+                agent.notify.record_score(
+                    agent.notify.state_path_for(config.report_path),
+                    last_response.score.total, manifest.scenario_version)
+            _sync_desktop_copies(config)
+        except Exception as e:  # noqa: BLE001
+            print(f"WARNING: failed to render/write report: {e}", file=sys.stderr)
+
+        if delta:
+            agent.notify.announce(
+                delta, last_response.score.total, title=_theme_title(manifest),
+                enabled=config.notifications,
+            )
+
+        if run_over:
+            break
+
+        interval = config.checkin_interval_s
+        if last_response is not None:
+            nxt = last_response.next_checkin_s
+            if isinstance(nxt, (int, float)) and not isinstance(nxt, bool) and nxt > 0:
+                interval = nxt
+        if run_finished:
+            interval = max(interval, 60)
+        time.sleep(interval)

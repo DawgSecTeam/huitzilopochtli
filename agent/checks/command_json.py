@@ -1,17 +1,15 @@
 """`command_json` check type (Linux/POSIX). See architecture.md §9.2.
 
-collect_params: {"script": str (POSIX sh), "timeout_s": number (optional,
-overrides the spec timeout for the subprocess ceiling)}.
-Evidence.raw shape: {"data": <parsed JSON or None>, "text": str (stdout)}.
-
-The POSIX counterpart to powershell_json: the escape hatch for evidence
-with no first-class check type (live firewall state, sockets, sysctls).
-The script MUST be read-only and MUST emit a single JSON document on
-stdout; anything else is ERROR evidence (fails closed at scoring).
-Params are signed-manifest operator input (§16); the adversary allowlist
-has no path here (§2.7).
+The POSIX counterpart to powershell_json: the escape hatch for evidence with
+no first-class check type. The script MUST be read-only and MUST emit a single
+JSON document on stdout; anything else is ERROR evidence (fails closed at
+scoring). Params are signed-manifest operator input (§16); the adversary
+allowlist has no path here (§2.7). Evidence.raw: {"data", "text"}.
 """
 import json
+import math
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -38,23 +36,43 @@ class CommandJsonCheck(Check):
             timeout = float(spec.collect_params.get("timeout_s", spec.timeout_s))
         except (TypeError, ValueError):
             return self._error(spec, "collect_params has non-numeric 'timeout_s'")
+        if not math.isfinite(timeout) or timeout <= 0:
+            return self._error(spec, "collect_params has non-positive 'timeout_s'")
 
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 ["/bin/sh", "-c", script],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=max(timeout, 5.0),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace",
+                start_new_session=True,
             )
-        except subprocess.TimeoutExpired:
-            return self._error(spec, f"script exceeded {timeout}s")
         except OSError as exc:
             return self._error(spec, f"could not run /bin/sh: {exc}")
 
-        out = (proc.stdout or "").strip()
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+            return Evidence(
+                check_id=spec.id,
+                check_type=self.type_key,
+                host_id=spec.host_id,
+                status=CollectorStatus.TIMEOUT,
+                raw={"data": None, "text": None},
+                reason=f"script exceeded {timeout}s",
+                collected_monotonic=time.monotonic(),
+                collected_wall_claim=time.time(),
+            )
+
+        out = (stdout or "").strip()
         if proc.returncode != 0 and not out:
             return self._error(
                 spec, f"script exited {proc.returncode}: "
-                      f"{(proc.stderr or '').strip()[:200]}"
+                      f"{(stderr or '').strip()[:200]}"
             )
         if not out:
             return self._error(spec, "script produced no output")

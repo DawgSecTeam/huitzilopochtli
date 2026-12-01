@@ -1,9 +1,8 @@
 """`huitz join` — bind a ranked competition box to a player slot.
 
-The box image carries a signed ranked manifest and no enrollment token. The
-player gets a one-time code from the competition site; this command signs a
-/join request with the box key and starts the ranked agent unit.
-"""
+The box image carries a signed ranked manifest and no enrollment token; with
+the player's one-time code this signs a /join request and starts the ranked
+agent unit."""
 import base64
 import json
 import os
@@ -64,8 +63,8 @@ def _post_join(engine_url: str, body: dict, private_key: bytes,
     raise JoinError(last or "join failed")
 
 def _start_agent() -> None:
-    """Start the ranked agent after a successful join (systemd unit; on
-    Windows, enable+run the shipped disabled scheduled task).
+    """Start the ranked agent after a successful join (systemd unit; Windows:
+    enable+run the shipped scheduled task).
 
     A failed start is a failed join: bound-but-never-checking-in is worse."""
     if os.name == "nt":
@@ -94,6 +93,21 @@ def _start_agent() -> None:
                 last = (proc.stderr or proc.stdout or "").strip()[:300]
             except Exception as exc:
                 last = str(exc)[:300]
+        try:
+            subprocess.run(
+                ["rc-update", "add", "huitzilopochtli-agent", "default"],
+                capture_output=True, text=True, timeout=20, check=False)
+            proc = subprocess.run(
+                ["rc-service", "huitzilopochtli-agent", "start"],
+                capture_output=True, text=True, timeout=20)
+            if proc.returncode == 0:
+                return
+            rc_err = (proc.stderr or proc.stdout or "").strip()[:300]
+            if rc_err:
+                last = last or rc_err
+        except Exception as exc:
+            if not last:
+                last = str(exc)[:300]
         raise JoinError(f"could not start the agent service: {last}")
 
 def join(config_path: str, code: str, start_service: bool = True) -> dict:
@@ -106,9 +120,9 @@ def join(config_path: str, code: str, start_service: bool = True) -> dict:
         raise JoinError(f"cannot load agent config {config_path!r}: {exc}") from exc
     if config.mode.value != "ranked":
         raise JoinError("this box is not a ranked competition box")
-    import agent.__main__ as agent_main
+    import agent.manifest
     try:
-        manifest = agent_main._load_manifest(
+        manifest = agent.manifest.load_manifest(
             config.manifest_path, config.authoring_public_key_path,
             allow_unsigned=config.allow_unsigned_manifest)
     except (OSError, ValueError) as exc:

@@ -67,7 +67,6 @@ def test_load_spec_ranked(tmp_path):
 
 
 def test_mode_is_read_from_scenario_not_spec(tmp_path):
-    # If the spec tried to override mode it couldn't; mode lives in the scenario.
     spec = load_spec(str(_write_box(tmp_path)))
     assert spec.scenario["scenario"]["mode"] == spec.mode
 
@@ -90,7 +89,7 @@ def test_relative_paths_resolve_against_spec_dir(tmp_path):
     sc.write_text(HONOR_SCENARIO)
     nc = sub / "nakon-config.json"
     nc.write_text(json.dumps(NAKON_CONFIG))
-    spec = tmp_path / "box.yaml"  # spec in parent dir, refs in subdir
+    spec = tmp_path / "box.yaml"
     spec.write_text("scenario: deep/scenario.yaml\nnakon_config: deep/nakon-config.json\n")
     loaded = load_spec(str(spec))
     assert os.path.isabs(loaded.scenario_path)
@@ -126,7 +125,7 @@ def test_bad_mode_rejected(tmp_path):
 
 
 def test_ranked_without_engine_url_rejected(tmp_path):
-    bad = HONOR_SCENARIO.replace("mode: honor", "mode: ranked")  # no engine_url
+    bad = HONOR_SCENARIO.replace("mode: honor", "mode: ranked")
     spec = _write_box(tmp_path, bad)
     with pytest.raises(ValueError, match="engine_url"):
         load_spec(str(spec))
@@ -149,8 +148,6 @@ def test_top_level_must_be_mapping(tmp_path):
     with pytest.raises(ValueError, match="mapping"):
         load_spec(str(spec))
 
-
-# --- deployment facts come from the invocation, not the committed spec -----
 
 @pytest.fixture(autouse=True)
 def _pool_env(monkeypatch):
@@ -201,7 +198,6 @@ def test_provider_flags_override_the_spec():
         spec, _args(provider_host="192.0.2.55", provider_password="s3cret"))
     assert spec.provider["host"] == "192.0.2.55"
     assert spec.provider["password"] == "s3cret"
-    # the spec's own user survives when no flag/env overrides it
     assert spec.provider["user"] == load_spec(_box_with_ranked()).provider["user"]
 
 

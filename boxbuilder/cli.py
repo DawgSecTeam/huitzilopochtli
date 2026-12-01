@@ -436,7 +436,7 @@ def build_parser() -> argparse.ArgumentParser:
                                     "ranked also wires the engine")
     _add_spec_inputs(p_install)
     p_install.add_argument("--out", help="artifacts dir (default: ./artifacts)")
-    p_install.add_argument("--init", choices=("systemd", "openrc", "none"),
+    p_install.add_argument("--init", choices=("systemd", "openrc", "windows", "none"),
                            help="init system (default: auto-detect)")
     p_install.add_argument("--admin-token", help="engine admin token "
                            "(default: $HUITZILOPOCHTLI_ADMIN_TOKEN; required for ranked)")
@@ -460,7 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--out", help="artifacts output dir (default: ./artifacts)")
     p_build.add_argument("--from-step", choices=_STEPS, default="compile",
                          help="resume from this step (default: compile)")
-    p_build.add_argument("--init", choices=("systemd", "openrc", "none"),
+    p_build.add_argument("--init", choices=("systemd", "openrc", "windows", "none"),
                          help="init system (default: auto-detect)")
     p_build.add_argument("--admin-token", help="engine admin token "
                            "(default: $HUITZILOPOCHTLI_ADMIN_TOKEN; required for ranked)")

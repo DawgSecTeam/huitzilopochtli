@@ -63,13 +63,11 @@ def test_determinism_same_event_fires_at_same_threshold_across_stores(make_store
     for _ in range(2):
         store = make_store()
 
-        # Not yet due.
         directives = due_directives(store, box_id, SECRET, POOL, T0,
                                      received_at=fire_time - 1)
         assert directives == []
         assert store.get_issued_event_ids(box_id) == set()
 
-        # Due now.
         directives = due_directives(store, box_id, SECRET, POOL, T0,
                                      received_at=fire_time)
         assert len(directives) == 1
@@ -84,7 +82,7 @@ def test_future_event_is_withheld_and_not_logged(make_store):
     store = make_store()
     box_id = "box-beta"
     fire_time = _expected_fire_time(SECRET, box_id, POOL, T0, index=0)
-    assert fire_time > T0  # window_s starts at 100, so always in the future of t0
+    assert fire_time > T0
 
     directives = due_directives(store, box_id, SECRET, POOL, T0,
                                  received_at=T0)
@@ -109,7 +107,6 @@ def test_fired_event_is_not_reissued_later(make_store):
     second = due_directives(store, box_id, SECRET, POOL, T0,
                              received_at=much_later)
     assert second == []
-    # Still recorded as issued -- not forgotten.
     assert store.get_issued_event_ids(box_id) == {"e0"}
 
 
@@ -125,9 +122,6 @@ def test_schedule_is_per_box_not_global(make_store):
 
     assert fire_a != fire_b
 
-    # Cross-check against the real due_directives behavior: box-one should
-    # be due at fire_a but box-two (fresh store) should not yet be due at
-    # that same received_at, since its own derived fire time differs.
     store_a = make_store()
     store_b = make_store()
 
@@ -136,8 +130,6 @@ def test_schedule_is_per_box_not_global(make_store):
     assert len(directives_a) == 1
 
     later_of_the_two_only_a = min(fire_a, fire_b) if fire_a != fire_b else fire_a
-    # Use whichever timestamp is strictly before box-two's own fire time to
-    # prove box-two's schedule doesn't fire in lockstep with box-one's.
     if fire_a < fire_b:
         directives_b = due_directives(store_b, "box-two", SECRET, wide_pool, T0,
                                        received_at=fire_a)
@@ -155,7 +147,6 @@ def test_event_ids_are_stable_and_distinct_across_pool(make_store):
         {"action": "action_one", "window_s": (1, 2), "params": {}},
         {"action": "action_two", "window_s": (1, 2), "params": {}},
     ]
-    # received_at far beyond t0 + max possible offset so all three fire.
     directives = due_directives(store, box_id, SECRET, pool, T0,
                                  received_at=T0 + 1000)
 
@@ -169,7 +160,6 @@ def test_event_ids_are_stable_and_distinct_across_pool(make_store):
 
     assert store.get_issued_event_ids(box_id) == {"e0", "e1", "e2"}
 
-    # Re-running against the same pool/box must not re-issue or collide ids.
     directives_again = due_directives(store, box_id, SECRET, pool, T0,
                                        received_at=T0 + 2000)
     assert directives_again == []
@@ -188,8 +178,6 @@ def test_fire_time_is_stable_when_other_events_are_added_or_reordered(make_store
     after_insert = _expected_fire_time(SECRET, "box-a", [newcomer, existing], T0, 1)
     assert alone == after_insert
 
-    # And the real oracle agrees: just before `alone`, nothing for e-existing;
-    # at `alone`, it fires -- with the newcomer listed first.
     store = make_store()
     pool = [dict(newcomer, window_s=(10_000, 10_001)), existing]
     assert due_directives(store, "box-a", SECRET, pool, T0, alone - 0.01) == []

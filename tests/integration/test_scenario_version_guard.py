@@ -145,7 +145,7 @@ def test_form_create_stale_version_is_refused(tmp_path):
         cookie = _login(port)
         status, page, _ = _req(port, "GET", "/admin/competitions/new",
                                headers={"Cookie": cookie})
-        assert 'value="Guarded|2"' in page and ">Guarded</option>" in page
+        assert 'value="Guarded|2"' in page and "Guarded</span>" in page
         csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
         status, page, _ = _req(
             port, "POST", "/admin/competitions/new",
@@ -170,14 +170,13 @@ def _comp_pinned_to_v1(tmp_path, port, slug):
     status, body, _ = _create_comp(port, slug, version=1)
     assert status == 200, body
     comp_id = json.loads(body)["id"]
-    # Go live and end while the scenario is still current at v1.
     status, page, _ = _req(port, "POST",
                            f"/admin/api/competitions/{comp_id}/start", {}, ADMIN)
     assert status == 200, page
     status, page, _ = _req(port, "POST",
                            f"/admin/api/competitions/{comp_id}/end", {}, ADMIN)
     assert status == 200 and '"status": "ended"' in page, page
-    _write_scenario(boxes, "Guarded", 2)  # the author bumps the version
+    _write_scenario(boxes, "Guarded", 2)
     return proc, comp_id, None
 
 
@@ -188,7 +187,6 @@ def test_rerun_refused_after_scenario_bump(tmp_path):
         status, _b, _h = _req(port, "POST",
                               f"/admin/api/competitions/{comp_id}/end", {}, ADMIN)
         assert status in (200, 303)
-        # Token-auth path: 409 JSON naming the migration.
         status, page, _ = _req(port, "POST",
                                f"/admin/api/competitions/{comp_id}/rerun",
                                {}, ADMIN)

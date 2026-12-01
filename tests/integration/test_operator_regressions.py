@@ -1,21 +1,14 @@
-"""Regression tests for four operator-facing defects found in the live UI.
-
-1. Seat math for disqualified players. First fix (2026-11-06) freed the
-   seat because disqualify released the VM; the boss directive of
-   2026-11-08 (§7.1) supersedes it: disqualified players keep playing
-   their full clock, so they keep their box AND seat, and only Remove
-   frees both. The test below pins the directive.
-2. Reissuing a join code cleared ``claim_error``, so the roster stopped
-   explaining why the claim kept failing while it still was failing.
-3. A disqualified roster row rendered no actions at all; the row now
-   offers Reinstate (the run is still alive) and Remove, the one verb
-   that releases the box and frees the name.
-4. "migrate the competition" named a verb that does not exist; the stale-
-   version refusals must name the real exit (discard and recreate from the
-   current scenario via the admin console's New competition page).
-
-Run: /usr/bin/python3 -m pytest tests/integration/test_operator_regressions.py -q
-"""
+"""Regression tests for four operator-facing defects found in the live UI. 1. Seat math for
+disqualified players. First fix (2026-11-06) freed the seat because disqualify released
+the VM; the boss directive of 2026-11-08 (§7.1) supersedes it: disqualified players keep
+playing their full clock, so they keep their box AND seat, and only Remove frees both.
+The test below pins the directive. 2. Reissuing a join code cleared ``claim_error``, so
+the roster stopped explaining why the claim kept failing while it still was failing. 3.
+A disqualified roster row rendered no actions at all; the row now offers Reinstate (the
+run is still alive) and Remove, the one verb that releases the box and frees the name.
+4. "migrate the competition" named a verb that does not exist; the stale- version
+refusals must name the real exit (discard and recreate from the current scenario via the
+admin console's New competition page)."""
 import http.client
 import json
 import os
@@ -83,7 +76,7 @@ def _launch(tmp_path):
     env = dict(os.environ)
     for key in ("HUITZILOPOCHTLI_WORKSHOP_URL", "HUITZILOPOCHTLI_WORKSHOP_SECRET",
                 "HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD"):
-        env.pop(key, None)  # no portal: joins leave the player invited + claim_error
+        env.pop(key, None)
     env.update({
         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
         "HUITZILOPOCHTLI_PORT": str(port),
@@ -159,9 +152,6 @@ def _bind_box(db_path, player_id):
     conn.close()
 
 
-# --- defect 1 (§7.1 directive): DQ keeps seat+box; Remove frees them ------
-
-
 def test_disqualified_player_keeps_the_seat_until_removed(tmp_path):
     """§7.1 (boss directive): the disqualified keep playing the normal time,
     so their seat -- a box handed out -- stays theirs. The count frees only
@@ -174,7 +164,6 @@ def test_disqualified_player_keeps_the_seat_until_removed(tmp_path):
         assert _join(port, "Ada")[0] == 303
         assert _join(port, "Bob")[0] == 303
 
-        # Full: a third join is refused while both slots are occupied.
         status, body, _ = _join(port, "Eve")
         assert status == 400 and "full" in body.lower(), (status, body[:300])
 
@@ -182,9 +171,6 @@ def test_disqualified_player_keeps_the_seat_until_removed(tmp_path):
         assert data["competition"]["player_count"] == 2
         ada = next(p for p in data["players"] if p["name"] == "Ada")
 
-        # §7.1 governs a seat with a box and a clock: give Ada her run
-        # before the DQ (a boxless seat is refused -- the UI never offers
-        # the verb for one, and reinstating it used to fabricate a run).
         _bind_box(tmp_path / "engine.db", ada["player_id"])
 
         status, body, _ = _req(port, "POST",
@@ -192,7 +178,6 @@ def test_disqualified_player_keeps_the_seat_until_removed(tmp_path):
                                {}, auth)
         assert status == 200, body
 
-        # The run keeps its seat: Ada still holds her box and clock.
         data = _api_players(port, auth, comp_id)
         assert data["competition"]["player_count"] == 2, (
             "a disqualified run that keeps playing keeps its seat")
@@ -200,24 +185,19 @@ def test_disqualified_player_keeps_the_seat_until_removed(tmp_path):
         assert status == 400 and "full" in body.lower(), (
             "the seat Ada keeps playing on must not be double-booked")
 
-        # Roster: the row wears the Disqualified badge, offers Reinstate
-        # and Remove, and never a second Disqualify.
         cookie = _admin_login(port)
-        status, roster, _ = _req(port, "GET", f"/admin/competitions/{comp_id}",
+        status, roster, _ = _req(port, "GET", f"/admin/competitions/{comp_id}/teams",
                                  headers={"Cookie": cookie})
         assert status == 200
         assert "Ada" in roster
         assert 'data-tip="Disqualified"' in roster
-        assert f'action="/admin/players/{ada["player_id"]}/reinstate"' in roster
-        assert f'action="/admin/players/{ada["player_id"]}/remove"' in roster
+        assert f'action="/admin/players/{ada["player_id"]}/reinstate?tab=teams"' in roster
+        assert f'action="/admin/players/{ada["player_id"]}/remove?tab=teams"' in roster
         assert f'/admin/players/{ada["player_id"]}/disqualify' not in roster
-        # A live row still gets its normal action set (Bob never claimed a
-        # box -- no portal -- so he is invited and offers Reissue/Remove).
         bob = next(p for p in _api_players(port, auth, comp_id)["players"]
                    if p["name"] == "Bob")
         assert f'/admin/players/{bob["player_id"]}/reissue' in roster
 
-        # Reinstate puts Ada back on the board with the same box.
         status, body, _ = _req(port, "POST",
                                f"/admin/players/{ada['player_id']}/reinstate",
                                {}, auth)
@@ -226,7 +206,6 @@ def test_disqualified_player_keeps_the_seat_until_removed(tmp_path):
                    if p["name"] == "Ada")
         assert ada["status"] == "running"
 
-        # Remove is the exit that frees the seat (and the box).
         status, body, _ = _req(port, "POST",
                                f"/admin/players/{ada['player_id']}/remove",
                                {}, auth)
@@ -245,9 +224,6 @@ def test_disqualified_player_keeps_the_seat_until_removed(tmp_path):
             proc.kill()
 
 
-# --- defect 2: reissue must keep the claim_error visible ----------------------
-
-
 def _claim_error(db_path, player_id):
     conn = sqlite3.connect(str(db_path), timeout=10)
     try:
@@ -264,7 +240,6 @@ def test_reissue_keeps_the_claim_error_visible(tmp_path):
     try:
         auth, comp_id = _live_comp(port, max_players=8)
 
-        # No portal is configured, so the claim fails and records why.
         assert _join(port, "Ada")[0] == 303
         data = _api_players(port, auth, comp_id)
         ada = next(p for p in data["players"] if p["name"] == "Ada")
@@ -279,15 +254,13 @@ def test_reissue_keeps_the_claim_error_visible(tmp_path):
         assert status == 200, body
         assert json.loads(body)["ok"] is True
 
-        # The claim failure is still on the record next to the new code.
         kept = _claim_error(tmp_path / "engine.db", ada["player_id"])
         assert kept == first_error, (
             "reissue must keep the claim_error that explains the still-live "
             f"failure; was {first_error!r}, now {kept!r}")
 
-        # And the roster row still explains the failure.
         cookie = _admin_login(port)
-        status, roster, _ = _req(port, "GET", f"/admin/competitions/{comp_id}",
+        status, roster, _ = _req(port, "GET", f"/admin/competitions/{comp_id}/teams",
                                  headers={"Cookie": cookie})
         assert status == 200
         assert "Ada" in roster
@@ -301,9 +274,6 @@ def test_reissue_keeps_the_claim_error_visible(tmp_path):
             proc.kill()
 
 
-# --- defect 3: disqualified row -> Remove works over HTTP ---------------------
-
-
 def test_remove_a_disqualified_player_from_the_roster(tmp_path):
     proc, port = _launch(tmp_path)
     try:
@@ -311,19 +281,16 @@ def test_remove_a_disqualified_player_from_the_roster(tmp_path):
         assert _join(port, "Ada")[0] == 303
         data = _api_players(port, auth, comp_id)
         ada = next(p for p in data["players"] if p["name"] == "Ada")
-        # DQ is a box-keeping verb: give Ada her run first.
         _bind_box(tmp_path / "engine.db", ada["player_id"])
         assert _req(port, "POST",
                     f"/admin/players/{ada['player_id']}/disqualify",
                     {}, auth)[0] == 200
 
-        # Remove is now offered on the disqualified row and it works: the
-        # tombstone frees the name and the row leaves the rendered roster.
         assert _req(port, "POST",
                     f"/admin/players/{ada['player_id']}/remove",
                     {}, auth)[0] == 200
         cookie = _admin_login(port)
-        status, roster, _ = _req(port, "GET", f"/admin/competitions/{comp_id}",
+        status, roster, _ = _req(port, "GET", f"/admin/competitions/{comp_id}/teams",
                                  headers={"Cookie": cookie})
         assert status == 200 and "Ada" not in roster
         assert _join(port, "Ada")[0] == 303, (
@@ -335,8 +302,6 @@ def test_remove_a_disqualified_player_from_the_roster(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
 
-
-# --- defect 4: stale-version refusals name the real exit ----------------------
 
 _GONE = ("migrate the competition", "migrate this competition")
 
@@ -352,7 +317,6 @@ def test_stale_form_submission_names_discard_and_recreate(tmp_path):
                                headers={"Cookie": cookie})
         assert status == 200
         csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-        # Bump the box to v2 so the form's pinned v1 option goes stale.
         box = tmp_path / "boxes" / "opreg-box" / "scenario.yaml"
         box.write_text(_SCENARIO_YAML.replace("version: 1", "version: 2"))
         status, page, _ = _req(
@@ -362,7 +326,7 @@ def test_stale_form_submission_names_discard_and_recreate(tmp_path):
                                     "duration_min": "60"}),
             {"Cookie": cookie,
              "Content-Type": "application/x-www-form-urlencoded"})
-        assert status == 400, page[:300]  # error re-render of the form
+        assert status == 400, page[:300]
         assert "not current" in page, page[:400]
         assert "v2" in page
         for verb in _GONE:

@@ -48,7 +48,7 @@ skips unless the suite runs as root.
 | Engine resilience | `test_ranked_resilience.py`, `test_ranked_loopback.py` | Scores/seq/T0 survive restart; verify-gate 503 backpressure and retry convergence; token-enroll race has exactly one winner |
 | Multiple live competitions | `test_multi_competition.py`, `test_claims.py`, `test_competition.py`, `test_admin_scenarios.py`, `test_store.py` | Two to N competitions live at once: independent boards and pools, per-competition provisioning locks, warm-job cap/queue, sweeper failure isolation and auto-end, teardown that never touches a sibling slug's clones, join-code uniqueness across competitions, a live-pinned version surviving a bump, and `/leaderboard` ambiguity |
 | Competition domain | `test_competition.py` | Join/run clock/max players/expiry, one live slot per player, leave forfeit, ended-only delete, active-name block, removed-name reuse, service rows, shared rank for equal totals |
-| Claims and pools | `test_claims.py` | Per-competition `ensure_pool` (provision/reuse/template mismatch/409/recovery/missing block), prebind-disabled fallback, ticket polling, backoff, code rotation, cleanup own vs legacy pool, missing-config clone sweep, delete-404 success, pin retention while a destroy is pending, codes never exposed |
+| Claims and pools | `test_claims.py` | Per-competition `ensure_pool` (provision/reuse/template mismatch/409/recovery/missing block), prebind-disabled fallback, ticket polling, backoff, code rotation, cleanup own vs legacy pool, missing-config clone sweep, delete-404 success, pin retention while a destroy is pending, codes never exposed; multi-entry pre-deploy warms **every** lineup pool under its own name, and a legacy-named pool (pre-fix warm) is still recognised and torn down rather than orphaned |
 | Competition HTTP/UI | `test_competition_http.py`, `test_competition_admin_ui.py`, `test_web_pages.py`, `test_admin_scenarios.py` | Public join → signed `/join` → check-in → leaderboard → admin End over real HTTP; Basic login + CSRF; page polling/theme/gating; boxes-only scenario picker (engine parses boxes/*/scenario.yaml; versions never rendered, non-current refused) |
 | Reports and CLI | `test_reporter.py`, `test_huitz_cli.py`, `test_join_start.py`, `test_win_join_launcher.py` | Hardening/service split, event clock + position, 10-tick service strip, `huitz join` starts the unit on POSIX and Windows, and the Windows desktop joiner: UAC-then-prompt flow, code normalization identical to the engine's, delegation to `agent.join` (never a second implementation), the no-tkinter and declined-consent fallbacks |
 | Deployment guard | `test_deploy_guard.py` | A live competition refuses a deploy unless `HUITZ_DEPLOY_FORCE=1`; malformed health reads as zero |
@@ -116,7 +116,13 @@ These describe the code as it stands; each maps to current behavior.
 10. **`scores` is keyed by `box_id` alone**, so one scenario per box. A box
     that needs two rubrics needs a schema change.
 11. **No long-duration or scale soak.** Live runs have covered small fields for
-    minutes to a couple of hours; nothing pins dozens of boxes for hours.
+    minutes to a couple of hours; nothing pins dozens of boxes for hours. The
+    2026-11-29 run (two concurrent competitions, 11 boxes, one Linux+Windows
+    lineup, a 4-vCPU engine) kept the engine I/O-bound: check-in verification
+    occasionally exceeded the agent's old 10 s timeout, so boxes queued
+    bundles and scores lagged minutes behind (the timeout is now 30 s); page
+    renders under load took several seconds. Size the engine VM and treat
+    `HUITZILOPOCHTLI_MAX_VERIFY` as the tuning knob for bigger fields.
 
 ## General-use contracts pinned by `tests/integration/test_ranked_general_use_gaps.py`
 

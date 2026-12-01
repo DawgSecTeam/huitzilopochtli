@@ -21,9 +21,6 @@ def store():
         pass
 
 
-# --- boxes ------------------------------------------------------------------
-
-
 def test_create_box_get_box_round_trip(store):
     store.create_box("box-1", "pubkey-abc", "scenario-a")
     rec = store.get_box("box-1")
@@ -57,13 +54,9 @@ def test_set_t0_if_unset_does_not_overwrite(store):
     rec = store.get_box("box-1")
     assert rec.t0 == 100.0
 
-    # Second call with a different value must NOT overwrite the first.
     store.set_t0_if_unset("box-1", 200.0)
     rec = store.get_box("box-1")
     assert rec.t0 == 100.0
-
-
-# --- checkins -----------------------------------------------------------
 
 
 def test_save_checkin_inserts_audit_row(store):
@@ -94,9 +87,6 @@ def test_save_checkin_multiple_seqs(store):
     assert seqs == [1, 2]
 
 
-# --- scores / leaderboard ----------------------------------------------
-
-
 def test_upsert_score_insert_and_update(store):
     store.upsert_score("box-1", "scenario-a", 50)
     scores = store.get_scores("scenario-a")
@@ -104,7 +94,6 @@ def test_upsert_score_insert_and_update(store):
     assert scores[0].box_id == "box-1"
     assert scores[0].total == 50
 
-    # Update same box's score: should not create a duplicate row.
     store.upsert_score("box-1", "scenario-a", 75)
     scores = store.get_scores("scenario-a")
     assert len(scores) == 1
@@ -121,18 +110,14 @@ def test_get_scores_ordering_descending(store):
     assert [s.total for s in scores] == [90, 50, 10]
 
 
-def test_get_scores_ties_break_deterministically_by_updated_at_then_box_id(store):
-    # BUG-E4: ORDER BY total DESC alone left tied totals in unspecified order.
-    # Ties must now break by earliest updated_at, then box_id, so the
-    # leaderboard is reproducible across runs/DB vacuums.
-    # Insert so that box_id ascending != updated_at ascending, to prove BOTH
-    # tiebreak keys are exercised and neither dominates incorrectly.
-    store.upsert_score("box-b", "scenario-a", 50)   # updated_at ~ t0
-    store.upsert_score("box-a", "scenario-a", 50)   # updated_at ~ t0 + tiny
-    store.upsert_score("box-c", "scenario-a", 50)   # updated_at ~ t0 + 2 tiny
+def test_get_scores_ties_break_deterministically_by_updated_at_then_box_id(store, monkeypatch):
+    timestamps = iter([100.0, 200.0, 200.0])
+    monkeypatch.setattr("time.time", lambda: next(timestamps))
+    store.upsert_score("box-b", "scenario-a", 50)
+    store.upsert_score("box-a", "scenario-a", 50)
+    store.upsert_score("box-c", "scenario-a", 50)
 
     scores = store.get_scores("scenario-a")
-    # All tied on total; earliest updated_at first -> box-b (inserted first).
     assert [s.box_id for s in scores] == ["box-b", "box-a", "box-c"]
     assert [s.total for s in scores] == [50, 50, 50]
 
@@ -148,9 +133,6 @@ def test_get_scores_scoped_to_scenario(store):
 
 def test_get_scores_empty_scenario(store):
     assert store.get_scores("no-such-scenario") == []
-
-
-# --- sla_state ------------------------------------------------------------
 
 
 def test_get_sla_state_unknown_returns_none(store):
@@ -216,14 +198,7 @@ def test_save_sla_state_distinct_check_ids_coexist(store):
     assert store.get_sla_state("box-1", "check-b") == rec_b
 
 
-# --- update_sla_atomic: no lost updates under concurrency (BUG-E3) ----------
-
-
 def test_update_sla_atomic_concurrent_increments_all_land(store):
-    # BUG-E3: the old get_sla_state -> mutate -> save_sla_state sequence held no
-    # lock across the read-modify-write, so N concurrent updaters each read the
-    # same base value and the last writer clobbered the rest. update_sla_atomic
-    # holds the lock for the whole RMW, so every increment must land.
     store.save_sla_state(SlaStateRecord("box-1", "check-a", "UP", 0, 0, 0.0, 0))
     barrier = threading.Barrier(20)
 
@@ -254,7 +229,6 @@ def test_update_sla_atomic_concurrent_increments_all_land(store):
 
 
 def test_update_sla_atomic_first_observation_initializes(store):
-    # apply_fn receives None for a first-ever (box, check_id) observation.
     seen = []
     def bump(rec):
         seen.append(rec)
@@ -296,9 +270,6 @@ def test_sla_history_round_trips_through_save(store):
     assert fetched.history == ["DOWN", "UP"]
 
 
-# --- adversary_log --------------------------------------------------------
-
-
 def test_get_issued_event_ids_empty(store):
     assert store.get_issued_event_ids("box-1") == set()
 
@@ -316,9 +287,6 @@ def test_log_adversary_event_multiple_per_box(store):
 
     assert store.get_issued_event_ids("box-1") == {"evt-1", "evt-2"}
     assert store.get_issued_event_ids("box-2") == {"evt-3"}
-
-
-# --- enrollment_tokens ------------------------------------------------------
 
 
 def test_get_token_unknown_returns_none(store):
@@ -344,9 +312,6 @@ def test_consume_token_sets_consumed_at(store):
     assert tok["consumed_at"] > 0
 
 
-# --- scenarios ---------------------------------------------------------------
-
-
 def test_get_scenario_unknown_returns_none(store):
     assert store.get_scenario("no-such-scenario", 1) is None
 
@@ -363,7 +328,6 @@ def test_save_scenario_get_scenario_round_trip(store):
         "pool_json": '{"template_vm_id": 183}',
     }
     assert scen["uploaded_at"] > 0
-    # A record without a pool block round-trips as None (legacy rows).
     store.save_scenario("scenario-b", 1, '{"v": 1}', '{"a": 1}')
     assert store.get_scenario("scenario-b", 1)["pool_json"] is None
 
@@ -380,9 +344,6 @@ def test_save_scenario_updates_not_duplicates(store):
         "SELECT COUNT(*) as c FROM scenarios WHERE scenario_name = ?", ("scenario-a",)
     )
     assert cur.fetchone()["c"] == 1
-
-
-# --- engine_meta ---------------------------------------------------------
 
 
 def test_get_meta_unknown_returns_none(store):
@@ -405,9 +366,6 @@ def test_set_meta_updates_not_duplicates(store):
     assert cur.fetchone()["c"] == 1
 
 
-# --- concurrency smoke test ------------------------------------------------
-
-
 def test_concurrent_upsert_score_no_deadlock_no_lost_writes(store):
     n_workers = 8
 
@@ -426,8 +384,6 @@ def test_concurrent_upsert_score_no_deadlock_no_lost_writes(store):
     for i in range(n_workers):
         assert by_box[f"box-{i}"] == i * 10
 
-
-# --- 1.0: DB permissions, migrations, versioned scenarios -------------------
 
 def test_database_file_is_private(tmp_path):
     import os
@@ -490,8 +446,6 @@ def test_pre_box_released_players_table_is_migrated_in_place(tmp_path):
     import sqlite3
     path = str(tmp_path / "old-players.db")
     conn = sqlite3.connect(path)
-    # The 1.1 players table exactly as it shipped (before box_released_at):
-    # the migration must add the new column and keep reading the row.
     conn.executescript("""
         CREATE TABLE players (
             player_id TEXT PRIMARY KEY,
@@ -521,7 +475,7 @@ def test_pre_box_released_players_table_is_migrated_in_place(tmp_path):
 
     store = Store(path)
     player = store.get_player("p1")
-    assert player.box_released_at is None  # migrated column reads NULL
+    assert player.box_released_at is None
     store.release_player_box("p1", now=123.0)
     assert store.get_player("p1").box_released_at == 123.0
 
@@ -530,9 +484,6 @@ def test_pre_teams_players_table_is_migrated_in_place(tmp_path):
     import sqlite3
     path = str(tmp_path / "v1_1-players.db")
     conn = sqlite3.connect(path)
-    # The 1.1 players table exactly as it shipped (all v1.1 columns present,
-    # no team tokens): the v1.2 step must add the pair + index, keep the row
-    # readable, and let the seat lazily collect its team link.
     conn.executescript("""
         CREATE TABLE players (
             player_id TEXT PRIMARY KEY,
@@ -570,7 +521,6 @@ def test_pre_teams_players_table_is_migrated_in_place(tmp_path):
     player = store.get_player("p1")
     assert player.team_token_hash is None and player.team_token_plain is None
     assert store.list_team_members("p1") == []
-    # team_members auto-creates; a seat keeps working end-to-end:
     assert store.add_team_member("p1", "bob")
     assert [h for h, _ in store.list_team_members("p1")] == ["bob"]
     from engine import competition as comp_mod
@@ -589,10 +539,6 @@ def test_pre_multibox_rows_are_backfilled_in_place(tmp_path):
     import sqlite3
     path = str(tmp_path / "pre-multibox.db")
     conn = sqlite3.connect(path)
-    # The full v1.1 shape the migration chain would leave before v1.2: SCHEMA
-    # minus the three new tables, players WITH the v1.1 columns but without
-    # the team pair. Building it raw (not via Store) keeps the new tables
-    # absent so _migrate_schema's backfill is the thing under test.
     conn.executescript("""
         CREATE TABLE competitions (
             id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE,
@@ -635,7 +581,6 @@ def test_pre_multibox_rows_are_backfilled_in_place(tmp_path):
     conn.close()
 
     store = Store(path)
-    # Exactly one backfilled row in each new table, equal to the mirror.
     assert store.get_competition_scenarios("c1") == [("BoxA", 7)]
     slots = store.list_run_slots("p1")
     assert len(slots) == 1
@@ -645,13 +590,11 @@ def test_pre_multibox_rows_are_backfilled_in_place(tmp_path):
     assert slots[0].bound_at == 102.0
     assert store.list_competition_pools("c1") == [("BoxA", "CODE1",
                                                    "huitz-ranked-solo")]
-    # The mirrors did not move.
     comp = store.get_competition("c1")
     assert (comp.scenario_name, comp.scenario_version) == ("BoxA", 7)
     assert (comp.workshop_pool_code, comp.workshop_pool_name) == (
         "CODE1", "huitz-ranked-solo")
     assert store.get_player("p1").box_id == "bA1"
-    # Idempotent: reopening the migrated DB adds nothing.
     again = Store(path)
     assert again.get_competition_scenarios("c1") == [("BoxA", 7)]
     assert len(again.list_run_slots("p1")) == 1
@@ -674,9 +617,6 @@ def test_leaderboard_tie_break_uses_first_scored_at(store):
     store._conn.execute("UPDATE scores SET updated_at = 999 WHERE box_id='late'")
     store._conn.commit()
     assert [r.box_id for r in store.get_scores("sc")] == ["early", "late"]
-
-
-# --- multi-competition bookkeeping -------------------------------------------
 
 
 def test_versions_in_use_tracks_only_live_competitions(store):
@@ -703,5 +643,4 @@ def test_join_code_hash_is_unique(store):
     store.create_player("c1", "Ada", "ada", "same-hash", 999.0)
     with pytest.raises(JoinCodeCollision):
         store.create_player("c2", "Bob", "bob", "same-hash", 999.0)
-    # The rejected insert must not have left a slot behind.
     assert store.get_player_by_join_hash("same-hash").display_name == "Ada"

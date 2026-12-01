@@ -21,13 +21,11 @@ class Clock(Protocol):
 def evaluate(evidence: list, rubric: Rubric, clock: Clock) -> ScoreBreakdown:
     """Score point-in-time (non-SLA) rubric entries against collected evidence.
 
-    Awards per category (§10.1): VULN points when matched; PENALTY negative
-    points when the match FAILS; PROHIBITED negative points when it SUCCEEDS
-    (`passed` = "requirement met", so a forbidden match passes=False). Entries
-    with .sla are ignored here — engine/sla.py scores them statefully (§10.3).
-    Missing/ERROR/TIMEOUT evidence scores "not satisfied" in every category:
-    a collector fault is never a confirmed observation; the matcher still
-    runs, only for an informative reason."""
+    VULN points when matched; PENALTY negative when the match FAILS; PROHIBITED
+    negative when it SUCCEEDS (`passed` = "requirement met"). Entries with .sla
+    are ignored — engine/sla.py scores them statefully (§10.3). Missing/ERROR/
+    TIMEOUT evidence scores "not satisfied": a collector fault is never a
+    confirmed observation; the matcher still runs, only for a reason."""
     evidence_by_check_id = {e.check_id: e for e in evidence}
 
     results = []

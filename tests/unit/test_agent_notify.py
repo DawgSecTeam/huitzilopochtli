@@ -15,12 +15,8 @@ from agent import notify
 
 @pytest.fixture
 def state_path(tmp_path):
-    # consume_delta derives the state file from the report path; any temp
-    # report path exercises that derivation.
     return notify.state_path_for(str(tmp_path / "report.html"))
 
-
-# --- baseline diffing (consume_delta) ---------------------------------------
 
 def test_first_run_returns_none_and_baselines(state_path):
     """No baseline yet -> None (silent) but the baseline must be recorded."""
@@ -59,11 +55,11 @@ def test_corrupt_state_file_treated_as_no_baseline(state_path):
 
 def test_malformed_state_fields_treated_as_no_baseline(state_path):
     for bad in (
-        {"total": "50", "scenario_version": "v1"},   # non-int total
-        {"total": True, "scenario_version": "v1"},   # bool is not an int here
-        {"total": 50, "scenario_version": 1.5},      # version must be int|str
-        {"total": 50},                               # missing version
-        [50, "v1"],                                  # wrong container
+        {"total": "50", "scenario_version": "v1"},
+        {"total": True, "scenario_version": "v1"},
+        {"total": 50, "scenario_version": 1.5},
+        {"total": 50},
+        [50, "v1"],
     ):
         with open(state_path, "w", encoding="utf-8") as f:
             json.dump(bad, f)
@@ -71,11 +67,8 @@ def test_malformed_state_fields_treated_as_no_baseline(state_path):
 
 
 def test_int_scenario_version_round_trip(state_path):
-    """The schema's scenario_version is an INT (§6.4) and that is what the
-    agent actually passes (manifest.scenario_version). This used to be
-    rejected as a non-str version, which made the baseline permanently
-    unloadable on real boxes -- every score-change notification silently
-    dead. Regression guard: int versions must round-trip and diff."""
+    """The schema's scenario_version is an INT (§6.4) and that is what the agent actually
+    passes (manifest.scenario_version)."""
     assert notify.consume_delta(state_path, 10, 1) is None
     assert notify.consume_delta(state_path, 30, 1) == 20
     assert notify.consume_delta(state_path, 25, 1) == -5
@@ -87,13 +80,10 @@ def test_unwritable_state_dir_does_not_raise(tmp_path):
     locked.chmod(0o500)
     try:
         state_path = notify.state_path_for(str(locked / "report.html"))
-        # Silent baseline failure, never an exception.
         assert notify.consume_delta(state_path, 50, "v1") is None
     finally:
         locked.chmod(0o700)
 
-
-# --- announce (with shelled-out commands recorded, not run) ------------------
 
 class _Recorder:
     """Stands in for agent.notify._run, recording argv instead of exec'ing."""
@@ -127,7 +117,6 @@ def test_announce_gain_plays_sound_and_toast(monkeypatch, sessions):
 
     play = rec.wavs()[0]
     assert play[-1].startswith("/tmp/huitz-gain-")
-    # play chain drops into the user's live session (sudo -u + session env)
     assert play[:4] == ["sudo", "-u", "sysadmin", "env"]
     assert "XDG_RUNTIME_DIR=/run/user/12345" in play
     assert "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/12345/bus" in play
@@ -159,7 +148,6 @@ def test_announce_extracts_the_embedded_sounds(monkeypatch, sessions):
     captured = []
 
     def rec(cmd, timeout):
-        # Inspect while "playing": the file is removed once playback ends.
         if cmd[-1].endswith(".wav") and not captured:
             with open(cmd[-1], "rb") as f:
                 captured.append((f.read(), os.stat(cmd[-1]).st_mode))
@@ -190,15 +178,15 @@ def test_announce_no_session_still_falls_back_to_root_playback(monkeypatch):
     monkeypatch.setattr(notify, "_live_sessions", lambda: [])
     notify.announce(3, 30, title="T")
     play = rec.wavs()[0]
-    assert play[0] != "sudo"  # no user session to drop into
+    assert play[0] != "sudo"
     assert not any("notify-send" in c for c in rec.calls)
 
 
 def test_announce_all_tools_missing_is_silent(monkeypatch, sessions):
     rec = _Recorder(ok=False)
     monkeypatch.setattr(notify, "_run", rec)
-    notify.announce(-1, 1, title="T")  # must not raise
-    assert rec.calls  # it did try the whole chain
+    notify.announce(-1, 1, title="T")
+    assert rec.calls
 
 
 def test_announce_disabled_or_zero_is_a_noop(monkeypatch, sessions):
@@ -213,7 +201,7 @@ def test_announce_never_raises(monkeypatch, sessions, capsys):
     def explode(cmd, timeout):
         raise RuntimeError("boom")
     monkeypatch.setattr(notify, "_run", explode)
-    notify.announce(5, 55, title="T")  # §9.1: cosmetics must not stall a run
+    notify.announce(5, 55, title="T")
     assert "WARNING" in capsys.readouterr().err
 
 
@@ -221,8 +209,6 @@ def test_copy_fallback_title():
     summary, _, _ = notify._copy(1, 10, "")
     assert summary.startswith("Scoring engine —")
 
-
-# --- _run exit-status semantics (the fallback chains depend on it) -----------
 
 def test_run_true_only_on_zero_exit(monkeypatch):
     from subprocess import CompletedProcess
@@ -249,8 +235,6 @@ def test_paplay_failure_falls_through_to_aplay_chain(monkeypatch):
 
     def fake_run(cmd, timeout, **kwargs):
         seen.append(cmd)
-        # Everything dropped into the user session exits non-zero, as it
-        # does without a live PulseAudio/bus; only root aplay "works".
         return CompletedProcess(args=cmd, returncode=1 if cmd[0] == "sudo" else 0)
 
     monkeypatch.setattr(notify.subprocess, "run", fake_run)
@@ -259,10 +243,9 @@ def test_paplay_failure_falls_through_to_aplay_chain(monkeypatch):
     def player(cmd):
         return next(t for t in cmd if t in ("paplay", "aplay"))
 
-    # user paplay, then user aplay, then root aplay -- every fallback ran.
     assert [player(c) for c in seen] == ["paplay", "aplay", "aplay"]
     assert seen[0][0] == "sudo" and seen[1][0] == "sudo"
-    assert seen[2][0] == "aplay"  # root playback: no sudo prefix
+    assert seen[2][0] == "aplay"
 
 
 def test_sound_file_is_unpredictable_readable_and_removed(monkeypatch):

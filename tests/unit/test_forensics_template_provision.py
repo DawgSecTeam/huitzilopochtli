@@ -1,15 +1,4 @@
-"""Forensics answers-file provisioning: missing dirs, stale images, sudo UX.
-
-Rehearsal (2026-11 range campaign) found three ways real boxes broke the
-forensics flow, all fixed here:
-- the answer file's Desktop home (e.g. /home/stationlead/Desktop) does not
-  exist on the image -> boot writer skipped, and `huitz forensics` died on a
-  raw mkstemp FileNotFoundError;
-- a sealed image shipped the PREVIOUS scenario's blank questions (Harborline
-  clones carried Saltmarsh's file) and both writers kept it forever;
-- a root-owned Desktop made a non-sudo answer a PermissionError traceback
-  instead of the actionable "use sudo" line.
-"""
+"""Forensics answers-file provisioning: missing dirs, stale images, sudo UX."""
 import os
 import stat
 import sys

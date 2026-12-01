@@ -1,10 +1,8 @@
 """`user_group` check type. See architecture.md §9.2.
 
-Evidence.raw shape: {"users": list[str], "group_members": dict[str, list[str]]}.
-
-POSIX parses /etc/passwd and /etc/group directly; Windows (os.name == "nt")
-collects local users and group membership via PowerShell -- the raw shape is
-identical so every user_group matcher works unchanged on both platforms.
+POSIX parses /etc/passwd and /etc/group; Windows collects the same raw shape
+({"users", "group_members"}) via PowerShell, so every user_group matcher works
+unchanged on both platforms.
 """
 import os
 import time
@@ -12,8 +10,9 @@ import time
 from agent.checks.base import Check, register
 from common.schema import CheckSpec, CollectorStatus, Evidence
 
-def _parse_passwd(path="/etc/passwd"):
+def _parse_passwd_with_gids(path="/etc/passwd"):
     users = []
+    primary_gids = {}
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
@@ -22,10 +21,26 @@ def _parse_passwd(path="/etc/passwd"):
             fields = line.split(":")
             if not fields or not fields[0]:
                 continue
-            users.append(fields[0])
+            uname = fields[0]
+            users.append(uname)
+            if len(fields) >= 4 and fields[3].strip().isdigit():
+                gid = int(fields[3].strip())
+                primary_gids.setdefault(gid, []).append(uname)
+    return users, primary_gids
+
+
+def _parse_passwd(path="/etc/passwd"):
+    users, _ = _parse_passwd_with_gids(path)
     return users
 
-def _parse_group(path="/etc/group"):
+
+def _parse_group(path="/etc/group", passwd_path=None):
+    primary_gids = {}
+    if passwd_path:
+        try:
+            _, primary_gids = _parse_passwd_with_gids(passwd_path)
+        except OSError:
+            primary_gids = {}
     group_members = {}
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -39,8 +54,18 @@ def _parse_group(path="/etc/group"):
             members = []
             if len(fields) >= 4 and fields[3]:
                 members = [m for m in fields[3].split(",") if m]
+            if primary_gids and len(fields) >= 3 and fields[2].strip().isdigit():
+                gid = int(fields[2].strip())
+                seen = set(members)
+                for u in primary_gids.get(gid, ()):
+                    if u not in seen:
+                        members.append(u)
+                        seen.add(u)
             group_members[name] = members
     return group_members
+
+
+_DEFAULT_PARSE_GROUP = _parse_group
 
 # Members come back DOMAIN-qualified (or as SIDs); the script keeps the last
 # \-segment so names match the plain usernames the POSIX parser reports.
@@ -132,7 +157,10 @@ class UserGroupCheck(Check):
                 )
 
             try:
-                group_members = _parse_group()
+                if _parse_group is _DEFAULT_PARSE_GROUP:
+                    group_members = _parse_group(passwd_path="/etc/passwd")
+                else:
+                    group_members = _parse_group()
             except OSError as exc:
                 return Evidence(
                     check_id=spec.id,

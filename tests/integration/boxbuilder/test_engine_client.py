@@ -1,12 +1,6 @@
 """Integration tests for boxbuilder.engine against the REAL engine server.
-
-Spawns engine.server as a subprocess (like test_admin_endpoints.py does), then
-exercises boxbuilder.engine.upload_scenario + mint_enrollment_token over real
-HTTP. This validates the full ranked-mode wiring path against the actual
 admin endpoints, not a stub.
-
-These tests do not modify anything outside this file.
-"""
+These tests do not modify anything outside this file."""
 import json
 import os
 import socket

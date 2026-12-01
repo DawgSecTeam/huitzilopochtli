@@ -25,7 +25,8 @@ def _split_url(engine_url: str):
         raise EngineError(f"engine_url must be http(s)://, got {engine_url!r}")
     host = parts.hostname
     port = parts.port or (443 if parts.scheme == "https" else 80)
-    return parts.scheme, host, port
+    prefix = parts.path.rstrip("/")
+    return parts.scheme, host, port, prefix
 
 
 def _is_loopback(host: str) -> bool:
@@ -110,8 +111,8 @@ def upload_scenario(engine_url: str, admin_token: str, engine_record_path: str,
         raise EngineError(
             f"engine record at {engine_record_path} is not valid JSON: {e}"
         ) from e
-    scheme, host, port = _split_url(engine_url)
-    return _request(scheme, host, port, "POST", "/admin/scenarios", admin_token,
+    scheme, host, port, prefix = _split_url(engine_url)
+    return _request(scheme, host, port, "POST", f"{prefix}/admin/scenarios", admin_token,
                     body=record, timeout=timeout)
 
 
@@ -121,8 +122,8 @@ def mint_enrollment_token(engine_url: str, admin_token: str, scenario_name: str,
     agent_config.json and consumed on the agent's first ranked boot."""
     if not admin_token:
         raise EngineError("admin token is required to mint an enrollment token")
-    scheme, host, port = _split_url(engine_url)
-    resp = _request(scheme, host, port, "POST", "/admin/tokens", admin_token,
+    scheme, host, port, prefix = _split_url(engine_url)
+    resp = _request(scheme, host, port, "POST", f"{prefix}/admin/tokens", admin_token,
                     body={"scenario_name": scenario_name, "ttl_s": ttl_s}, timeout=timeout)
     token = resp.get("token")
     if not token:

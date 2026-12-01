@@ -8,8 +8,6 @@ from engine.store import Store
 
 
 def get_leaderboard(store: Store, scenario_name: str) -> list:
-    """Returns store.get_scores(scenario_name) as JSON-serializable dicts,
-    ranked descending by total."""
     rows = store.get_scores(scenario_name)
     return [
         {
@@ -24,31 +22,32 @@ def get_leaderboard(store: Store, scenario_name: str) -> list:
 
 
 def competitions_for_scenario(store: Store, scenario_name: str) -> list:
-    """Competitions that can own a board for this scenario (live or ended).
+    out = []
+    for c in store.list_competitions():
+        if c.status not in ("live", "ended"):
+            continue
+        lineup_names = {name for name, _ver in store.get_competition_scenarios(c.id)}
+        if c.scenario_name == scenario_name or scenario_name in lineup_names:
+            out.append(c)
+    return out
 
-    Drafts have no players, so they never make a scenario-wide board
-    ambiguous.
-    """
-    return [c for c in store.list_competitions()
-            if c.scenario_name == scenario_name and c.status in ("live", "ended")]
 
-
-def get_competition_leaderboard(store: Store, comp) -> list:
+def get_competition_leaderboard(store: Store, comp,
+                                *, include_ids: bool = False) -> list:
     """A competition's board in the legacy ``/leaderboard`` row shape.
 
     Equal totals share a rank, matching the competition pages (standard
-    competition ranking: 1, 2, 2, 4).
+    competition ranking: 1, 2, 2, 4). Internal IDs (``player_id``, ``box_id``)
+    are omitted on unauthenticated public calls.
     """
     board = competition_mod.leaderboard_payload(store, comp)["leaderboard"]
     by_player = {p.player_id: p for p in store.list_players(comp.id)}
     rows = []
     for row in board:
         player = by_player.get(row["player_id"])
-        rows.append({
+        item = {
             "rank": row["rank"],
-            "player_id": row["player_id"],
             "player_name": row["name"],
-            "box_id": player.box_id if player is not None else None,
             "scenario_name": comp.scenario_name,
             "competition_id": comp.id,
             "competition_slug": comp.slug,
@@ -58,5 +57,9 @@ def get_competition_leaderboard(store: Store, comp) -> list:
             "forensics_points": row["forensics_points"],
             "updated_at": row["last_checkin"],
             "status": row["status"],
-        })
+        }
+        if include_ids:
+            item["player_id"] = row["player_id"]
+            item["box_id"] = player.box_id if player is not None else None
+        rows.append(item)
     return rows

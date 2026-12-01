@@ -159,9 +159,6 @@ def test_competition_box_that_is_running_fails():
 
 
 def test_honor_one_shot_unit_is_healthy_when_inactive_and_enabled():
-    # Honor's agent grades once and exits 0; systemd then reports "inactive"
-    # between timer runs. The enabled unit plus the active re-grade timer is
-    # the steady state, not a failure.
     facts = _healthy_facts(init={"active": "inactive", "enabled": "enabled",
                                  "timer_active": "active", "timer_enabled": "enabled"})
     statuses = _statuses(evaluate(facts, _exp()))
@@ -182,17 +179,13 @@ def test_honor_failed_unit_fails():
 
 
 def test_posix_state_script_separates_sections_after_a_newline_less_file():
-    # agent_config.json is written without a trailing newline; a bare `cat`
-    # glued the next "##machine-id" header onto the JSON and made it
-    # unparsable. The script must emit a separator after the cat.
     script = _posix_state_script("/opt/.huitzilopochtli")
     lines = [line.strip() for line in script.splitlines()]
     idx = lines.index("cat /opt/.huitzilopochtli/agent_config.json 2>/dev/null")
     assert lines[idx + 1] == "echo"
-    # and the parser round-trips a section dump whose last line has no newline
     fake_stdout = (
         "##files\nagent.pyz\n"
-        '##config\n{\n  "mode": "honor"\n}'  # no trailing newline, as the box writes it
+        '##config\n{\n  "mode": "honor"\n}'
         "\n##machine-id\nabc123\n"
     )
     sections = _parse_kv_sections(fake_stdout)
@@ -253,8 +246,6 @@ def test_expectations_come_from_build_state(tmp_path):
     assert exp.expect_total == 0
     assert exp.scenario_name == "Demo"
 
-
-# --- collection ------------------------------------------------------------
 
 class FakeHandle:
     """Returns canned output per command marker; records commands run."""
@@ -344,15 +335,10 @@ def test_collect_reports_invalid_json_report():
 
 def test_collect_treats_missing_xwd_as_unmeasurable():
     facts = _collect({}, )
-    facts["desktop_pixels"] = None  # xwd absent branch
+    facts["desktop_pixels"] = None
     checks = evaluate(facts, _exp())
     assert _statuses(checks)["desktop.renders"] == SKIP
 
-
-# --- Windows collection + evaluation ----------------------------------------
-# The Windows path was long untested (FakeHandle had no run_ps at all), which
-# is how init.state ("unit is ready" -- a healthy scheduled task) and the
-# always-FAIL theme/report checks survived. These pin the fixed behavior.
 
 def _win_state_output(files=("agent.pyz", "manifest.signed.json",
                              "authoring_public_key.b64", "agent_config.json",
@@ -447,12 +433,12 @@ def test_healthy_windows_box_passes_everything():
     report = summarise(evaluate(_win_facts(), _exp()))
     statuses = {c["id"]: c["status"] for c in report["checks"]}
     assert report["ok"], [c for c in report["checks"] if c["status"] == FAIL]
-    assert statuses["init.state"] == PASS       # Ready == active on Windows
-    assert statuses["report.state"] == PASS     # from the Public mirror
+    assert statuses["init.state"] == PASS
+    assert statuses["report.state"] == PASS
     assert statuses["theme.wallpaper"] == PASS
     assert statuses["theme.readme"] == PASS
     assert statuses["theme.shortcuts"] == PASS
-    assert statuses["agent.journal"] == SKIP    # genuinely unmeasurable
+    assert statuses["agent.journal"] == SKIP
     assert statuses["desktop.renders"] == SKIP
 
 
@@ -468,8 +454,6 @@ def test_windows_missing_mirror_report_fails():
                        user_artifacts={})
     statuses = _statuses(evaluate(facts, _exp()))
     assert statuses["report.state"] == FAIL
-    # with no mirror and no shortcuts at all there is no artifact owner:
-    # user-scoped checks skip rather than blame a phantom user
     assert statuses["report.mirror"] == SKIP
     assert statuses["theme.readme"] == FAIL
 
@@ -482,9 +466,6 @@ def test_windows_invalid_mirror_json_is_reported():
 
 
 def test_windows_competition_seal_gate_accepts_ready_task():
-    # seal-prepare gates on verify; a Ready scheduled task is the pre-join
-    # state a competition Windows template must ship (and it must pass the
-    # gate, since seal-prepare aborts unless verify passes)
     handle = FakeWinHandle(_win_state_output(
         files=("agent.pyz", "manifest.signed.json",
                "authoring_public_key.b64", "agent_config.json"),
@@ -498,10 +479,6 @@ def test_windows_competition_seal_gate_accepts_ready_task():
 
 
 def test_honor_seal_gate_accepts_a_live_unit(tmp_path):
-    # seal-prepare's pre-seal gate ran with competition expectations even for
-    # an honor box, demanding a stopped unit (which the seal script creates
-    # afterwards) and skipping the report checks -- so an honor box could not
-    # be sealed whenever its timer had the one-shot service running.
     (tmp_path / "build-state.json").write_text(json.dumps({
         "manifest_sha256": "a" * 64,
         "authoring_public_key_sha256": "b" * 64,
@@ -518,7 +495,7 @@ def test_honor_seal_gate_accepts_a_live_unit(tmp_path):
             super().__init__({
                 "##stop": seal,
                 "ls -1A /opt/.huitzilopochtli": state,
-                "systemctl is-active": "active",      # live one-shot at gate time
+                "systemctl is-active": "active",
                 "systemctl is-enabled": "enabled",
                 "journalctl": "",
                 "report.json": report,
@@ -532,15 +509,12 @@ def test_honor_seal_gate_accepts_a_live_unit(tmp_path):
     assert result["ok"] is True
 
 
-# --- seal ------------------------------------------------------------------
-
 def test_seal_prepare_aborts_when_verification_fails():
     handle = FakeHandle({"ls -1A /opt/.huitzilopochtli": _state_output(files=())})
     result = prepare_seal(handle, _Spec(mode="ranked"), "artifacts",
                           skip_verify=False)
     assert result["ok"] is False
     assert result["reason"] == "verify failed"
-    # verification only reads; the destructive seal script must not run
     assert not any("##stop" in cmd for cmd in handle.commands)
 
 

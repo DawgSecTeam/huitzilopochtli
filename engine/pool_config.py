@@ -1,16 +1,6 @@
-"""Per-box deployment values for the engine's box-folder source.
-
-Committed ``boxes/<box>/scenario.yaml`` files carry ``${VAR}`` placeholders;
-one global env var cannot serve boxes cloning different templates, so the
-engine reads a local gitignored map (see pools_path, mode 0600) keyed by
-scenario name:
-
-    scenarios:
-      "<scenario name>": {template_vm_id: ..., template_vm_password: ...}
-
-A box with no entry falls back to ``${VAR}`` expansion. The file never lives
-in the repository.
-"""
+"""Per-box deployment values for the engine's box-folder source: a local
+gitignored map (mode 0600, never in the repository) keyed by scenario name,
+falling back to the committed ``${VAR}`` placeholders."""
 import os
 import threading
 
@@ -28,11 +18,9 @@ def pools_path() -> str:
 
 
 def source_stamp() -> tuple:
-    """(path, mtime_ns, size, mode, uid) for the scan cache; a missing file
-    is (path, 0, 0, 0, 0). Mode and owner ride the key because chown/chmod
-    move neither mtime nor size — a pools file that becomes unreadable
-    mid-run must still invalidate the cached scan.
-    """
+    """(path, mtime_ns, size, mode, uid) for the scan cache. Mode and owner ride
+    the key because chown/chmod move neither mtime nor size -- a pools file that
+    becomes unreadable mid-run must still invalidate the cached scan."""
     path = pools_path()
     try:
         st = os.stat(path)
@@ -50,9 +38,6 @@ def load_overrides(path: str = None) -> dict:
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        # A root-owned 0600 file on a huitz-run engine is the classic case:
-        # the engine sees the path but cannot read it, so say who must be
-        # able to read it instead of leaving a bare errno behind.
         hint = ""
         if isinstance(exc, PermissionError):
             hint = (f" (the engine runs as {os.environ.get('USER', '?')}; "

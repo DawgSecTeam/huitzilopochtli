@@ -171,13 +171,7 @@ checks:
 @pytest.mark.parametrize(
     "label,template_env_var,transport,service_name",
     [
-        # Ubuntu 24.04 over the guest-agent channel (no credentials needed).
-        # Its ssh.service is socket-activated (inactive; ssh.socket is what
-        # listens), so use cron for the active-service assertion. Fedora's
-        # sshd is a conventional always-on service.
         ("ubuntu", "TEST_TEMPLATE_VMID_UBUNTU", "agent", "cron"),
-        # Fedora 44 over SSH: unconfined_t, the way the agent actually runs
-        # on the box (see the module docstring).
         ("fedora", "TEST_TEMPLATE_VMID_FEDORA", "ssh", "sshd"),
     ],
 )
@@ -228,7 +222,6 @@ def test_all_check_types_on_real_vm(proxmox, tmp_path, label, template_env_var,
             for filename, content in files.items():
                 ph.guest_file_write(proxmox, vmid, f"{INSTALL_DIR}/{filename}", content)
 
-            # http_uptime needs something listening on HTTP_PORT before the agent runs.
             serve_cmd = (
                 f"cd {INSTALL_DIR} && nohup python3 -m http.server {HTTP_PORT} "
                 f"--bind 127.0.0.1 > /tmp/http_server.log 2>&1 & echo started"

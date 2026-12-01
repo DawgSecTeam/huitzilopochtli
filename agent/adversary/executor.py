@@ -10,7 +10,7 @@ class UnknownDirectiveError(Exception):
 def execute(directive: Directive, ctx: "agent.platform.base.PlatformContext") -> None:
     """Dispatch directive.action via the ACTIONS registry. Unknown action ->
     UnknownDirectiveError: fail closed — never ignore an engine directive,
-    never execute outside ACTIONS (callers catch per directive, §9.1)."""
+    never execute outside ACTIONS."""
     if directive.action not in ACTIONS:
         raise UnknownDirectiveError(f"unknown adversary action: {directive.action!r}")
     action_fn = ACTIONS[directive.action]

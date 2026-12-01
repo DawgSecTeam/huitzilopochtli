@@ -17,8 +17,6 @@ from common.crypto import signing
 from common.schema import SCHEMA_VERSION
 
 
-# --- fixtures ----------------------------------------------------------------
-
 @pytest.fixture()
 def keypair():
     priv, pub = signing.keypair()
@@ -48,8 +46,6 @@ def _key_file(pub, tmp_path):
     return str(path)
 
 
-# --- fail-closed manifest verification ----------------------------------------
-
 def test_load_manifest_fails_closed_without_key(tmp_path, keypair):
     priv, pub = keypair
     path = _signed_manifest(priv, tmp_path)
@@ -75,7 +71,6 @@ def test_load_manifest_verifies_signature(tmp_path, keypair):
 def test_load_manifest_rejects_tampered_body(tmp_path, keypair):
     priv, pub = keypair
     path = _signed_manifest(priv, tmp_path, scenario_name="original")
-    # Tamper after signing.
     data = json.loads(open(path).read())
     data["scenario_name"] = "evil"
     open(path, "w").write(json.dumps(data))
@@ -92,8 +87,6 @@ def test_load_manifest_rejects_malformed_base64_signature(tmp_path, keypair):
     with pytest.raises(ValueError):
         agent_main._load_manifest(path, _key_file(pub, tmp_path))
 
-
-# --- identity file validation ---------------------------------------------------
 
 def _identity_file(tmp_path, priv=None, pub=None, box_id="box-1", last_seq=0):
     if priv is None:
@@ -142,8 +135,6 @@ def test_identity_load_rejects_bad_last_seq(tmp_path):
         agent.identity.load_or_create(path)
 
 
-# --- collector: a slow-but-finished check keeps its result ---------------------
-
 def test_collector_discards_result_of_check_that_finishes_after_own_timeout():
     import agent.collector as collector
     import time
@@ -151,7 +142,7 @@ def test_collector_discards_result_of_check_that_finishes_after_own_timeout():
 
     class SlowCheck:
         def collect(self, spec, ctx):
-            time.sleep(0.2)  # exceeds its 0.05s timeout_s, finishes anyway
+            time.sleep(0.2)
             return Evidence(
                 check_id=spec.id, check_type=spec.type, host_id=spec.host_id,
                 status=CollectorStatus.OK, raw={"ok": True}, reason="done",
@@ -166,8 +157,6 @@ def test_collector_discards_result_of_check_that_finishes_after_own_timeout():
     assert len(results) == 1
     assert results[0].status == CollectorStatus.TIMEOUT
 
-
-# --- enrollment marker semantics ------------------------------------------------
 
 class _FakeConfig:
     def __init__(self, tmp_path, token="tok"):
@@ -204,7 +193,6 @@ def test_ensure_enrolled_reports_fresh_enrollment(tmp_path, monkeypatch):
         box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
 
     assert agent_main._ensure_enrolled(config, _FakeManifest(), identity) is True
-    # Marker is still deferred until the first CONFIRMED check-in.
     import os
     assert not os.path.exists(agent_main._enrolled_marker_path(config.identity_path))
 
@@ -212,14 +200,10 @@ def test_ensure_enrolled_reports_fresh_enrollment(tmp_path, monkeypatch):
 def test_marker_written_after_confirmed_checkin(tmp_path, monkeypatch):
     import os
     config = _FakeConfig(tmp_path)
-    # Simulate the _run_ranked success path: response arrives -> marker.
     agent_main._mark_enrolled(config.identity_path)
     assert os.path.exists(agent_main._enrolled_marker_path(config.identity_path))
-    # Idempotent.
     agent_main._mark_enrolled(config.identity_path)
 
-
-# --- ranked loop resilience + next_checkin_s cadence -----------------------------
 
 class _FakeResponse:
     def __init__(self, directives=(), next_checkin_s=None, server_time=0.0):
@@ -275,12 +259,12 @@ def test_ranked_loop_survives_bad_directive_and_honors_next_checkin_s(
     def _fake_sleep(s):
         sleeps.append(s)
         if len(sleeps) >= 2:
-            raise _StopLoop  # two cycles are enough
+            raise _StopLoop
 
     monkeypatch.setattr(agent_main.agent.transport, "TransportClient", _FakeClient)
     monkeypatch.setattr(agent_main.time, "sleep", _fake_sleep)
     monkeypatch.setattr(agent_main.agent.collector, "run_all", lambda checks, ctx: [])
-    monkeypatch.setattr(agent_main, "_ensure_enrolled", lambda *a: False)
+    monkeypatch.setattr("agent.runtime._ensure_enrolled", lambda *a: False)
 
     identity = agent.identity.Identity(
         box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
@@ -290,10 +274,7 @@ def test_ranked_loop_survives_bad_directive_and_honors_next_checkin_s(
     with pytest.raises(_StopLoop):
         agent_main._run_ranked(config, manifest, ctx=None)
 
-    # Cycle 1 slept the engine's next_checkin_s=123, not config's 7.
     assert sleeps[0] == 123
-    # A bad directive did not crash the loop (we got to cycle 2), and the
-    # report was still rendered.
     assert (tmp_path / "report.html").exists()
 
 
@@ -332,7 +313,7 @@ def test_run_over_response_is_rendered_before_exit(tmp_path, monkeypatch):
                                      awarded_points=0, passed=False,
                                      reason="answer 'x' is not correct")],
                 sla_status=[], computed_at=0.0)
-            self.run_status = "finished"
+            self.run_status = "ended"
             self.player_name = None
 
     class _OverClient:
@@ -353,13 +334,13 @@ def test_run_over_response_is_rendered_before_exit(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_main.time, "sleep", _fail_sleep)
     monkeypatch.setattr(agent_main.agent.collector, "run_all",
                         lambda checks, ctx: evidence)
-    monkeypatch.setattr(agent_main, "_ensure_enrolled", lambda *a: False)
+    monkeypatch.setattr("agent.runtime._ensure_enrolled", lambda *a: False)
     identity = agent.identity.Identity(
         box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
     monkeypatch.setattr(agent_main.agent.identity, "load_or_create",
                         lambda path: identity)
 
-    agent_main._run_ranked(config, manifest, ctx=None)  # returns: run over
+    agent_main._run_ranked(config, manifest, ctx=None)
 
     snap = _json.loads((tmp_path / "report.json").read_text())
     assert snap["mode"] == "ranked"
@@ -369,8 +350,6 @@ def test_run_over_response_is_rendered_before_exit(tmp_path, monkeypatch):
     assert any(r["check_id"] == "f1" and r["passed"] is False
                for r in snap["results"])
 
-
-# --- transport: parse failure must not queue an accepted bundle ------------------
 
 def _mk_bundle():
     from common.schema import Bundle
@@ -429,8 +408,6 @@ def test_flush_response_from_queued_bundle_is_returned(tmp_path):
     assert result.next_checkin_s == 123
 
 
-# --- rubric matcher-tag validation ------------------------------------------------
-
 def test_validate_rubric_rejects_unknown_matcher_tag():
     from common.schema import validate_rubric
     rubric = {
@@ -480,8 +457,6 @@ def test_validate_rubric_rejects_sign_inconsistency():
     assert any("penalty" in e for e in validate_rubric(bad_penalty))
 
 
-# --- bundle version enforcement -----------------------------------------------------
-
 def test_handle_checkin_rejects_incompatible_schema_version():
     from unittest.mock import MagicMock
     from engine.checkin import CheckinError, handle_checkin
@@ -524,8 +499,6 @@ def test_handle_checkin_rejects_incompatible_agent_major_version():
     assert "agent_version" in e.value.message
 
 
-# --- SLA: no credit for the DOWN window on the UP transition -----------------------
-
 def _sla_store(tmp_path):
     from engine.store import Store
     return Store(str(tmp_path / "engine.db"))
@@ -538,22 +511,16 @@ def test_sla_no_credit_for_down_window_on_transition_to_up(tmp_path):
     store = _sla_store(tmp_path)
     params = SlaParams(interval_s=10, points_per_interval=1,
                        hysteresis_fail_n=1, hysteresis_ok_n=1)
-    # UP at t=0.
     sla.update_sla(store, "b", "c", params, True, 0.0)
-    # DOWN at t=100 (50 intervals' worth of wall time must NOT accrue).
     rec = sla.update_sla(store, "b", "c", params, False, 100.0)
     assert rec.state == "DOWN"
     assert rec.accrued_points == 0
-    # UP again at t=110: the DOWN window (100s) must not be credited.
     rec = sla.update_sla(store, "b", "c", params, True, 110.0)
     assert rec.state == "UP"
-    assert rec.accrued_points == 0  # transition check-in re-anchors, credits nothing
-    # From then on, normal accrual resumes.
+    assert rec.accrued_points == 0
     rec = sla.update_sla(store, "b", "c", params, True, 130.0)
-    assert rec.accrued_points == 2  # (130-110)/10 = 2 intervals
+    assert rec.accrued_points == 2
 
-
-# --- honor-mode rubric loading (agent/__main__._load_rubric) ------------------
 
 def _rubric_dict():
     return {
@@ -636,8 +603,6 @@ def test_honor_grade_fails_fast_before_collection(tmp_path):
             agent_main.honor_grade(config, manifest, ctx=None)
 
 
-# --- honor-mode config validation (agent/config.py) ---------------------------
-
 def _write_agent_config(tmp_path, **overrides):
     data = {
         "mode": "honor",
@@ -664,8 +629,6 @@ def test_load_config_honor_with_rubric_path_loads(tmp_path):
     assert config.mode.value == "honor"
 
 
-# --- plain-HTTP engine_url warning ------------------------------------------
-
 def test_plain_http_warning_fires_for_non_loopback_only(capsys):
     import types
     from agent.__main__ import _warn_if_plain_http
@@ -685,11 +648,9 @@ def test_plain_http_warning_fires_for_non_loopback_only(capsys):
 
 
 def test_file_regex_boolean_expect_is_an_authoring_error(tmp_path):
-    """The YAML 1.1 trap: unquoted `equals: no` compiles to `equals: false`,
-    which never matches string evidence like "no" (PermitRootLogin no) and
-    silently scores 0. file_regex evidence is always a string, so a boolean
-    there is always this trap; permission checks (boolean `exists` evidence)
-    are exempt."""
+    """The YAML 1.1 trap: unquoted `equals: no` compiles to `equals: false`, which never
+    matches string evidence like "no" (PermitRootLogin no) and silently scores 0. file_regex
+    evidence is always a string, so a boolean there is always this trap;"""
     import yaml as yaml_mod
 
     import authoring.validate as av
@@ -730,5 +691,4 @@ def test_file_regex_boolean_expect_is_an_authoring_error(tmp_path):
         "      field: exists\n"
         "      points: 10\n"
     )
-    # Intentional boolean matcher on boolean evidence: valid.
     assert validate(perm) == []

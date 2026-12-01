@@ -57,7 +57,6 @@ def test_drifted_plant_path_is_an_error(tmp_path, monkeypatch):
     spec = yaml.safe_load(open(os.path.join(src, "box.yaml"), encoding="utf-8"))
     nakon = json.load(open(os.path.join(src, "nakon.json"), encoding="utf-8"))
 
-    # Point one plant at a path the scenario never reads.
     machine = nakon["machines"][0]
     for item in machine["configurations"]:
         if isinstance(item, dict) and item.get("vars", {}).get("FILE_PATH"):
@@ -74,7 +73,6 @@ def test_drifted_plant_path_is_an_error(tmp_path, monkeypatch):
     spec_path.write_text(yaml.safe_dump(spec))
 
     loaded = load_spec(str(spec_path))
-    # Keep theme assets resolving against the real box directory.
     loaded.base_dir = src
     report = lint_box(loaded)
     assert report["ok"] is False

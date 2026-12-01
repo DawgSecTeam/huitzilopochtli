@@ -16,9 +16,10 @@ from common import canon
 from common.crypto import signing
 from common.version import AGENT_VERSION
 
-# The vendored Ed25519 verify takes ~1.8s and holds the GIL; one gate slot
-# means concurrent arrivals past the first must see 503s.
-_VERIFY_TIME_S = 1.8
+# Extended-coordinate Ed25519 finishes within a single 5ms CPython GIL slice,
+# so the backpressure test uses HUITZILOPOCHTLI_VERIFY_HOLD_S to hold the single
+# verify slot long enough for concurrent arrivals to deterministically hit 503.
+_VERIFY_TIME_S = 0.15
 
 
 def _enroll(engine, token, scenario_name, scenario_version, box_id):
@@ -87,10 +88,6 @@ def _signed_checkin(engine, priv, body):
         conn.close()
 
 
-# --------------------------------------------------------------------------
-# 1: engine restart -- boxes, scores, seq, T0 survive; the box resumes
-# --------------------------------------------------------------------------
-
 def test_engine_restart_persistence_and_box_resume(tmp_path):
     port = lb._free_port()
     engine = lb._EngineProc(tmp_path, port=port)
@@ -110,14 +107,11 @@ def test_engine_restart_persistence_and_box_resume(tmp_path):
     finally:
         engine.stop()
 
-    # Restart on the SAME port + db file.
     engine2 = lb._EngineProc(tmp_path, port=port)
     try:
-        # Scores survive.
         rows = engine2.leaderboard(name)
         assert len(rows) == 1 and rows[0]["total"] == 10, rows
 
-        # Box row survives intact: seq and T0 are engine state, not rebuilt.
         conn = sqlite3.connect(engine2.db_path)
         try:
             conn.row_factory = sqlite3.Row
@@ -131,9 +125,6 @@ def test_engine_restart_persistence_and_box_resume(tmp_path):
         assert row["t0"] is not None
         assert row["scenario_name"] == name
 
-        # The box resumes checking in against the restarted engine: seq 2 is
-        # accepted (not a phantom re-enroll, not a replay rejection), and the
-        # score carries forward on top of the restored state.
         status, parsed = _signed_checkin(
             engine2, priv, _checkin_body("resilient-box-1", 2, name,
                                          hardened=True))
@@ -144,14 +135,14 @@ def test_engine_restart_persistence_and_box_resume(tmp_path):
         engine2.stop()
 
 
-# --------------------------------------------------------------------------
-# 2: verify-gate saturation -- concurrent check-ins see 503, then land on
-#    retry; leaderboard orders scores and breaks ties deterministically
-# --------------------------------------------------------------------------
-
 def test_verify_gate_503_backpressure_and_multi_box_concurrency(tmp_path):
     engine = lb._EngineProc(
-        tmp_path, env_extra={"HUITZILOPOCHTLI_MAX_VERIFY": "1"})
+        tmp_path,
+        env_extra={
+            "HUITZILOPOCHTLI_MAX_VERIFY": "1",
+            "HUITZILOPOCHTLI_VERIFY_HOLD_S": str(_VERIFY_TIME_S),
+        },
+    )
     try:
         name = "resilient-volley"
         engine.upload_scenario(lb._base_rubric(name, [
@@ -160,11 +151,12 @@ def test_verify_gate_503_backpressure_and_multi_box_concurrency(tmp_path):
              "points": 10},
         ]))
 
-        # Four boxes: three hardened at 10 points, one unhardened at 0 --
-        # enough shape to assert ordering + tie-breaking on the leaderboard.
         boxes = {}
-        for box_id, hardened in [("box-a", True), ("box-b", True),
-                                 ("box-c", True), ("box-d", False)]:
+        lineup = [("box-a", True), ("box-b", True),
+                  ("box-c", True), ("box-d", False),
+                  ("box-e", True), ("box-f", True),
+                  ("box-g", True), ("box-h", True)]
+        for box_id, hardened in lineup:
             priv, _, _ = _enroll(engine, engine.mint_token(name), name, 1,
                                  box_id)
             body = _checkin_body(box_id, 1, name, hardened)
@@ -177,17 +169,17 @@ def test_verify_gate_503_backpressure_and_multi_box_concurrency(tmp_path):
             )
             boxes[box_id] = (priv, hardened, presigned)
 
-        # Fire all four first check-ins as simultaneously as threads allow.
         results = {}
         barrier = threading.Barrier(len(boxes), timeout=30)
 
         def volley(box_id):
             _, _, (canonical, sig_b64) = boxes[box_id]
-            barrier.wait()
             import http.client
             conn = http.client.HTTPConnection("127.0.0.1", engine.port,
                                               timeout=30)
             try:
+                conn.connect()
+                barrier.wait()
                 conn.request(
                     "POST", "/checkin", body=canonical,
                     headers={
@@ -207,10 +199,10 @@ def test_verify_gate_503_backpressure_and_multi_box_concurrency(tmp_path):
             t.start()
         for t in threads:
             t.join(timeout=60)
-        assert len(results) == 4, results
+        assert len(results) == len(boxes), results
 
-        # With one verify slot and ~1.8s verifies, at least one of the four
-        # simultaneous arrivals must have been told to retry.
+        # With one verify slot and pre-connected simultaneous arrivals, at
+        # least one concurrent check-in must have been told to retry (503).
         statuses = [r[0] for r in results.values()]
         assert 503 in statuses, (
             f"expected the saturated verify gate to 503 at least one "
@@ -233,32 +225,23 @@ def test_verify_gate_503_backpressure_and_multi_box_concurrency(tmp_path):
             results[box_id] = (status, parsed)
 
         rows = engine.leaderboard(name)
-        assert len(rows) == 4, rows
+        assert len(rows) == len(boxes), rows
         by_box = {r["box_id"]: r for r in rows}
 
-        # Scores are correct per box: hardened boxes hold 10, the unhardened
-        # box holds 0.
         assert by_box["box-a"]["total"] == 10
         assert by_box["box-b"]["total"] == 10
         assert by_box["box-c"]["total"] == 10
         assert by_box["box-d"]["total"] == 0
 
-        # Ordering: 10s above the 0; the tie between the three 10s is broken
-        # by first-confirmed (updated_at asc, then box_id) -- deterministic,
-        # not arbitrary.
         assert [r["box_id"] for r in rows][-1] == "box-d"
         tens = [r["box_id"] for r in rows if r["total"] == 10]
-        assert len(tens) == 3
+        assert len(tens) == len(boxes) - 1
         first_confirmed = min(
             tens, key=lambda b: by_box[b]["updated_at"])
         assert rows[0]["box_id"] == first_confirmed
     finally:
         engine.stop()
 
-
-# --------------------------------------------------------------------------
-# 3: enrollment-token race -- exactly one concurrent enrollment wins
-# --------------------------------------------------------------------------
 
 def test_concurrent_enroll_single_token_exactly_one_winner(tmp_path):
     engine = lb._EngineProc(tmp_path)
@@ -343,9 +326,8 @@ def test_concurrent_enroll_single_token_exactly_one_winner(tmp_path):
             assert status == 409, (b, status, body)
             assert "consumed" in body["error"]
 
-        # Exactly one box row exists for the token's scenario.
         rows = engine.leaderboard(name)
-        assert rows == []  # nobody has checked in yet
+        assert rows == []
         conn = sqlite3.connect(engine.db_path)
         try:
             count = conn.execute(

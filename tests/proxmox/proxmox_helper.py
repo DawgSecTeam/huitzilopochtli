@@ -85,12 +85,9 @@ def node():
 
 
 def _wait_for_task(proxmox, upid: str, timeout_s: float = 120) -> None:
-    """Proxmox API calls that create/modify VMs (clone, start, ...) return a
-    task UPID immediately and run asynchronously -- polling this is required
-    before treating the operation as done. Without it, clone_vm() previously
-    raced ahead to start/configure a VM whose clone task hadn't actually
-    finished yet (confirmed empirically: config.get() came back with net0
-    entirely absent because the clone was still in progress)."""
+    """Proxmox API calls that create/modify VMs (clone, start, ...) return a task UPID
+    immediately and run asynchronously -- polling this is required before treating the
+    operation as done."""
     n = node()
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -107,11 +104,9 @@ def _wait_for_task(proxmox, upid: str, timeout_s: float = 120) -> None:
 
 
 def clone_vm(proxmox, template_vmid: int, label: str) -> int:
-    """Linked-clone `template_vmid`, name it `dawgtest-<label>-<short-uuid>`,
-    wait for the (asynchronous) clone task to finish, start it, wait for the
-    start task too, and return the new vmid. Caller is responsible for
-    teardown via destroy_vm() -- always call it in a finally/fixture-teardown
-    block."""
+    """Linked-clone `template_vmid`, name it `dawgtest-<label>-<short-uuid>`, wait for the
+    (asynchronous) clone task to finish, start it, wait for the start task too, and return
+    the new vmid."""
     n = node()
     used_vmids = {vm["vmid"] for vm in _retry_transport(
         lambda: proxmox.nodes(n).qemu.get())}
@@ -183,16 +178,8 @@ def regen_machine_id(proxmox, vmid: int, timeout_s: float = 180) -> None:
 
 
 def _retry_transport(fn, attempts: int = 3, delay_s: float = 3):
-    """The Proxmox API connection in this environment occasionally hits a
-    transient read timeout unrelated to the guest/VM state -- retry a couple
-    times before giving up.
-
-    Transport-level failures ONLY. Guest-agent errors arrive as HTTP error
-    statuses (proxmoxer ResourceException) and are usually DETERMINISTIC --
-    exec on a broken agent fails identically every attempt -- so blind
-    retries just multiply failed spawns. That multiplication is the "exec
-    storm" after which the Windows qga process wedges until a full VM
-    reboot; never retry an answer the API actually gave us."""
+    """The Proxmox API connection in this environment occasionally hits a transient read
+    timeout unrelated to the guest/VM state -- retry a couple times before giving up."""
     import requests
 
     last_exc = None
@@ -243,15 +230,7 @@ def guest_file_write(proxmox, vmid: int, path: str, content: bytes) -> None:
 
 
 def guest_file_read(proxmox, vmid: int, path: str) -> bytes:
-    """Returns the file's content as bytes.
-
-    Proxmox's agent/file-read API returns `content` as an already-decoded
-    string (NOT base64, unlike file-write's `content` input, which we send
-    as base64 with encode=0) -- confirmed empirically. Re-encode to bytes
-    via UTF-8 with surrogateescape so any non-UTF-8 bytes in the source
-    file survive the str round-trip instead of raising or silently
-    corrupting data.
-    """
+    """Returns the file's content as bytes."""
     n = node()
     result = _retry_transport(lambda: proxmox.nodes(n).qemu(vmid).agent("file-read").get(file=path))
     return result["content"].encode("utf-8", errors="surrogateescape")
@@ -324,8 +303,6 @@ def guest_exec(proxmox, vmid: int, command: list, timeout_s: float = 60) -> dict
     raise TimeoutError(f"guest-exec pid={pid} on vmid={vmid} did not finish within {timeout_s}s")
 
 
-# --- SSH transport (Fedora + Windows live tests) -----------------------------
-#
 # The guest-agent channel is ideal for throwaway Linux probes, but two live
 # paths genuinely need a real SSH session:
 #   * Fedora's qemu-ga is SELinux-confined to virt_qemu_ga_t and cannot make
@@ -401,7 +378,7 @@ def ssh_connect(host: str, username: str, password: str = None,
                 look_for_keys=False, **kwargs,
             )
             return client
-        except Exception as exc:  # auth/reset races during boot
+        except Exception as exc:
             last_exc = exc
             try:
                 client.close()
@@ -453,14 +430,7 @@ def enable_root_ssh(proxmox, vmid: int, host: str, key_path: str,
                     password: str = TEST_VM_PASSWORD,
                     timeout_s: float = 120,
                     expected_hostname: str = None):
-    """Give a Fedora/Ubuntu clone a root SSH key.
-
-    Sets passwords through qemu-ga, logs in as the cloud user, then uses a PTY
-    `su` (password on the tty) to append the ephemeral public key to
-    /root/.ssh/authorized_keys. Returns a root SSHClient authenticated by the
-    key. Root login itself is `prohibit-password` on both templates, which is
-    exactly public-key-only -- no sshd_config rewrite needed.
-    """
+    """Give a Fedora/Ubuntu clone a root SSH key."""
     pub = open(key_path + ".pub", encoding="ascii").read().strip()
 
     # A freshly-cloned Fedora box can still be finishing cloud-init: it may
@@ -552,12 +522,7 @@ def enable_root_ssh(proxmox, vmid: int, host: str, key_path: str,
 
 
 def _windows_reboot_and_wait(proxmox, vmid: int, timeout_s: float = 600) -> None:
-    """Hard-cycle a Windows clone and wait for qemu-ga to answer again.
-
-    ACPI reboot through the API is unreliable once qemu-ga has died (the
-    guest can ignore it and never bring the agent back); stop/start is the
-    documented recovery and works regardless of guest responsiveness.
-    """
+    """Hard-cycle a Windows clone and wait for qemu-ga to answer again."""
     n = node()
     try:
         proxmox.nodes(n).qemu(vmid).status.stop.post()
@@ -581,12 +546,7 @@ def _windows_reboot_and_wait(proxmox, vmid: int, timeout_s: float = 600) -> None
 
 
 def _windows_recover_agent(proxmox, vmid: int, timeout_s: float = 600) -> None:
-    """Wait for qemu-ga, rebooting the Windows guest if it stays dead.
-
-    The Windows image's qemu-ga sometimes exits under load (the standalone
-    installer is the usual trigger); a full reboot is the documented
-    recovery, and Windows clones lose nothing from it.
-    """
+    """Wait for qemu-ga, rebooting the Windows guest if it stays dead."""
     try:
         wait_for_agent(proxmox, vmid, timeout_s=120)
         return
@@ -625,14 +585,7 @@ def _ssh_python_ok(client) -> bool:
 
 
 def ensure_windows_python(client, timeout_s: float = 900):
-    """Install Python 3.12 over SSH if it is absent, and put a `python` shim
-    on PATH.
-
-    The download+install runs as a SYSTEM scheduled task, not in the SSH
-    channel: a 27MB `Invoke-WebRequest` outlives a command timeout, and
-    killing the channel can leave a 0-byte installer (observed). The task
-    completes independently; separate SSH polls watch for python.exe.
-    """
+    """Install Python 3.12 over SSH if it is absent, and put a `python` shim on PATH."""
     if _ssh_python_ok(client):
         return client
     script = r"""
@@ -673,7 +626,6 @@ Start-ScheduledTask -TaskName 'huitz-livetest-python'
     if not installed:
         raise RuntimeError(f"Python 3.12 did not install within {timeout_s}s")
 
-    # Let the MSI finish its own registration before touching PATH.
     time.sleep(15)
     shim = r"""
 $cmd = "@echo off`r`n`"C:\Python312\python.exe`" %*`r`n"
@@ -693,15 +645,7 @@ def ensure_windows_ssh(proxmox, vmid: int, host: str,
                        user: str = "sysadmin",
                        password: str = TEST_VM_PASSWORD,
                        timeout_s: float = 300):
-    """Create the local admin and its sshd firewall rule, then return a live
-    SSH session.
-
-    The Windows image ships sshd running, but no admin password and no inbound
-    firewall rule. This is deliberately ONE short `cmd /c` command (netsh +
-    net user), not a PowerShell script: guest-exec on this image is a
-    one-shot and qemu-ga can die after (or while) the spawn, so the command
-    must be quick and the success test is "SSH works", not "qemu-ga answered".
-    """
+    """Create the local admin and its sshd firewall rule, then return a live SSH session."""
     cmd = (
         "netsh advfirewall firewall add rule name=sshdin dir=in action=allow "
         "protocol=TCP localport=22 & "

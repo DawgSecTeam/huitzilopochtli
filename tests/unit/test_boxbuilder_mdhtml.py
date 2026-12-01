@@ -12,11 +12,20 @@ def test_headings_paragraphs_and_inline_markup():
     )
     assert "<h1>Title</h1>" in html
     assert "<h2>Section</h2>" in html
-    assert "<p>Intro with <strong>bold</strong>, <code>code</code>, "
-    'and <a href="https://example.com/x">a link</a>.</p>' in html
+    assert (
+        "<p>Intro with <strong>bold</strong>, <code>code</code>, "
+        'and <a href="https://example.com/x">a link</a>.</p>'
+    ) in html
     assert "<p>Body text.</p>" in html
 
 
+def test_blockquotes_and_lazy_list_continuation():
+    html = mdhtml.markdown_to_html(
+        "> First line\n> second *italic* line.\n\n"
+        "- item one\n  wrapped continuation\n- item two\n"
+    )
+    assert "<blockquote><p>First line second <em>italic</em> line.</p></blockquote>" in html
+    assert "<ul>\n<li>item one wrapped continuation</li>\n<li>item two</li>\n</ul>" in html
 
 
 def test_single_asterisk_emphasis_renders_italic():
@@ -26,7 +35,6 @@ def test_single_asterisk_emphasis_renders_italic():
     assert "<em>in place</em>" in html
     html = mdhtml.markdown_to_html("**Disable** the account, *do not* delete it\n")
     assert "<strong>Disable</strong>" in html and "<em>do not</em>" in html
-    # a lone asterisk with no partner stays literal
     html = mdhtml.markdown_to_html("lone * star\n")
     assert "lone * star" in html and "<em>" not in html
 

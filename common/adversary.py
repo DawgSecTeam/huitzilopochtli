@@ -1,8 +1,8 @@
 """Adversary pool validation shared by authoring and the engine.
 
-Keeping the closed action vocabulary and the structural checks in one stdlib
-module means a scenario cannot pass compile with an action the box executor
-will refuse, and the engine upload path cannot drift from the compiler.
+One stdlib module for the closed action vocabulary and the structural checks:
+a scenario cannot pass compile with an action the box executor refuses, and
+the engine upload path cannot drift from the compiler.
 """
 import math
 import re
@@ -80,7 +80,12 @@ def validate_adversary_event(event, index: int, seen_ids: set) -> list:
         path = params.get("path")
         if not isinstance(path, str) or not path.strip():
             errors.append(f"{ref}.params.path must be a non-empty string")
-        elif path.startswith(("/", "\\")) or ".." in re.split(r"[/\\]", path):
+        elif (
+            path.startswith(("/", "\\"))
+            or ":" in path
+            or "\\" in path
+            or ".." in re.split(r"[/\\]", path)
+        ):
             errors.append(
                 f"{ref}.params.path must be relative and stay inside the "
                 f"artifact sandbox, got {path!r}"

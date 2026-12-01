@@ -1,9 +1,6 @@
-"""Ranked competition domain logic: competitions, players, runs, join.
-
-All state lives in engine.store. This module is pure business logic except
-for the signed /join verification and the leaderboard shaping used by the
-HTTP layer.
-"""
+"""Ranked competition domain logic: competitions, players, runs, join. All
+state lives in engine.store; this module is pure business logic except the
+signed /join verification and the leaderboard shaping the HTTP layer uses."""
 import base64
 import datetime
 import hashlib
@@ -19,12 +16,12 @@ from typing import Optional
 from common import canon
 from common.crypto import signing
 from common.schema import SCHEMA_VERSION
+from common.version import AGENT_VERSION
 from engine import scenario as scenario_mod
 from engine import verify_gate
 from engine.store import (CompetitionRecord, JoinCodeCollision, PlayerRecord,
                           Store, normalize_name)
 
-#: unambiguous alphabet (no 0/O/1/I/L) — codes get typed off a screen.
 _CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 _CODE_LEN = 4
 _NAME_MAX = 40
@@ -56,7 +53,7 @@ def validate_display_name(name) -> Optional[str]:
         return "Name is required."
     if len(cleaned) > _NAME_MAX:
         return f"Name must be at most {_NAME_MAX} characters."
-    if any(ord(ch) < 32 for ch in cleaned):
+    if any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in cleaned):
         return "Name contains control characters."
     return None
 
@@ -76,22 +73,35 @@ def hash_join_code(server_secret: bytes, code: str) -> str:
                     hashlib.sha256).hexdigest()
 
 
-# --- teams (v1.2) ---------------------------------------------------------
 
 def validate_member_handle(raw) -> Optional[str]:
-    """A teammate handle: one line, capped, empty rejected. None = invalid."""
-    cleaned = _WS_RE.sub(" ", (raw or "").strip())
+    """A teammate handle: one line, capped, empty/control chars rejected. None = invalid."""
+    if not isinstance(raw, str):
+        return None
+    if any(ord(ch) < 32 and ch not in (" ", "\t") or 0x7F <= ord(ch) <= 0x9F for ch in raw):
+        return None
+    cleaned = _WS_RE.sub(" ", raw.strip())
     if not cleaned or len(cleaned) > _MEMBER_MAX:
         return None
     return cleaned
 
 
+def team_total_slots(comp: CompetitionRecord) -> int:
+    """The competition's team-size cap, captain included, floored at 1."""
+    return max(1, comp.max_team_members)
+
+
+def named_member_slots(comp: CompetitionRecord) -> int:
+    """Roster rows a seat may still hold: the cap counts the captain, who is
+    the seat itself and never has a team_members row, so they own one slot."""
+    return team_total_slots(comp) - 1
+
+
 def team_roster_full(store: Store, comp: CompetitionRecord,
                      player: PlayerRecord) -> bool:
-    """True when the seat's named roster has hit the competition's
-    max_team_members cap (self-serve joins and hand adds share it)."""
-    cap = max(1, comp.max_team_members)
-    return len(store.list_team_members(player.player_id)) >= cap
+    """True when the seat is at the competition's max_team_members cap —
+    counting the captain (self-serve joins and hand adds share it)."""
+    return len(store.list_team_members(player.player_id)) >= named_member_slots(comp)
 
 
 def generate_team_token() -> str:
@@ -125,20 +135,14 @@ def rotate_team_token(store: Store, player: PlayerRecord,
 
 
 def _remaining_from(end: Optional[float], now: float) -> int:
-    """Seconds left until ``end`` (0 once past it or when there is no end)."""
     return max(0, int((end or 0) - now))
 
 
 def effective_run_end(comp: Optional[CompetitionRecord],
                       player: PlayerRecord) -> Optional[float]:
-    """When this run actually stops: the run clock, or the scheduled end.
-
-    A scheduled competition end (``scheduled_end_at``) is a hard ceiling on
-    every run still in progress: once it arrives the competition ends and
-    the run stops with it, so a live countdown must aim at the earlier of
-    the two deadlines. Only a live competition's schedule binds — an ended
-    competition has already frozen every run at its ``ends_at``.
-    """
+    """When this run actually stops: the run clock, or an earlier scheduled end.
+    A scheduled end is a hard ceiling on every run in progress, and only a live
+    competition's schedule binds."""
     end = player.ends_at if player is not None else None
     scheduled = getattr(comp, "scheduled_end_at", None) if comp is not None else None
     if (comp is not None and comp.status == "live"
@@ -155,18 +159,22 @@ def _service_rows(store: Store, comp: CompetitionRecord,
 
 def _service_rows_for(store: Store, comp: CompetitionRecord,
                       box_id: Optional[str], scenario_name: str,
-                      scenario_version: int) -> list:
+                      scenario_version: int, *,
+                      sla_by_box: Optional[dict] = None) -> list:
     services = scenario_mod.load_services(store, scenario_name,
                                           scenario_version)
     if not services:
         return []
     states = {}
     if box_id:
-        for svc in services:
-            cid = svc.get("check_id")
-            rec = store.get_sla_state(box_id, cid)
-            if rec is not None:
-                states[cid] = rec
+        if sla_by_box is not None:
+            states = sla_by_box.get(box_id) or {}
+        else:
+            for svc in services:
+                cid = svc.get("check_id")
+                rec = store.get_sla_state(box_id, cid)
+                if rec is not None:
+                    states[cid] = rec
     out = []
     for svc in services:
         cid = svc.get("check_id")
@@ -186,13 +194,8 @@ def _service_rows_for(store: Store, comp: CompetitionRecord,
 def service_rows(store: Store, comp: CompetitionRecord,
                  box_id: Optional[str] = None,
                  player: Optional[PlayerRecord] = None) -> list:
-    """Public service rows for a player, including before their box joins.
-
-    An unbound slot still shows every scored service (state PENDING, empty
-    history) so the dashboard's uptime strip has real names from the start.
-    With ``player`` (multi-box seat) the strip covers the whole lineup;
-    without it, behavior is the single-box path it always was.
-    """
+    """Public service rows for a player, including before their box joins (every
+    scored service shows PENDING so the uptime strip has real names)."""
     if player is not None:
         boxes = _seat_boxes(store, comp, player)
         if len(store.get_competition_scenarios(comp.id)) > 1:
@@ -203,10 +206,7 @@ def service_rows(store: Store, comp: CompetitionRecord,
 
 def seat_boxes_view(store: Store, comp: CompetitionRecord, p) -> list:
     """Per-lineup-entry box state for the player pages:
-    {scenario_name, box_id, bound, claim_url, claim_uid, pending, error}.
-    Empty for a single-scenario competition -- those pages keep rendering
-    their exact pre-v1.2 VM card from the players row.
-    """
+    {scenario_name, box_id, bound, claim_url, claim_uid, pending, error}."""
     lineup = store.get_competition_scenarios(comp.id)
     if len(lineup) <= 1:
         return []
@@ -228,25 +228,27 @@ def seat_boxes_view(store: Store, comp: CompetitionRecord, p) -> list:
 
 
 def _seat_boxes(store: Store, comp: CompetitionRecord,
-                p) -> list:
-    """The seat's bound boxes as (scenario_name, scenario_version, box_id),
-    in lineup order. A single-box seat has exactly its players.box_id mirror
-    (the migration guarantees one slot per player, and the mirror tracks the
-    position-0 slot), so every aggregation downstream collapses to precisely
-    the pre-multi-box numbers.
-    """
+                p, *, slots_by_player: Optional[dict] = None) -> list:
+    slots = (slots_by_player.get(p.player_id, [])
+             if slots_by_player is not None
+             else store.list_run_slots(p.player_id))
     bound = [(s.scenario_name, s.scenario_version, s.box_id)
-             for s in store.list_run_slots(p.player_id) if s.box_id]
+             for s in slots if s.box_id]
     if not bound and p.box_id:
         bound = [(comp.scenario_name, comp.scenario_version, p.box_id)]
     return bound
 
 
-def _aggregate_scores(store: Store, boxes: list):
-    """Sum the seat's per-box score rows into the one-row shape the board
-    reads. None (never scored) is preserved for a seat with no scored box."""
-    scores = [s for s in (store.get_score(b_id) for _n, _v, b_id in boxes)
-              if s is not None]
+def _aggregate_scores(store: Store, boxes: list, *,
+                      scores_by_box: Optional[dict] = None):
+    """Sum the seat's per-box score rows into the one-row shape the board reads;
+    None (never scored) is preserved for a seat with no scored box."""
+    if scores_by_box is not None:
+        scores = [scores_by_box[b_id] for _n, _v, b_id in boxes
+                  if b_id in scores_by_box]
+    else:
+        scores = [s for s in (store.get_score(b_id) for _n, _v, b_id in boxes)
+                  if s is not None]
     if not scores:
         return None, 0
     agg = {
@@ -262,99 +264,96 @@ def _aggregate_scores(store: Store, boxes: list):
 
 
 def _seat_service_rows(store: Store, comp: CompetitionRecord, boxes: list,
-                       p) -> list:
-    """The seat's scored-service rows across the lineup. With one scenario
-    this is exactly _service_rows on the seat's box (the old path, including
-    its PENDING-before-join behavior); multi-box rows are concatenated in
-    lineup order and each carries a "scenario" label.
-    """
-    lineup = store.get_competition_scenarios(comp.id)
+                       p, *, lineup: Optional[list] = None,
+                       sla_by_box: Optional[dict] = None) -> list:
+    if lineup is None:
+        lineup = store.get_competition_scenarios(comp.id)
     if len(lineup) <= 1:
-        return _service_rows(store, comp, p.box_id)
+        return _service_rows_for(store, comp, p.box_id,
+                                 comp.scenario_name, comp.scenario_version,
+                                 sla_by_box=sla_by_box)
     by_scenario = {b[0]: b[2] for b in boxes}
     out = []
     for s_name, s_ver in lineup:
         box_id = by_scenario.get(s_name)
-        rows = _service_rows_for(store, comp, box_id, s_name, s_ver)
+        rows = _service_rows_for(store, comp, box_id, s_name, s_ver,
+                                 sla_by_box=sla_by_box)
         for r in rows:
             r["scenario"] = s_name
         out.extend(rows)
     return out
 
 
-def _scored_players(store: Store, comp: CompetitionRecord, now: float) -> list:
-    """(player, effective status, score, total) in scoreboard order.
-
-    One ordering function for the public board and the per-box rank shown in
-    the ranked report: totals first, then the stable started_at/player_id
-    ordering. Equal totals share a rank (standard competition ranking:
-    1, 2, 2, 4); the ordering keys only decide display order. A player whose
-    clock has run out is treated as finished even if no check-in has
-    persisted that status yet.
-
-    ``score`` is the seat's aggregate across its bound boxes (a single score
-    row for single-box competitions, with the same keys).
-    """
-    # A player is on the board only once a box is bound: a slot that has not
-    # connected yet must never look like a zero-point competitor.
+def _scored_players_with_boxes(store: Store, comp: CompetitionRecord,
+                               now: float, *,
+                               slots_by_player: Optional[dict] = None,
+                               scores_by_box: Optional[dict] = None) -> tuple:
+    """Return (scored_5tuples, scores_by_box) using bulk store queries."""
+    if slots_by_player is None:
+        slots_by_player = store.list_run_slots_for_competition(comp.id)
     players = []
+    all_box_ids = []
     for p in store.list_players(comp.id):
         if p.status not in ("running", "finished"):
             continue
-        boxes = _seat_boxes(store, comp, p)
+        boxes = _seat_boxes(store, comp, p, slots_by_player=slots_by_player)
         if boxes:
             players.append((p, boxes))
+            all_box_ids.extend(b_id for _n, _v, b_id in boxes)
+    if scores_by_box is None:
+        scores_by_box = store.get_scores_for_boxes(all_box_ids)
     scored = []
     for p, boxes in players:
         status = p.status
-        # Lazy finish: past the effective end (run clock or a live
-        # competition's scheduled-end wall time) the run is over even before
-        # the sweeper persists it — the clock is the truth, the row catches up.
+        # Lazy finish: past the effective end the run is over even before the
+        # sweeper persists it -- the clock is the truth, the row catches up.
         effective_end = effective_run_end(comp, p)
         if status == "running" and effective_end is not None and now >= effective_end:
             status = "finished"
-        score, total = _aggregate_scores(store, boxes)
-        scored.append((p, status, score, total))
+        score, total = _aggregate_scores(store, boxes, scores_by_box=scores_by_box)
+        scored.append((p, status, score, total, boxes))
     scored.sort(key=lambda item: (
         -item[3], item[0].started_at or 0, item[0].player_id))
-    return scored
+    return scored, scores_by_box
+
+
+def _scored_players(store: Store, comp: CompetitionRecord, now: float) -> list:
+    """(player, effective status, score, total) in scoreboard order: totals
+    first, then stable started_at/player_id ordering; equal totals share a rank
+    (1, 2, 2, 4) and a clock that has run out counts as finished."""
+    scored, _scores = _scored_players_with_boxes(store, comp, now)
+    return [(p, status, score, total) for p, status, score, total, _boxes in scored]
 
 
 def _shared_rank(scored: list, total: int) -> int:
     """Standard competition rank for ``total`` on ``scored`` (1,2,2,4)."""
-    return 1 + sum(1 for _p, _s, _sc, row_total in scored
-                   if row_total > total)
+    return 1 + sum(1 for item in scored if item[3] > total)
 
 
 def rank_for_player(store: Store, comp: Optional[CompetitionRecord],
                     player: Optional[PlayerRecord],
                     now: Optional[float] = None) -> "tuple[Optional[int], Optional[int]]":
-    """(position, total players) for ``player`` on the live scoreboard.
-
-    Returns (None, None) for a box that is not attached to a competition, and
-    (None, total) if the player is no longer on the board (e.g. removed).
-    Equal totals share a position. The identity comparison is by player_id,
-    not object identity.
-    """
+    """(position, total players) for ``player`` on the live scoreboard;
+    (None, None) when the box is unattached, (None, total) when off the board."""
     if comp is None or player is None:
         return None, None
     now = time.time() if now is None else now
-    scored = _scored_players(store, comp, now)
-    for row_player, _status, _score, total in scored:
+    scored, _scores = _scored_players_with_boxes(store, comp, now)
+    for row_player, _status, _score, total, _boxes in scored:
         if row_player.player_id == player.player_id:
             return _shared_rank(scored, total), len(scored)
     return None, len(scored)
 
 
 def _row_for(store: Store, comp: CompetitionRecord, p, status, score, total,
-             now: float) -> dict:
-    """One leaderboard row, shared by the public payload and player_board_row.
-
-    ``score`` is the seat's aggregate (see _aggregate_scores); its "parts"
-    carry the per-box rows, which only multi-box competitions surface (as a
-    "boxes" breakdown) so a single-box row keeps its exact v1.1 shape.
-    """
-    boxes = _seat_boxes(store, comp, p)
+             now: float, *, boxes: Optional[list] = None,
+             lineup: Optional[list] = None,
+             sla_by_box: Optional[dict] = None,
+             scores_by_box: Optional[dict] = None) -> dict:
+    if boxes is None:
+        boxes = _seat_boxes(store, comp, p)
+    if lineup is None:
+        lineup = store.get_competition_scenarios(comp.id)
     row = {
         "player_id": p.player_id,
         "name": p.display_name,
@@ -370,33 +369,35 @@ def _row_for(store: Store, comp: CompetitionRecord, p, status, score, total,
         "remaining_s": (_remaining_from(effective_run_end(comp, p), now)
                         if status == "running" else 0),
         "last_checkin": score["updated_at"] if score else None,
-        "services": _seat_service_rows(store, comp, boxes, p),
+        "services": _seat_service_rows(store, comp, boxes, p,
+                                       lineup=lineup, sla_by_box=sla_by_box),
         "box_bound": bool(boxes),
     }
-    if len(store.get_competition_scenarios(comp.id)) > 1:
-        # Stable shape for multi-lineup boards: every seat gets the per-box
-        # breakdown (a partially bound seat simply lists fewer boxes).
+    if len(lineup) > 1:
         row["boxes"] = [
             {"scenario_name": s_name, "box_id": b_id,
-             "total": (store.get_score(b_id) or {}).get("total", 0)}
+             "total": (scores_by_box.get(b_id) if scores_by_box is not None
+                       else (store.get_score(b_id) or {})).get("total", 0)
+             if (scores_by_box is None or b_id in scores_by_box) else 0}
             for s_name, _v, b_id in boxes]
     return row
 
 
 def player_board_row(store: Store, comp: CompetitionRecord, player,
                      now: Optional[float] = None) -> Optional[dict]:
-    """The leaderboard row for one player, even when the public board is hidden.
-
-    A hidden board withholds everyone else's standings, but a player's own
-    score and rank are their own data (the on-box report shows them too).
-    Returns None with no scored check-in; adds ``board_total`` so the rank
-    line can say "of N" without the public rows.
-    """
+    """The leaderboard row for one player, even when the public board is hidden:
+    a player's own score and rank are their own data."""
     now = time.time() if now is None else now
-    scored = _scored_players(store, comp, now)
-    for p, status, score, total in scored:
+    lineup = store.get_competition_scenarios(comp.id)
+    scored, scores_by_box = _scored_players_with_boxes(store, comp, now)
+    for p, status, score, total, boxes in scored:
         if p.player_id == player.player_id:
-            row = _row_for(store, comp, p, status, score, total, now)
+            sla_by_box = store.get_sla_states_for_boxes(
+                [b_id for _n, _v, b_id in boxes])
+            row = _row_for(store, comp, p, status, score, total, now,
+                           boxes=boxes, lineup=lineup,
+                           sla_by_box=sla_by_box,
+                           scores_by_box=scores_by_box)
             row["rank"] = _shared_rank(scored, total)
             row["board_total"] = len(scored)
             return row
@@ -404,12 +405,30 @@ def player_board_row(store: Store, comp: CompetitionRecord, player,
 
 
 def leaderboard_payload(store: Store, comp: CompetitionRecord,
-                        now: Optional[float] = None) -> dict:
+                        now: Optional[float] = None,
+                        *, public: bool = False,
+                        include_hidden: bool = False) -> dict:
     now = time.time() if now is None else now
+    lineup = store.get_competition_scenarios(comp.id)
     rows = []
-    if not comp.leaderboard_hidden:
-        for p, status, score, total in _scored_players(store, comp, now):
-            rows.append(_row_for(store, comp, p, status, score, total, now))
+    if include_hidden or not comp.leaderboard_hidden:
+        scored, scores_by_box = _scored_players_with_boxes(store, comp, now)
+        all_box_ids = [b_id for _p, _st, _sc, _tot, boxes in scored
+                       for _n, _v, b_id in boxes]
+        sla_by_box = store.get_sla_states_for_boxes(all_box_ids)
+        for p, status, score, total, boxes in scored:
+            row = _row_for(store, comp, p, status, score, total, now,
+                           boxes=boxes, lineup=lineup,
+                           sla_by_box=sla_by_box,
+                           scores_by_box=scores_by_box)
+            if public:
+                row.pop("player_id", None)
+                if "boxes" in row:
+                    row["boxes"] = [
+                        {"scenario_name": b["scenario_name"], "total": b["total"]}
+                        for b in row["boxes"]
+                    ]
+            rows.append(row)
     previous_total = None
     previous_rank = 0
     for position, row in enumerate(rows, start=1):
@@ -418,17 +437,21 @@ def leaderboard_payload(store: Store, comp: CompetitionRecord,
             previous_total = row["total"]
         row["rank"] = previous_rank
     return {
-        "competition": public_competition_payload(store, comp, now=now),
+        "competition": public_competition_payload(store, comp, now=now,
+                                                  lineup=lineup),
         "leaderboard": rows,
         "generated_at": now,
     }
 
 
 def public_competition_payload(store: Store, comp: CompetitionRecord,
-                               now: Optional[float] = None) -> dict:
+                               now: Optional[float] = None, *,
+                               lineup: Optional[list] = None) -> dict:
     now = time.time() if now is None else now
     count = store.count_players(comp.id)
     waiting = store.count_waiting_players(comp.id)
+    if lineup is None:
+        lineup = store.get_competition_scenarios(comp.id)
     theme = {}
     if comp.theme_json:
         try:
@@ -448,9 +471,9 @@ def public_competition_payload(store: Store, comp: CompetitionRecord,
         "player_count": count,
         "waiting_count": waiting,
         "duration_s": comp.duration_s,
-        # v1.2: 1 for every competition that predates lineups; >1 for a
-        # multi-box competition (pages use it to pick their rendering).
-        "box_count": max(1, len(store.get_competition_scenarios(comp.id))),
+        # 1 for every competition that predates lineups; >1 for a multi-box
+        # competition (pages use it to pick their rendering).
+        "box_count": max(1, len(lineup)),
         "started_at": comp.started_at,
         "ended_at": comp.ended_at,
         "scheduled_end_at": getattr(comp, "scheduled_end_at", None),
@@ -463,15 +486,9 @@ def public_competition_payload(store: Store, comp: CompetitionRecord,
 
 def extend_runs(store: Store, comp: CompetitionRecord, seconds: int, *,
                 now: Optional[float] = None) -> dict:
-    """Grant overtime to a live competition's runs (admin action).
-
-    Scoring runs on the engine receipt clock against stored ``ends_at``, so
-    this only moves deadlines, never box clocks: running clocks slide by
-    ``seconds``; a run frozen by expiry restarts at ``now + seconds`` on an
-    even footing; released boxes (no agent left) and never-claimed invited
-    slots are skipped; removed/disqualified are never touched. Returns a
-    report the admin API forwards verbatim; the caller audits it.
-    """
+    """Grant overtime to a live competition's runs. Scoring runs on the engine
+    receipt clock against stored ``ends_at``, so this only moves deadlines, never
+    box clocks; released and never-claimed slots are skipped."""
     now = time.time() if now is None else now
     if comp.status != "live":
         raise ExtendRefused("only a live competition can be extended")
@@ -480,7 +497,14 @@ def extend_runs(store: Store, comp: CompetitionRecord, seconds: int, *,
         raise ExtendRefused("extension must be between 1 minute and 6 hours")
     extended, resumed, skipped = [], [], []
     for p in store.list_players(comp.id):
-        if p.box_released_at:
+        slots = store.list_run_slots(p.player_id)
+        bound_slots = [s for s in slots if s.box_id]
+        has_bound_box = bool(bound_slots or p.box_id)
+        if bound_slots:
+            all_released = all(bool(s.box_released_at) for s in bound_slots)
+        else:
+            all_released = bool(p.box_released_at)
+        if all_released and (has_bound_box or p.box_released_at):
             skipped.append({"name": p.display_name, "status": p.status,
                             "reason": "box released"})
             continue
@@ -489,16 +513,16 @@ def extend_runs(store: Store, comp: CompetitionRecord, seconds: int, *,
             extended.append({"player_id": p.player_id,
                              "name": p.display_name,
                              "ends_at": p.ends_at + seconds})
-        elif p.status == "finished" and p.box_id:
+        elif p.status == "finished" and has_bound_box:
             store.update_player(p.player_id, status="running", finished_at=None,
                                 ends_at=now + seconds)
             resumed.append({"player_id": p.player_id,
                             "name": p.display_name,
                             "ends_at": now + seconds})
         elif p.status in ("invited", "running"):
-            # invited has no clock yet; running-without-ends_at cannot happen,
-            # but leave anything unexplainable untouched and say so. Removed
-            # and disqualified slots fall through, never touched, by design.
+            # invited has no clock yet; running-without-ends_at cannot happen, but
+            # leave anything unexplainable untouched. Removed and disqualified
+            # slots fall through, never touched, by design.
             skipped.append({"name": p.display_name, "status": p.status})
     return {"minutes": seconds // 60, "seconds": seconds,
             "extended": extended, "resumed": resumed, "skipped": skipped}
@@ -508,8 +532,6 @@ class ExtendRefused(Exception):
     """The competition is not in a state that accepts an extension."""
 
 
-#: sanity bound on a scheduled end: far enough for any multi-day event,
-#: tight enough to catch a fat-fingered year.
 MAX_SCHEDULE_HORIZON_S = 30 * 24 * 3600
 
 
@@ -518,15 +540,9 @@ class ScheduleRefused(Exception):
 
 
 def parse_scheduled_end(raw: str, now: float) -> float:
-    """Parse an admin-supplied wall-clock time into an epoch (local time).
-
-    Accepts the datetime-local forms a browser sends (``YYYY-MM-DDTHH:MM``
-    and with ``:SS``), the same with a space instead of ``T``, and full ISO
-    strings with an explicit offset (honored as-is). A naive time is read in
-    the engine's local zone — the same zone every page renders timestamps
-    in. The value must land strictly in the future and within
-    ``MAX_SCHEDULE_HORIZON_S``; anything else raises ``ScheduleRefused``.
-    """
+    """Parse an admin-supplied wall-clock time into an epoch (local time). The
+    value must land strictly in the future and within ``MAX_SCHEDULE_HORIZON_S``;
+    anything else raises ``ScheduleRefused``."""
     text = (raw or "").strip()
     if not text:
         raise ScheduleRefused("no time given")
@@ -549,7 +565,6 @@ def parse_scheduled_end(raw: str, now: float) -> float:
 
 
 def format_scheduled_end(when: Optional[float]) -> str:
-    """Human form for flash messages and audit rows (server-local time)."""
     if not when:
         return ""
     return datetime.datetime.fromtimestamp(float(when)).strftime("%Y-%m-%d %H:%M")
@@ -557,14 +572,9 @@ def format_scheduled_end(when: Optional[float]) -> str:
 
 def schedule_end(store: Store, comp: CompetitionRecord,
                  when: Optional[float], *, now: Optional[float] = None) -> CompetitionRecord:
-    """Set (``when`` as an epoch) or clear (``None``) the competition's
-    scheduled end and return the fresh record.
-
-    The schedule is metadata, exactly like ``Extend``: nothing about the box
-    side changes when it is set. When the time arrives, the sweeper ends the
-    competition exactly as an admin End would — every run still in progress
-    stops, the score freezes, and the pool is torn down.
-    """
+    """Set (``when`` as an epoch) or clear (``None``) the competition's scheduled
+    end: metadata only. When the time arrives the sweeper ends the competition
+    exactly as an admin End would."""
     now = time.time() if now is None else now
     if comp.status not in ("draft", "live"):
         raise ScheduleRefused(
@@ -582,14 +592,9 @@ def schedule_end(store: Store, comp: CompetitionRecord,
 
 def sweep_scheduled_ends(store: Store, *, now: Optional[float] = None,
                          cleanup=None) -> list:
-    """End every live competition whose scheduled end has arrived.
-
-    Runs once per sweep tick, independent of the VM-claim sweep: a scheduled
-    end must fire even with no portal configured. Ending is the exact
-    admin-End path; ``cleanup`` is the caller-injected pool teardown (claims
-    would import circularly; ``None`` defers VM work one tick). Best effort
-    per competition — one failure never skips the others.
-    """
+    """End every live competition whose scheduled end has arrived, once per
+    sweep tick and independent of the claim sweep: a scheduled end must fire even
+    with no portal configured. Best effort per competition."""
     now = time.time() if now is None else now
     ended = []
     for comp in store.list_competitions():
@@ -619,12 +624,17 @@ def sweep_scheduled_ends(store: Store, *, now: Optional[float] = None,
     return ended
 
 
-def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
-                now: Optional[float] = None) -> tuple:
-    """Verify and bind a box to a player. Returns (status, payload).
+from engine.wire import (
+    agent_version_compatible as _agent_version_compatible,
+    is_valid_sqlite_int,
+)
 
-    status is an HTTP status code; payload is a JSON-able dict.
-    """
+
+def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
+                now: Optional[float] = None,
+                next_checkin_s: int = 60) -> tuple:
+    """Verify and bind a box to a player; returns (HTTP status, JSON-able
+    payload)."""
     now = time.time() if now is None else now
     required = {
         "join_code": str, "box_id": str, "public_key": str,
@@ -638,24 +648,47 @@ def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
         if key == "scenario_version":
             if isinstance(body[key], bool) or not isinstance(body[key], int):
                 return 400, {"error": "malformed body: scenario_version has wrong type"}
+            if not is_valid_sqlite_int(body[key]):
+                return 400, {"error": "malformed body: scenario_version out of range"}
         elif not isinstance(body[key], typ) or not body[key]:
             return 400, {"error": f"malformed body: {key} has wrong type"}
     if len(body["box_id"]) > 128:
         return 400, {"error": "malformed body: box_id too long"}
+    if not _agent_version_compatible(body["agent_version"]):
+        return 400, {
+            "error": (f"incompatible agent_version {body['agent_version']!r} "
+                      f"(engine expects major version {AGENT_VERSION.split('.')[0]})")
+        }
     try:
         public_key = base64.b64decode(body["public_key"], validate=True)
     except Exception:
         return 400, {"error": "malformed body: public_key is not valid base64"}
+    code = str(body.get("join_code", "")).strip().upper()
+    if not code:
+        return 403, {"error": "invalid join code"}
+    code_hash = hash_join_code(server_secret, code)
+    # Pre-check code validity in SQLite before running expensive Ed25519
+    # signature verification so invalid/expired codes cannot exhaust VerifyGate.
+    pre_player = store.get_player_by_join_hash(code_hash)
+    if pre_player is None:
+        return 403, {"error": "invalid join code"}
+    pre_comp = store.get_competition(pre_player.competition_id)
+    if pre_comp is None:
+        return 403, {"error": "invalid join code"}
+    if pre_player.status not in ("invited", "running"):
+        return 409, {"error": "this player already has a box"}
+    if (pre_player.join_code_expires_at is not None
+            and pre_player.join_code_expires_at < now):
+        return 410, {"error": "join code expired; ask the admin for a new one"}
+    if pre_comp.status != "live":
+        return 409, {"error": "competition is not accepting joins"}
+
     canonical_bytes = canon.canonicalize(body)
     verified = verify_gate.verify(public_key, canonical_bytes, sig)
     if verified is None:
         return 503, {"error": "engine busy verifying signatures; retry"}
     if not verified:
         return 403, {"error": "bad signature"}
-    code = str(body.get("join_code", "")).strip().upper()
-    if not code:
-        return 403, {"error": "invalid join code"}
-    code_hash = hash_join_code(server_secret, code)
     status, player, comp = store.bind_player_box_atomic(
         code_hash, body["box_id"], body["public_key"], body["scenario_name"],
         body["scenario_version"], now=now,
@@ -680,14 +713,13 @@ def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
         "player_name": player.display_name,
         "competition_name": comp.name,
         "competition_slug": comp.slug,
-        "run_ends_at": player.ends_at,
-        "checkin_interval_s": 60,
+        "run_ends_at": effective_run_end(comp, player),
+        "checkin_interval_s": max(1, int(next_checkin_s)),
         "last_seq": 0,
     }
 
 
 def derive_slug(name: str, taken: "set[str]") -> str:
-    """Slugify a competition name; -2/-3... suffixes on collisions."""
     base = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
     if not base:
         base = "competition"
@@ -722,16 +754,18 @@ def create_competition(store: Store, *, slug: str, name: str,
         raise ValueError("duration_s must be at least 60 seconds.")
     if store.get_competition_by_slug(slug) is not None:
         raise ValueError("That slug is already in use.")
-    # The lineup is one entry (the legacy pair) or an explicit ordered list;
-    # the competition-level scenario_* fields mirror entry 0 in both cases.
+    # The lineup is one entry or an explicit ordered list; the
+    # competition-level scenario_* fields mirror entry 0 in both cases.
     lineup = [(scenario_name, int(scenario_version))] if scenarios is None \
         else [(n, int(v)) for n, v in scenarios]
+    if not lineup:
+        raise ValueError("At least one scenario is required.")
     if len(set(n for n, _ in lineup)) != len(lineup):
         raise ValueError("A lineup scenario may appear only once.")
     for entry_name, entry_version in lineup:
         # The box folder holds exactly one current version per scenario;
-        # running anything else is refused (competitions migrate forward,
-        # never back) -- enforced per lineup entry.
+        # running anything else is refused -- competitions migrate forward,
+        # never back. Enforced per lineup entry.
         current = scenario_mod.current_box_scenario(entry_name)
         if current is not None and entry_version != current[0]:
             raise ValueError(
@@ -744,10 +778,6 @@ def create_competition(store: Store, *, slug: str, name: str,
             raise ValueError(
                 f"Scenario {entry_name} v{entry_version} is not on the "
                 f"engine; sync the box folder or upload the record.")
-        # The box is on the engine and its rubric is fine; only its pool
-        # block failed to expand. Say that -- "no such scenario" sends the
-        # operator hunting for a file that is sitting right there, and the
-        # real fix is an environment variable or a pools-file entry.
         problem = scenario_mod.pool_problem(entry_name)
         if problem:
             raise ValueError(
@@ -765,43 +795,81 @@ def create_competition(store: Store, *, slug: str, name: str,
 def create_player_with_code(store: Store, comp: CompetitionRecord,
                             display_name: str, server_secret: bytes,
                             ttl_s: int = 1800):
-    """Reserve a player slot and mint a one-time join code."""
     err = validate_display_name(display_name)
     if err:
         return None, None, err
-    if comp.status != "live" or not comp.join_open:
-        return None, None, "This competition is not accepting joins."
-    count = store.count_players(comp.id)
-    if comp.max_players and count >= comp.max_players:
-        return None, None, "This competition is full."
     cleaned = _WS_RE.sub(" ", display_name.strip())
     norm = normalize_name(display_name)
-    for _ in range(5):
-        code = generate_join_code()
-        try:
-            player = store.create_player(
-                comp.id, cleaned, norm,
-                hash_join_code(server_secret, code),
-                time.time() + ttl_s, join_code_plain=code,
-            )
-        except JoinCodeCollision:
-            # A code collision across concurrent fields: mint another — this
-            # must not surface as "name already taken".
-            continue
-        if player is None:
-            return None, None, "That name is already taken in this competition."
-        # One claim/bind slot per lineup entry, created with the seat so the
-        # sweeper can work each box independently (a single-scenario
-        # competition -- every seat until v1.2 -- gets exactly one, mirroring
-        # the player row).
-        lineup = store.get_competition_scenarios(comp.id)
-        if not lineup:
-            lineup = [(comp.scenario_name, comp.scenario_version)]
-        store.create_run_slots(player.player_id, comp.id, lineup)
-        # The seat also gets its shareable team link now, so a joining captain
-        # can hand teammates access before the box even finishes binding.
-        if rotate_team_token(store, player, server_secret) is None:
-            store.remove_player(player.player_id)
-            return None, None, "Could not allocate a team link; try again."
-        return store.get_player(player.player_id), code, None
+    with store.atomic():
+        fresh_comp = store.get_competition(comp.id) or comp
+        if fresh_comp.status != "live" or not fresh_comp.join_open:
+            return None, None, "This competition is not accepting joins."
+        count = store.count_players(fresh_comp.id)
+        if fresh_comp.max_players and count >= fresh_comp.max_players:
+            return None, None, "This competition is full."
+        for _ in range(5):
+            code = generate_join_code()
+            try:
+                player = store.create_player(
+                    fresh_comp.id, cleaned, norm,
+                    hash_join_code(server_secret, code),
+                    time.time() + ttl_s, join_code_plain=code,
+                )
+            except JoinCodeCollision:
+                # A code collision across concurrent fields: mint another -- this must
+                # not surface as "name already taken".
+                continue
+            if player is None:
+                return None, None, "That name is already taken in this competition."
+            lineup = store.get_competition_scenarios(fresh_comp.id)
+            if not lineup:
+                lineup = [(fresh_comp.scenario_name, fresh_comp.scenario_version)]
+            store.create_run_slots(player.player_id, fresh_comp.id, lineup)
+            if rotate_team_token(store, player, server_secret) is None:
+                store.remove_player(player.player_id)
+                return None, None, "Could not allocate a team link; try again."
+            return store.get_player(player.player_id), code, None
     return None, None, "Could not allocate a join code; try again."
+
+
+def extend_competition_with_pool(
+    store: Store,
+    comp: CompetitionRecord,
+    minutes: int,
+    *,
+    actor: str,
+    remote_addr: Optional[str] = None,
+    extend_pool_fn=None,
+) -> dict:
+    """Multi-step overtime mutation: extend live runs, bump portal pool expiry,
+    shift scheduled_end_at if set, and record the audit entry."""
+    seconds = minutes * 60
+    report = extend_runs(store, comp, seconds)
+    bump = {"bumped": False, "reason": "not attempted"}
+    if extend_pool_fn is not None:
+        try:
+            bump = extend_pool_fn(store, comp, seconds)
+        except Exception as exc:
+            bump = {"bumped": False, "reason": str(exc)[:200]}
+    scheduled_moved_to = None
+    if comp.scheduled_end_at is not None:
+        scheduled_moved_to = comp.scheduled_end_at + seconds
+        store.update_competition(comp.id, scheduled_end_at=scheduled_moved_to)
+    store.add_audit(
+        actor,
+        "competition_extend",
+        comp.id,
+        details_json=json.dumps({
+            "minutes": minutes,
+            "extended": len(report["extended"]),
+            "resumed": len(report["resumed"]),
+            "scheduled_end_moved_to": scheduled_moved_to,
+            "vm_bump": bump,
+        }),
+        remote_addr=remote_addr,
+    )
+    return {
+        "report": report,
+        "vm_bump": bump,
+        "scheduled_moved_to": scheduled_moved_to,
+    }

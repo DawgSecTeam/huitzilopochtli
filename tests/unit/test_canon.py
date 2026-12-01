@@ -17,8 +17,6 @@ def test_nested_dict_key_order_independence():
 
 
 def test_nested_list_order_preserved_and_consistent():
-    # Lists are ordered structures; canonicalize must not reorder list items,
-    # but two equal structures (same list order) must canonicalize identically.
     a = {"items": [{"y": 1, "x": 2}, {"b": 3, "a": 4}]}
     b = {"items": [{"x": 2, "y": 1}, {"a": 4, "b": 3}]}
     assert canonicalize(a) == canonicalize(b)
@@ -42,7 +40,6 @@ def test_no_trailing_newline():
 
 
 def test_minimal_separators():
-    # separators=(",", ":") means no spaces after ',' or ':'
     result = canonicalize({"a": 1, "b": 2})
     assert b", " not in result
     assert b": " not in result
@@ -55,8 +52,6 @@ def test_sorted_keys_in_output():
 
 
 def test_non_ascii_not_escaped():
-    # ensure_ascii=False: non-ASCII characters should appear as literal UTF-8
-    # bytes in the output, not as \uXXXX escape sequences.
     result = canonicalize({"name": "café"})
     assert "café".encode("utf-8") in result
     assert b"\\u" not in result
@@ -69,12 +64,8 @@ def test_non_ascii_round_trip_bytes():
 
 
 def test_decomposed_vs_composed_dict_key_canonicalizes_identically():
-    # BUG-C1: dict KEYS were not NFC-normalized (only values were), so an
-    # agent and engine that disagree on a key's Unicode form (e\u0301 vs é)
-    # produced different canonical bytes and a broken §7 signature. Both forms
-    # must canonicalize identically.
-    decomposed = {"e\u0301": "value"}   # e + combining acute accent
-    composed = {"\u00e9": "value"}      # é precomposed
+    decomposed = {"e\u0301": "value"}
+    composed = {"\u00e9": "value"}
     assert canonicalize(decomposed) == canonicalize(composed)
 
 
