@@ -28,14 +28,14 @@ def _rgba(hex_color: str, alpha: float) -> str:
 # favicon and the accent-contrast anchors all read this table.
 _THEMES = {
     "dark": {
-        "bg": "#181410", "surface": "#211c16", "surface-2": "#2b251d",
-        "header": "#181410",
-        "ink": "#efe8da", "ink-2": "#ddd2bf", "muted": "#b3a58f",
-        "faint": "#a1947c",
-        "line": "#37301f", "line-2": "#5c5140",
-        "accent": "#c99a62", "on-accent": "#211c16",
+        "bg": "#141413", "surface": "#1c1c1a", "surface-2": "#252523",
+        "header": "#141413",
+        "ink": "#eceae4", "ink-2": "#d3d0c8", "muted": "#a39f96",
+        "faint": "#918d84",
+        "line": "#2e2d2a", "line-2": "#4a4843",
+        "accent": "#c99a62", "on-accent": "#141413",
         "ok": "#7fae7a", "warn": "#c9973f", "danger": "#d96f66",
-        "display-bg": "#0f0c09",
+        "display-bg": "#0e0e0d",
     },
     "light": {
         "bg": "#f7f1e3", "surface": "#efe8d8", "surface-2": "#e6dcc6",
@@ -45,7 +45,7 @@ _THEMES = {
         "line": "#ddd2ba", "line-2": "#8d7f66",
         "accent": "#5f4a38", "on-accent": "#f7f1e3",
         "ok": "#3a6a41", "warn": "#7c5717", "danger": "#a03a30",
-        "display-bg": "#0f0c09",
+        "display-bg": "#0e0e0d",
     },
 }
 _SEMANTIC_BG = {
@@ -368,13 +368,13 @@ THEME_INIT = (
     "var cur=d.getAttribute('data-theme');"
     "if(cur==='light'||cur==='dark'){var m0=document.querySelector("
     "'meta[name=theme-color]');if(m0)m0.setAttribute('content',"
-    "cur==='light'?'#f7f1e3':'#181410');return;}"
+    f"cur==='light'?'{_THEMES['light']['bg']}':'{_THEMES['dark']['bg']}');return;}}"
     "var t=localStorage.getItem('huitz-theme');"
     "if(t!=='light'&&t!=='dark'){t=(window.matchMedia&&"
     "matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';}"
     "d.setAttribute('data-theme',t);"
     "var m=document.querySelector('meta[name=theme-color]');"
-    "if(m)m.setAttribute('content',t==='light'?'#f7f1e3':'#181410');}"
+    f"if(m)m.setAttribute('content',t==='light'?'{_THEMES['light']['bg']}':'{_THEMES['dark']['bg']}');}}"
     "catch(e){d.setAttribute('data-theme','light');}})();"
 )
 
@@ -436,7 +436,7 @@ def layout(title: str, body: str, *, comp: Optional[CompetitionRecord] = None,
     return f"""<!doctype html>
 <html lang="en"{theme_attr}><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" id="theme-color" content="#181410">
+<meta name="theme-color" id="theme-color" content="{_THEMES['dark']['bg']}">
 <link rel="icon" href="{_FAVICON}">
 <title>{esc(title)} · Huitzilopochtli</title>{noscript}
 <script src="{static_url('theme-init.js')}"></script>

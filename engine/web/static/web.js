@@ -6,7 +6,7 @@ var tbtn=document.getElementById('theme-toggle');
 function themeLabel(t){return t==='dark'?'Switch to light theme':'Switch to dark theme';}
 function setThemeMeta(t){
   var m=document.querySelector('meta[name=theme-color]');
-  if(m)m.setAttribute('content',t==='light'?'#f7f1e3':'#181410');
+  if(m)m.setAttribute('content',t==='light'?'#f7f1e3':'#141413');
 }
 if(tbtn){
   tbtn.addEventListener('click',function(){
@@ -389,6 +389,8 @@ function poll(){
       if(!r.ok){throw 0;}return r.text();
     }).then(function(text){
       pollOk();
+      var stamp='updated '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+      $all('[data-live-ind]').forEach(function(el){el.textContent=stamp;});
       var doc=new DOMParser().parseFromString(text,'text/html');
       var fresh=doc.getElementById(node.id);
       if(fresh&&fresh.outerHTML!==node.outerHTML){

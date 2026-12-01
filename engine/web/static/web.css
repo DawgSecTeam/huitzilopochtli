@@ -2,20 +2,22 @@
 --font-serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
 --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;
 --pad-card:var(--s4) var(--s5);--pad-cell:var(--s2) var(--s3);
---control:32px;--gap-stack:var(--s4);--margin-trail:var(--s7);--header-h:56px}
+--control:36px;--gap-stack:var(--s4);--margin-trail:var(--s7);--header-h:56px}
+html{scroll-padding-top:calc(var(--header-h) + var(--s4))}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--font-sans);
+body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.55 var(--font-sans);
 --accent-text:var(--accent-dk);--accent-fill:var(--accent-fill-dk)}
 html[data-theme=light] body{--accent-text:var(--accent-lt);--accent-fill:var(--accent-fill-lt)}
 h1,h2,.brand,.bigscore,.bigtime,.err-code{font-family:var(--font-serif)}
-h1,h2{letter-spacing:-.005em;margin:0}
+h1,h2{letter-spacing:-.005em;margin:0;text-wrap:balance}
+p{text-wrap:pretty}
 h1{font-size:clamp(1.45rem,3vw,1.95rem)}h2{font-size:1.05rem}
 a{color:var(--accent-text);text-decoration:none}a:hover{text-decoration:underline}
 :focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
 .wrap{max-width:1200px;margin:0 auto;padding:0 var(--s5)}
-main.wrap{display:flex;flex-direction:column;gap:var(--gap-stack);padding:var(--s6) var(--s5) var(--s7)}
+main.wrap{flex:1 0 auto;width:100%;display:flex;flex-direction:column;gap:var(--gap-stack);padding:var(--s6) var(--s5) var(--s7)}
 .skip{position:absolute;left:-9999px;top:0;z-index:200}
-.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 .skip:focus-visible{left:var(--s2);top:var(--s2);background:var(--surface);border:1px solid var(--line-2);padding:var(--s2) var(--s3);color:var(--ink);font-weight:700;font-size:.8rem;text-transform:uppercase;letter-spacing:.07em;text-decoration:none}
 .top{position:sticky;top:0;z-index:20;background:var(--header);border-bottom:1px solid var(--line-2)}
 .top .wrap{display:flex;align-items:center;justify-content:space-between;gap:var(--s5);min-height:var(--header-h)}
@@ -36,7 +38,8 @@ text), and the 2px nudge matches the text entries' optical center — their own
 .icon-btn:hover{color:var(--ink)}
 .icon-btn svg{width:1rem;height:1rem}
 html[data-theme=dark] .ic-moon{display:none}html[data-theme=light] .ic-sun{display:none}
-.section-title{margin:var(--s6) 0 calc(-1 * var(--s2));color:var(--muted);font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.12em}
+.section-title{margin:var(--s6) 0 var(--s3);color:var(--muted);font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.12em}
+.section-title:first-child{margin-top:var(--s2)}
 .hero{padding:var(--s2) 0 0}
 .hero .lede{margin:.35rem 0 0;color:var(--muted);max-width:46rem;font-family:var(--font-serif);font-size:1.02rem}
 .page-head,.page-head-row{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--s4);flex-wrap:wrap;padding:var(--s2) 0 0}
@@ -138,7 +141,7 @@ td.rank{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
 .comp-actions{display:flex;gap:var(--s2);flex-wrap:wrap}
 .stack{display:flex;flex-direction:column;gap:var(--s3)}
 label{display:flex;flex-direction:column;gap:.32rem;color:var(--ink-2);font-weight:600;font-size:.92rem}
-input,select,textarea{background:var(--bg);border:1px solid var(--line-2);border-radius:0;color:var(--ink);font:inherit;width:100%}
+input,select,textarea{background:var(--bg);border:1px solid var(--line-2);border-radius:0;color:var(--ink);font:inherit;width:100%;accent-color:var(--accent-text)}
 input,select{height:var(--control);padding:0 .6rem}
 textarea{padding:.5rem .6rem}
 input[type=color]{padding:.15rem;width:3.2rem;height:var(--control);cursor:pointer}
@@ -253,7 +256,7 @@ nav{gap:var(--s3)}
    label/value pair fed by its data-th attribute. The thead stays in the
    a11y tree (scope="col" still applies), just visually hidden. */
 .table-wrap table,.table-wrap tbody,.table-wrap tr,.table-wrap td{display:block;width:100%}
-.table-wrap thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.table-wrap thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .table-wrap tbody tr{border:1px solid var(--line);margin:0 0 var(--s3);padding:var(--s1) 0}
 .table-wrap tbody tr:hover td{background:transparent}
 .table-wrap tbody tr:hover{background:var(--surface-2)}

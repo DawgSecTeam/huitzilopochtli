@@ -64,7 +64,7 @@ def player_page(comp: CompetitionRecord, player: PlayerRecord,
     if not joined:
         code = (join_code or player.join_code_plain or "").strip()
         code_block = (f'<div class="codebox" aria-label="one-time join code">'
-                      f'<code>{esc(code)}</code></div>' if code else
+                      f'<code>{esc(code)}</code>{_copy_btn(code, "Copy")}</div>' if code else
                       '<p class="muted" id="code-wait">Your one-time code is being '
                       'prepared — refresh this page in a moment.</p>')
         join_panel = f'''{callout("warn", "<strong>You have not joined yet.</strong> Your box is not on the board, nothing is scoring, and your clock has not started. Open your VM and join with this code:")}
@@ -105,18 +105,15 @@ def _home_vm_card(comp: CompetitionRecord, player: PlayerRecord,
                   claim_url: Optional[str], csrf: str) -> str:
     url = claim_url
     if player.box_id:
-        note = callout("ok", "Your box is joined — the run is live.")
+        note = callout("ok", "Box joined — run is live.")
     elif url:
-        note = ('<p class="muted small">Your clock starts when you open it. '
-                'The same link re-opens your VM any time while it lives.</p>')
+        note = '<p class="muted small">Open your VM to begin.</p>'
     elif player.claim_ticket:
-        note = ('<p class="muted" id="vm-wait">Your VM is being prepared — '
-                'this page updates automatically.</p>')
+        note = '<p class="muted small" id="vm-wait">Preparing your VM…</p>'
     elif player.claim_error:
-        note = callout("error", f"We couldn't prepare your VM: {esc(player.claim_error)}")
+        note = callout("error", f"VM error: {esc(player.claim_error)}")
     else:
-        note = ('<p class="muted" id="vm-wait">Your VM will appear here '
-                'automatically — provisioning retries in the background.</p>')
+        note = '<p class="muted small" id="vm-wait">Provisioning your VM…</p>'
     actions = []
     if url:
         actions.append(f'<a class="btn primary" href="{esc(url)}" target="_blank" '
@@ -126,23 +123,25 @@ def _home_vm_card(comp: CompetitionRecord, player: PlayerRecord,
         actions.append(_claim_retry_form(player, csrf))
     action_html = (f'<div class="home-actions">{"".join(actions)}</div>'
                    if actions else "")
-    fallback = ""
+    foot = ""
     join_hint = ""
     if not player.box_id:
         code = (player.join_code_plain or "").strip()
-        code_block = (f'<div class="codebox"><code>{esc(code)}</code></div>'
+        code_block = (f'<div class="codebox" aria-label="one-time join code">'
+                      f'<code>{esc(code)}</code>{_copy_btn(code, "Copy")}</div>'
                       if code else
-                      '<p class="muted" id="code-wait">Your one-time code is '
-                      'being prepared — this page updates automatically.</p>')
-        join_hint = f'''{callout("warn", "<strong>Not joined yet.</strong> Open your VM and join with this code:")}
-{code_block}
-<p class="small">{_join_step_text()} Nothing is scoring and your clock has
-not started until the box joins.</p>'''
-        fallback = (f'<p class="small"><a href="/c/{esc(comp.slug)}/join/success">'
-                    'Join instructions</a></p>')
+                      '<p class="muted small" id="code-wait">Preparing join code…</p>')
+        join_hint = f'''<p class="muted small">Not joined yet — join code:</p>
+{code_block}'''
+        help_text = (f"{_join_step_text()} Scoring and your clock start once the box joins.")
+        foot = (f'<div class="card-foot">'
+                f'<a class="small" href="/c/{esc(comp.slug)}/join/success">Join instructions</a>'
+                f'<span class="help-tip" tabindex="0">help'
+                f'<span class="help-bubble" role="tooltip">{help_text}</span></span>'
+                f'</div>')
     return f"""<section class="card home-card">
 <div class="card-head"><h2>Your VM</h2>{player_badge(player.status)}</div>
-{note}{join_hint}{action_html}{fallback}
+{note}{join_hint}{action_html}{foot}
 </section>"""
 
 
@@ -207,11 +206,8 @@ def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
     # The VM card only earns space when there is something to act on: the
     # join code / provisioning state before the box joins, or an error.
     needs_vm_card = (not player.box_id) or bool(player.claim_error)
-    vm_card = ""
-    if boxes:
-        vm_card = _boxes_panels(comp, player, csrf, boxes)
-    elif needs_vm_card:
-        vm_card = _home_vm_card(comp, player, claim_url, csrf)
+    boxes_block = _boxes_panels(comp, player, csrf, boxes) if boxes else ""
+    vm_aside_card = _home_vm_card(comp, player, claim_url, csrf) if (not boxes and needs_vm_card) else ""
     team_block = ""
     if player.team_token_plain:
         team_block = (f'<details class="fold"><summary>Team</summary>'
@@ -223,40 +219,38 @@ def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
 {f'<dt>Ends</dt><dd>{competition_ends}</dd>' if competition_ends else ''}
 <dt>Check-in</dt><dd>{esc(_rel_ts(row.get("last_checkin")))}</dd>
 </dl>''')
-    leave_consequence = ("Leaving ends your run immediately, releases your VM, and "
-                         "removes you from the leaderboard."
+    leave_consequence = ("Ends your run, releases your VM, and removes you from the board."
                          if player.status == "running"
-                         else "Leaving releases your reserved VM and frees your slot.")
+                         else "Releases your reserved VM and frees your slot.")
     leave = (f'''<details class="fold danger-fold"><summary>Leave competition</summary>
-<p class="muted small">{esc(leave_consequence)} This cannot be undone.</p>
-<p class="muted small"><strong>This forfeits the whole team.</strong> The seat
-is shared — leaving removes every teammate on the roster with it.</p>
+<p class="muted small">{esc(leave_consequence)} Forfeits the whole team and cannot be undone.</p>
 <form method="post" action="/c/{esc(comp.slug)}/leave" class="inline"
       data-confirm="Leave this competition? The whole team (every listed member) is removed with the seat. This cannot be undone.">
 <input type="hidden" name="csrf" value="{esc(leave_csrf)}">
 <button class="btn danger sm" type="submit">Leave competition</button>
 </form></details>''')
+    end_line = f'<div class="muted small">{end_note}</div>' if end_note else ""
+    strip_svc_label = "Services" if vm_aside_card else "Your VM"
     body = f"""{page_header("", title_html=f"You're in {esc(comp.name)}", badge=comp_badge(comp.status),
-                           meta=f'{esc(player.display_name)} · this is your main page while your run is active · <a href="/c/{esc(comp.slug)}">leaderboard</a> · <a href="/c/{esc(comp.slug)}/display">big screen</a>')}
+                           meta=f'{esc(player.display_name)} · <a href="/c/{esc(comp.slug)}">leaderboard</a> · <a href="/c/{esc(comp.slug)}/display">big screen</a> · <span class="live-ind" data-live-ind>live</span>')}
 <div id="run" data-poll="15000">
 <section class="run-strip" aria-label="Your run">
 <div class="rs-score"><div class="rs-label">Your score <span class="muted">{esc(rank_line)}</span></div>{score_block}</div>
-<div class="rs-clock"><div class="rs-label">Run clock {player_badge(player.status)}</div><div class="stat-clock">{time_block}</div>
-<div class="muted small">{end_note if end_note else 'ends when your run ends'}</div></div>
-<div class="rs-svc"><div class="rs-label">Your VM</div>{_service_dots(services)}<div class="rs-actions">{strip_actions}</div></div>
+<div class="rs-clock"><div class="rs-label">Run clock {player_badge(player.status)}</div><div class="stat-clock">{time_block}</div>{end_line}</div>
+<div class="rs-svc"><div class="rs-label">{strip_svc_label}</div>{_service_dots(services)}<div class="rs-actions">{strip_actions}</div></div>
 </section>
-{vm_card}
+{boxes_block}
 <section class="run-cols"><div>
+{card("Service uptime", _service_history(services), meta="last 10 check-ins", cls="home-card")}
 <section class="card home-card home-board"><div class="card-head"><h2>Leaderboard</h2>
 <a class="small" href="/c/{esc(comp.slug)}">Full board →</a></div>
 {board}</section>
-{card("Service uptime", _service_history(services), meta="last 10 check-ins", cls="home-card")}
 </div><aside>
+{vm_aside_card}
 {card("Competition", facts, cls="home-card")}
 {team_block}
 {leave}
 </aside></section>
-</div>
-<p class="home-note">You can join another competition once this run ends.</p>"""
+</div>"""
     return layout("My competition", body, comp=comp, admin=admin,
                   current="home", refresh=15)

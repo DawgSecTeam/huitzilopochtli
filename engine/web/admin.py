@@ -53,17 +53,30 @@ def admin_dashboard_page(comps: list, players_by_comp: dict,
                         if c.max_players and c.max_players > 0 else f'{esc(n)}')
         remove_btn = ""
         if c.status == "ended":
-            remove_btn = (f'<form method="post" action="/admin/api/competitions/'
-                          f'{esc(c.id)}/delete" class="inline" '
+            remove_btn = ('<span class="act-sep" aria-hidden="true"></span>'
+                          f'<form method="post" action="/admin/api/competitions/'
+                          f'{esc(c.id)}/delete" '
                           f'data-confirm="Remove this competition and its player '
                           f'records? This cannot be undone.">'
                           f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
                           f'<button class="btn danger sm">Remove</button></form>')
         vis = ('Show leaderboard' if c.leaderboard_hidden else 'Hide leaderboard')
+        more_menu = (
+            '<div class="menu-wrap">'
+            '<button type="button" class="btn sm ghost" data-menu-btn '
+            'aria-haspopup="menu" aria-expanded="false" aria-label="More actions">&hellip;</button>'
+            '<div class="menu" hidden>'
+            f'<a class="btn sm ghost" href="/c/{esc(c.slug)}">Player view</a>'
+            f'<form method="post" action="/admin/api/competitions/{esc(c.id)}/leaderboard-visibility">'
+            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+            f'<input type="hidden" name="hidden" value="{0 if c.leaderboard_hidden else 1}">'
+            f'<button class="btn sm ghost" type="submit">{vis}</button></form>'
+            f'{remove_btn}</div></div>'
+        )
         return f"""<tr data-href="/admin/competitions/{esc(c.id)}"><td class="name" data-th="Name"><a href="/admin/competitions/{esc(c.id)}">{esc(c.name)}</a><div class="muted small">/c/{esc(c.slug)} &middot; {esc(c.scenario_name)}</div>{warn_line}</td>
 <td data-th="Status">{comp_status_tag(c.status)}</td><td class="num r" data-th="Players">{players_cell}</td>
 <td class="num r" data-th="Pool ready">{pool_cell}</td>
-<td class="num r" data-th="Duration">{esc(_fmt_duration(c.duration_s))}{schedule_note}</td><td class="r" data-th="Actions"><div class="row-actions"><a class="btn sm primary" href="/admin/competitions/{esc(c.id)}">Open</a><a class="btn sm ghost" href="/c/{esc(c.slug)}">Player view</a><form method="post" action="/admin/api/competitions/{esc(c.id)}/leaderboard-visibility" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><input type="hidden" name="hidden" value="{0 if c.leaderboard_hidden else 1}"><button class="btn sm ghost" type="submit">{vis}</button></form>{remove_btn}</div></td></tr>"""
+<td class="num r" data-th="Duration">{esc(_fmt_duration(c.duration_s))}{schedule_note}</td><td class="r" data-th="Actions"><div class="row-actions"><a class="btn sm primary" href="/admin/competitions/{esc(c.id)}">Open</a>{more_menu}</div></td></tr>"""
 
     def group(title: str, items: list) -> str:
         if not items:

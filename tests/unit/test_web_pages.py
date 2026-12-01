@@ -72,7 +72,7 @@ def _payload(**over):
 
 def test_layout_has_both_theme_token_sets_and_no_flash_script():
     page = web.layout("T", "<p>hi</p>")
-    assert ":root{" in web.CSS and "--bg:#181410" in web.CSS
+    assert ":root{" in web.CSS and "--bg:#141413" in web.CSS
     assert "html[data-theme=light]" in web.CSS and "--bg:#f7f1e3" in web.CSS
     assert "Palatino,Georgia,serif" in web.CSS
     assert "--line-2:#8d7f66" in web.CSS
@@ -93,13 +93,13 @@ def test_theme_toggle_only_responds_to_data_theme():
 
 
 def test_theme_colors_come_from_one_python_table():
-    assert web.CSS.startswith(":root{color-scheme:dark;--bg:#181410")
+    assert web.CSS.startswith(":root{color-scheme:dark;--bg:#141413")
     assert "html[data-theme=light]{color-scheme:light;--bg:#f7f1e3" in web.CSS
     assert web._THEMES["dark"]["bg"] in web._FAVICON.replace("%23", "#")
     assert web._THEMES["dark"]["accent"] in web._FAVICON.replace("%23", "#")
     assert web._CANVAS["dark"] == web._THEMES["dark"]["surface-2"]
     assert web._INK_ANCHOR["light"] == web._THEMES["light"]["ink"]
-    assert "--display-bg:#0f0c09" in web.CSS
+    assert "--display-bg:#0e0e0d" in web.CSS
     assert "body.display{background:var(--display-bg)}" in web.CSS
 
 
@@ -159,7 +159,7 @@ def test_layout_ships_accent_text_variants_and_css_uses_them():
 
 
 def test_buttons_share_one_height_and_tint_at_rest():
-    assert "--control:32px" in web.CSS
+    assert "--control:36px" in web.CSS
     assert ".btn.primary{color:var(--accent-text);background:var(--accent-fill)}" in web.CSS
     assert ".btn.danger{color:var(--danger);background:var(--danger-bg)}" in web.CSS
     assert ".btn:hover{background:transparent" in web.CSS
@@ -523,8 +523,7 @@ def test_main_page_becomes_the_active_run():
         csrf="t", leave_csrf="t", player_count=1)
     assert "<title>My competition" in page
     assert "You're in Demo Cup" in page
-    assert "this is your main page" in page
-    assert "You can join another competition once this run ends." in page
+    assert page.index("Service uptime") < page.index("Leaderboard")
     assert 'class="run-strip"' in page and 'class="run-cols"' in page
     assert "Your score" in page and "Run clock" in page
     assert "Service uptime" in page and "Demo web" in page
@@ -763,7 +762,7 @@ def test_styleguide_page_renders_the_component_kit():
     assert 'class="btn primary"' in page and 'class="btn danger"' in page
     assert 'class="sdot ok"' in page and 'class="sdot danger"' in page
     assert 'class="score-cell"' in page and "hardening 210 · services 346" in page
-    assert "--display-bg:#0f0c09" in web.CSS and "Palette — cream (light)" in page
+    assert "--display-bg:#0e0e0d" in web.CSS and "Palette — cream (light)" in page
     assert ">final<" not in page
     assert 'action="/admin/logout"' in page
     for other in (web.index_page([]), web.competition_page(_payload())):
@@ -1088,7 +1087,7 @@ def test_theme_css_follows_system_without_js_and_attr_wins():
     assert "html[data-theme=light]{" in web.CSS
     assert "cur=d.getAttribute('data-theme')" in web.THEME_INIT
     page = web.layout("T", "<p>x</p>")
-    assert '<meta name="theme-color" id="theme-color" content="#181410">' in page
+    assert '<meta name="theme-color" id="theme-color" content="#141413">' in page
     assert "setThemeMeta" in web.JS and "Switch to light theme" in web.JS
 
 
