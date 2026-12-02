@@ -187,23 +187,20 @@ survives until a fresh listing shows zero VMs.
 ## 2.1 Running several competitions at once
 
 Any number of competitions can be live on one engine. Each owns its own
-players, clock, board, portal pool (`huitz-ranked-<slug>`), and teardown; the
-engine serializes pool work **per competition**, not process-wide.
+players, clock, board, and managed pools. Managed pool names include the
+competition ID and a lineup-entry ID. The engine evaluates clock transitions
+before dispatching portal work independently for each competition.
 
 What to know before a day of back-to-back events:
 
 - **Stagger the pre-deploys.** The portal accepts one provision job and one
   destroy job at a time. A second pre-deploy is queued (the admin page shows
-  "Queued") and a second End waits for the running destroy job; neither fails,
-  but both are slow. Warm the first pool, open its joins, then warm the next.
-- **Avoid sibling slugs.** `demo` and `demo-2` are fine and isolated (teardown
-  matches the exact pool code / anchored pool name), but a slug that is a
-  prefix of another makes operator cross-checks harder for no benefit. Rerun
-  derives `-2` automatically.
-- **End before rerunning.** A rerun is a new competition with a new pool. Its
-  predecessor's pool should already be gone (`GET /api/admin/pools` shows no
-  `huitz-ranked-<old-slug>`); if End was interrupted, run
-  `python3 -m engine.cleanup --slug <old-slug>` (or `--all-ended`) first.
+  "Queued"). When the portal already has a destroy job, End freezes the event
+  and schedules another cleanup attempt with fresh VM ownership information.
+- **End before rerunning.** A rerun creates a new competition and new pools.
+  Use `python3 -m engine.cleanup --slug <old-slug>` or `--all-ended` to
+  retry interrupted teardown. The engine keeps an ended competition until
+  its cleanup succeeds, then Remove archives the team results and roster.
 - **A version bump keeps live runs alive.** The serving cache retains the
   version a live competition pins; create/start/rerun still refuse anything but
   the folder's current version, and the retained row is purged after that
@@ -352,22 +349,17 @@ python3 -m boxbuilder compile --spec boxes/<box>/box.yaml --mode ranked \
 A `pool:` block on an honor scenario is a validation error. What the engine
 does with it:
 
-- On the first claim (or a sweeper retry) it has the portal provision a private
-  dispenser pool named `huitz-ranked-<competition-slug>` from that template
-  (per lineup entry in a multi-box competition:
-  `huitz-ranked-<competition-slug>-<scenario-slug>`, so the competition's
-  pools are pairwise distinct and each teardown stays anchored on its own
-  full name), pins the code (audit `competition_pool`,
-  `source: "provisioned"`), and claims from it. Provisioning is asynchronous
-  portal-side; claims work immediately because the dispenser clones on demand.
-- A same-name pool from an earlier attempt or restart is reused, but only if it
-  clones the same template; a mismatch is refused loudly.
-- **Ending a competition** (admin End or the next sweep) releases its VMs and
-  deletes its pool(s). Pools this engine did not provision are left alone;
-  only the pin is cleared. A multi-box pool provisioned before the per-entry
-  warm fix under the legacy slug name is still recognised as this
-  competition's (its name is anchored on the competition slug) and is torn
-  down normally, not orphaned.
+- On the first claim the engine reserves a pool name derived from the
+  competition ID and lineup entry, then provisions the private dispenser
+  from that entry's template. The reservation survives restarts and lets the
+  engine recover a provision whose response was interrupted. Reuse requires
+  the same template.
+- **End** releases claimed VMs, waits for active provisioning to finish,
+  destroys the competition's managed clones, and deletes the managed pools.
+  The engine retains pins and release requests until the portal confirms
+  teardown. Pools created by older releases keep their stored ownership
+  information. If an older pool is pinned by more than one entry, resolve
+  the ambiguous ownership before attempting destructive cleanup.
 - **Admin pool viewing & overrides (Web UI and API):** On a draft or live
   competition's **Boxes & pool** tab (`/admin/competitions/<id>/boxes`, or
   `GET /admin/api/competitions/<id>/pool`), admins can inspect each lineup
@@ -376,22 +368,22 @@ does with it:
   portal VMs. From the **Pool configuration & selection** card (or
   `POST /admin/api/competitions/<id>/pool`), admins can:
   - **Pin an existing workshop portal pool** (`mode=pin` / `pool_code`): marks
-    the pin external (`owned=0`), so ending the competition releases claimed
-    player VMs and drops the pin without deleting the operator's pool or its
-    unclaimed clones;
+    the pin external (`owned=0`). The pool must match the entry's ranked
+    template and be exclusive to that entry. End releases the competition's
+    claims and retains the operator's pool.
   - **Override provisioning parameters** (`mode=override`): overrides
     `template_vm_id`, `template_vm_access_method`, credentials, `vm_count`,
     `guac_link_ttl_seconds`, or `group` for that competition/scenario without
     editing `pools.yaml` (and optionally resets back to scenario defaults via
     `mode=reset_override`);
   - **Clear a pinned pool** (`mode=clear` or empty `pool_code`) so the next
-    pre-deploy or claim provisions a fresh dedicated pool.
+    pre-deploy or claim provisions a fresh dedicated pool. Previous
+    allocations remain assigned to their teams and the old managed pool
+    stays recorded for End-time cleanup.
 - **Pre-deploy** (the competition page's *Pre-deploy boxes* card) warms the
   pool ahead of the joins. In a multi-box competition it warms **every lineup
-  entry**, each under its own portal name
-  (`huitz-ranked-<competition-slug>-<scenario-slug>`), so no entry is left
-  cold behind the first; the card reports summed ready/target plus a
-  per-entry breakdown. It can only work with something to clone from: a
+  entry** under its own managed pool name. The card reports progress for
+  each entry alongside the combined totals. It can only work with something to clone from: a
   pin the portal still lists, or the scenario's `pool:` block. With neither,
   the admin console flags the competition row, the card states the reason, and
   the click is refused before any job starts — the card clears itself on the
@@ -419,8 +411,9 @@ does with it:
 
 ### 3.2 Pre-bound joins (no terminal, no code)
 
-The engine sends the portal the one-time join code; opening the player's link
-re-mints a Guacamole session and runs `huitz join --code <code>` in the guest
+The engine sends the portal the one-time join code. When a player opens
+an engine VM link, the engine verifies their player session and calls
+Workshop's `POST /api/open/<uid>` to mint a Guacamole session. Workshop runs `huitz join --code <code>` in the guest
 through the QEMU guest agent. The run clock starts at that bind, not at clone.
 A failed join shows the error, the VM link, a link back, and the fallback code.
 
@@ -517,18 +510,15 @@ Older portal links to `/c/<slug>/join/success` open the same dashboard.
 The VM link opens a fresh Guacamole session each time for browsers signed in
 to the seat. Teammates can use the team invite to sign in on another device.
 
-**A seat is a team.** The run page carries a team link, and the seat's named
-roster the members manage themselves: add, remove, rotate the link. A
-teammate who opens the link is asked for the name they compete under —
-submitting it lists them on the roster and seats their browser in that slot
-(same box, same score, same clock) without consuming a display name or a
-join code. Handles dedup case-insensitively, re-registering from a second
-device is a no-op, and the roster caps at the competition's **max members
-per team**. Everyone seated shares the seat's abilities, including rotating
-the link and leaving; rotating mints a fresh token, and the old link stops
-seating at once. A browser already seated on a different team (here or in
-another competition) is refused, exactly as the join page refuses it — a
-team link never silently swaps which seat a browser holds.
+**A seat is a team.** Each teammate gets an individual browser session and
+shares the team's boxes, score, clock and team controls. Removing a teammate
+revokes their browser sessions and replaces the invite link. Manually rotating
+the link signs all teammates out. They can rejoin through the fresh link under
+their existing handles. The captain can recover the seat using the private
+recovery code from the dashboard or from an authenticated organizer. The
+upgrade replaces older shared browser credentials. An organizer can issue
+recovery codes to existing captains from the Teams tab. A browser that already
+holds a Guacamole session remains subject to the portal's session lifetime.
 
 **Multi-box competitions.** Steps 1–2 happen once per seat. Steps 3–4 happen
 **per lineup entry**, tracked by entry

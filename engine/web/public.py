@@ -298,10 +298,10 @@ def _team_inner(comp: CompetitionRecord, player: PlayerRecord, csrf: str,
     recovery = (f'<p>Seat recovery code <code>{esc(recovery_code)}</code> '
                 f'{_copy_btn(recovery_code, "Copy recovery code")}</p>' if recovery_code else "")
     return f"""{recovery}<p class="small">Teammates who open this link pick a name and
-join this roster — same seat, same boxes, same clock. Rotating invalidates
-the old link at once.</p>
+join this roster and share the seat’s boxes and clock. Rotating replaces the link
+and signs teammates out.</p>
 <p><code>{esc(url)}</code> {_copy_btn(url, "Copy link")}</p>
-<form method="post" action="/c/{esc(comp.slug)}/team" data-confirm="Rotate the team invite link? The old link will stop working immediately.">
+<form method="post" action="/c/{esc(comp.slug)}/team" data-confirm="Replace the team invite link and sign teammates out?">
 <input type="hidden" name="csrf" value="{esc(csrf)}">
 <input type="hidden" name="action" value="rotate">
 <button class="btn" type="submit">Rotate team link</button></form>

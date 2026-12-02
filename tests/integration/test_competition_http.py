@@ -931,6 +931,21 @@ def test_team_link_and_roster_http(tmp_path):
         assert status == 404
         status, page = _http("GET", base + "/c/team-http/me", headers={"Cookie": cookie})
         assert status == 200 and "Grace H." not in page and "Bob" in page
+        status, _, _ = _http_req(port, "GET", console_link(
+            player["player_id"], "http://portal.example/r/u1"), headers={"Cookie": mate_cookie})
+        assert status == 403
+
+        after_removal = _wait_db(db, "SELECT * FROM players WHERE player_id = ?",
+                                 (player["player_id"],), "team_token_plain")
+        assert after_removal["team_token_plain"] != player["team_token_plain"]
+        status, _, bob_headers = _http_req(
+            port, "POST", f"/c/team-http/team/{after_removal['team_token_plain']}",
+            body=urllib.parse.urlencode({"csrf": csrf, "name": "Bob"}),
+            headers={"Content-Type": "application/x-www-form-urlencoded"})
+        assert status == 303
+        bob_cookie = bob_headers["Set-Cookie"].split(";", 1)[0]
+        status, _ = _http("GET", base + "/c/team-http/me", headers={"Cookie": bob_cookie})
+        assert status == 200
 
         status, _b, _h = _http_req(
             port, "POST", "/c/team-http/team",
@@ -938,6 +953,8 @@ def test_team_link_and_roster_http(tmp_path):
             headers={"Cookie": cookie,
                      "Content-Type": "application/x-www-form-urlencoded"})
         assert status == 303
+        status, _ = _http("GET", base + "/c/team-http/me", headers={"Cookie": bob_cookie})
+        assert status == 404
         status, page = _http("GET",
                              base + f"/c/team-http/team/{player['team_token_plain']}")
         assert status == 403, "the old team link must stop resolving"

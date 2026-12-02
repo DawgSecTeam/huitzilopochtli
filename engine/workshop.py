@@ -42,7 +42,8 @@ def _call(base_url: str, method: str, path: str, body: Optional[dict] = None,
             parsed = json.loads(raw) if raw else {}
         except ValueError:
             parsed = {}
-        err = WorkshopError(parsed.get("detail") or f"HTTP {exc.code}")
+        detail = parsed.get("detail") if isinstance(parsed, dict) else None
+        err = WorkshopError(detail or f"HTTP {exc.code}")
         err.status = exc.code
         raise err from exc
     except (urllib.error.URLError, OSError) as exc:
@@ -98,8 +99,11 @@ def _admin_headers(admin_password: str) -> dict:
 
 
 def list_pools(base_url: str, admin_password: str, timeout: float = 10.0) -> list:
-    return _call(base_url, "GET", "/api/admin/pools", timeout=timeout,
+    rows = _call(base_url, "GET", "/api/admin/pools", timeout=timeout,
                  headers=_admin_headers(admin_password))
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise WorkshopError("workshop returned an invalid pool listing")
+    return rows
 
 
 def competition_pool_name(slug: str) -> str:
@@ -212,8 +216,27 @@ def list_vms(base_url: str, admin_password: str, timeout: float = 15.0) -> list:
     engine uses this only to find the clones belonging to its own competition
     pool at teardown; it never selects a VM for a claim from this list.
     """
-    return _call(base_url, "GET", "/api/admin/pool", timeout=timeout,
+    rows = _call(base_url, "GET", "/api/admin/pool", timeout=timeout,
                  headers=_admin_headers(admin_password))
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise WorkshopError("workshop returned an invalid VM listing")
+    return rows
+
+
+def provision_is_running(base_url: str, admin_password: str, pool_code: str,
+                         timeout: float = 10.0) -> bool:
+    """The portal reports its active provision job ahead of any other job."""
+    try:
+        job = _call(base_url, "GET", "/api/admin/job", timeout=timeout,
+                    headers=_admin_headers(admin_password))
+    except WorkshopError as exc:
+        if getattr(exc, "status", None) == 404:
+            return False
+        raise
+    if not isinstance(job, dict):
+        raise WorkshopError("workshop returned an invalid job")
+    return (job.get("kind") == "provision" and job.get("status") == "running"
+            and job.get("pool_code") == pool_code)
 
 
 def extend_vms(base_url: str, admin_password: str, vmids, hours: int,
@@ -244,19 +267,11 @@ def destroy_vms(base_url: str, admin_password: str, vmids,
     ids = [int(v) for v in vmids if v is not None]
     if not ids:
         return {"status": "done", "vmids": [], "job_id": None}
-    result = None
-    # The portal allows one destroy job at a time: wait out a 409 "already
-    # running" instead of failing cleanup (dropping the pin would leak).
-    for attempt in range(61):
-        try:
-            result = _call(base_url, "POST", "/api/admin/destroy",
-                           {"mode": "specific", "vmids": ids}, timeout,
-                           headers=_admin_headers(admin_password))
-            break
-        except WorkshopError as exc:
-            if "already running" not in str(exc).lower() or attempt == 60:
-                raise
-            time.sleep(5)
+    # A busy portal leaves the pin pending. The caller resubmits only after
+    # a fresh ownership listing because VMIDs can be reused between jobs.
+    result = _call(base_url, "POST", "/api/admin/destroy",
+                   {"mode": "specific", "vmids": ids}, timeout,
+                   headers=_admin_headers(admin_password))
     job_id = result.get("job_id")
     if not job_id:
         return {"status": "done", "vmids": ids, "job_id": None}

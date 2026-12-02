@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 import os
 import threading
+import time
 from typing import Optional
 from urllib.parse import parse_qs, urlsplit
 
@@ -168,7 +169,7 @@ class PublicRoutesMixin:
 
     def _handle_console_open(self, player_id: str, query: str) -> None:
         is_admin = self._admin_actor()[0]
-        if (self.headers.get("Sec-Fetch-Site") == "cross-site"
+        if (self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
                 or (self._verified_player_id() != player_id and not is_admin)):
             self._send_html(403, web.error_page(403, "Player session required", "", "/"))
             return
@@ -193,7 +194,7 @@ class PublicRoutesMixin:
         now = time.time()
         access_end = max(player.finished_at or 0.0, end or 0.0) + claims.post_run_grace_s()
         if (target is None or not target.claim_url or target.box_released_at is not None
-                or getattr(target, "status", None) == "releasing"
+                or target.status in ("releasing", "reclaiming")
                 or (comp.scheduled_end_at is not None and now >= comp.scheduled_end_at)
                 or (end is not None and now >= access_end)):
             self._send_html(410, web.error_page(410, "VM unavailable", "", back))
@@ -218,7 +219,8 @@ class PublicRoutesMixin:
         current = current_slot or self.store.get_player(player_id)
         current_comp = self.store.get_competition(comp.id)
         if (not current or current.claim_uid != target.claim_uid
-                or current.claim_url != target.claim_url or not current_comp
+                or current.claim_url != target.claim_url
+                or current.status in ("releasing", "reclaiming") or not current_comp
                 or current_comp.status != "live"
                 or (self._verified_player_id() != player_id and not is_admin)):
             self._send_html(410, web.error_page(410, "VM unavailable", "", back))
@@ -608,6 +610,8 @@ class PublicRoutesMixin:
                 changed = False
             elif action == "rotate":
                 changed = competition.rotate_team_token(self.store, fresh, self.server_secret)
+                if changed:
+                    self.store.revoke_teammate_sessions(fresh.player_id)
             elif action == "add" and handle and competition.normalize_name(handle) != fresh.display_name_norm:
                 changed = self.store.add_team_member(
                     fresh.player_id, handle, max_members=competition.named_member_slots(current))

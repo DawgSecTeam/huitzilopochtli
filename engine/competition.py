@@ -510,12 +510,13 @@ def extend_runs(store: Store, comp: CompetitionRecord, seconds: int, *,
             skipped.append({"name": p.display_name, "status": p.status,
                             "reason": "box released"})
             continue
-        if p.status == "running" and p.ends_at is not None:
+        if p.status == "running" and p.ends_at is not None and now < p.ends_at:
             store.update_player(p.player_id, ends_at=p.ends_at + seconds)
             extended.append({"player_id": p.player_id,
                              "name": p.display_name,
                              "ends_at": p.ends_at + seconds})
-        elif p.status == "finished" and has_bound_box:
+        elif has_bound_box and (p.status == "finished" or
+                                (p.status == "running" and p.ends_at is not None)):
             store.update_player(p.player_id, status="running", finished_at=None,
                                 ends_at=now + seconds)
             resumed.append({"player_id": p.player_id,
@@ -709,6 +710,7 @@ def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
             "expired_code": (410, "join code expired; ask the admin for a new one"),
             "not_live": (409, "competition is not accepting joins"),
             "run_over": (409, "the team run has ended"),
+            "replacing_box": (409, "this lineup entry is replacing its VM"),
             "full": (409, "competition is full"),
             "scenario_mismatch": (409, "this box was built for a different scenario"),
             "already_joined": (409, "this player already has a box"),
@@ -813,7 +815,9 @@ def create_player_with_code(store: Store, comp: CompetitionRecord,
     norm = normalize_name(display_name)
     with store.atomic():
         fresh_comp = store.get_competition(comp.id) or comp
-        if fresh_comp.status != "live" or not fresh_comp.join_open:
+        if (fresh_comp.status != "live" or not fresh_comp.join_open
+                or (fresh_comp.scheduled_end_at is not None
+                    and time.time() >= fresh_comp.scheduled_end_at)):
             return None, None, "This competition is not accepting joins."
         count = store.count_players(fresh_comp.id)
         if fresh_comp.max_players and count >= fresh_comp.max_players:

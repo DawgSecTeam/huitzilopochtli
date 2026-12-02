@@ -80,12 +80,16 @@ class ClaimsRuntime:
         with self.warm_lock:
             self.warm_jobs.pop(comp_id, None)
         with self.pool_locks_lock:
-            self.pool_locks.pop(comp_id, None)
+            for key in tuple(self.pool_locks):
+                if key == comp_id or key.startswith(f"{comp_id}|"):
+                    self.pool_locks.pop(key)
         with self.pin_cache_lock:
             for k in [k for k in self.pin_cache if isinstance(k, tuple) and k and k[0] == comp_id]:
                 self.pin_cache.pop(k, None)
         with self.autowarm_last_lock:
-            self.autowarm_last.pop(comp_id, None)
+            for key in tuple(self.autowarm_last):
+                if key == comp_id or key.startswith(f"{comp_id}|"):
+                    self.autowarm_last.pop(key)
         with self.sweep_backoff_lock:
             self.sweep_backoff.pop(comp_id, None)
         with self.sweep_cursor_lock:
@@ -301,7 +305,10 @@ def pin_existing_pool(store: Store, comp: CompetitionRecord,
         if snap is None:
             raise ValueError(f"Workshop pool {code!r} was not found on the portal.")
         name = snap.get("name") or code
-        template = (snap.get("config") or {}).get("template_vm_id")
+        portal_spec = snap.get("config") or {}
+        template = portal_spec.get("template_vm_id")
+        if portal_spec.get("private") is not True or portal_spec.get("dispenser") is not True:
+            raise ValueError("An existing pool must be a private dispenser.")
         spec = effective_pool_spec(store, fresh, scenario_name, versions[scenario_name])
         if template is None or not spec or str(template) != str(spec.get("template_vm_id")):
             raise ValueError(f"Pool {code} does not certify the ranked template for {scenario_name}.")
@@ -317,6 +324,7 @@ def pin_existing_pool(store: Store, comp: CompetitionRecord,
                 store.pin_competition_pool(comp.id, scenario_name, code, name, owned=False)
     with _PIN_CACHE_LOCK:
         _PIN_CACHE.pop(code, None)
+        _PIN_CACHE.pop((comp.id, base, code), None)
         _POOL_COUNTS_CACHE["at"] = 0.0
     return {"pool_code": code, "pool_name": name, "template_vm_id": template,
             "template_mismatch": None}
@@ -362,19 +370,37 @@ def _ensure_pool_locked(store: Store, comp: CompetitionRecord,
     if pinned:
         if store.pool_pin_conflict(comp.id, scenario_name, pinned, pinned_name):
             return None, "the workshop pool is reserved by multiple lineup entries", False
+        owned = _is_pin_owned(store, comp, scenario_name)
         if not base or not password:
-            return pinned, None, False
+            return ((pinned, None, False) if owned
+                    else (None, "the external workshop pool cannot be verified", False))
         try:
-            snap = workshop.pool_snapshot(base, password, pinned, timeout=5.0)
+            cache_key = (comp.id, base, pinned)
+            with _PIN_CACHE_LOCK:
+                cached = _PIN_CACHE.get(cache_key)
+            if cached is not None and time.time() - cached[0] < 8.0:
+                snap = cached[1]
+            else:
+                snap = workshop.pool_snapshot(base, password, pinned, timeout=5.0)
+                with _PIN_CACHE_LOCK:
+                    _PIN_CACHE[cache_key] = (time.time(), snap)
         except workshop.WorkshopError as exc:
             return None, str(exc), False
         if snap is not None:
-            template = (snap.get("config") or {}).get("template_vm_id")
+            portal_spec = snap.get("config") or {}
+            actual_name = snap.get("name")
+            primary_legacy = (owned and scenario_name == comp.scenario_name
+                              and actual_name == workshop.competition_pool_name(comp.slug)
+                              and pinned_name == scenario_pool_name(comp.slug, scenario_name, multi))
+            if actual_name and pinned_name and actual_name != pinned_name and not primary_legacy:
+                return None, f"workshop pool {pinned} no longer has its recorded name", False
+            template = portal_spec.get("template_vm_id")
             if (spec and template is not None
                     and str(template) != str(spec.get("template_vm_id"))):
                 return None, f"workshop pool {pinned} clones the wrong ranked template", False
-            if not _is_pin_owned(store, comp, scenario_name) and (template is None or not spec):
-                return None, f"workshop pool {pinned} has no verified ranked template", False
+            if not owned and (template is None or not spec or portal_spec.get("private") is not True
+                              or portal_spec.get("dispenser") is not True):
+                return None, f"workshop pool {pinned} is no longer a verified ranked dispenser", False
             return pinned, None, False
         store.retire_competition_pool(comp.id, scenario_name)
         store.add_audit("system", "competition_pool_stale", comp.id,
@@ -576,8 +602,7 @@ def pool_details(store: Store, comp: CompetitionRecord) -> dict:
                 if not isinstance(v, dict):
                     continue
                 student = str(v.get("student_id") or "")
-                if v.get("pool") == pool_code or (
-                        student_re is not None and student_re.match(student)):
+                if _vm_in_pool(v, pool_code, match_name, student_re):
                     vms.append({
                         "vmid": v.get("vmid"),
                         "student_id": student,
@@ -667,8 +692,7 @@ def no_pool_message(scenario_name: str) -> str:
 
 
 def _pool_template_mismatch(store: Store, comp: CompetitionRecord,
-                            pool: dict, *,
-                            ignore_external: bool = False) -> Optional[str]:
+                            pool: dict) -> Optional[str]:
     """The first pinned pool cloning the wrong ranked template, or ``None``."""
     templates = pool.get("templates") or {}
     if store is not None and is_multi(store, comp):
@@ -724,7 +748,7 @@ def predeploy_blocker(store: Store, comp: CompetitionRecord, *,
                 comp, store)
             if isinstance(snap_pool, dict) and snap_pool.get("status") == "ok":
                 return _pool_template_mismatch(
-                    store, comp, snap_pool, ignore_external=True)
+                    store, comp, snap_pool)
             return None
     lineup = store.get_competition_scenarios(comp.id) or [
         (comp.scenario_name, comp.scenario_version)
@@ -737,7 +761,7 @@ def predeploy_blocker(store: Store, comp: CompetitionRecord, *,
 
 def start_template_blocker(store: Store, comp: CompetitionRecord) -> Optional[str]:
     """The start gate: why the competition must not open, or ``None``. Never
-    demands a portal; refuses only a verified wrong-template auto-provisioned pool."""
+    demands a portal; refuses a verified template mismatch."""
     if not config()[0] or not _admin_password():
         return None
     if not (comp.workshop_pool_code
@@ -750,7 +774,19 @@ def start_template_blocker(store: Store, comp: CompetitionRecord) -> Optional[st
         # No pool or portal trouble: the claim path reports those; neither is
         # a proven wrong-template setup.
         return None
-    return _pool_template_mismatch(store, comp, pool, ignore_external=True)
+    return _pool_template_mismatch(store, comp, pool)
+
+
+def _vm_in_pool(vm: dict, pool_code: Optional[str], pool_name: Optional[str],
+                student_pattern) -> bool:
+    if vm.get("pool_code"):
+        return bool(pool_code and vm["pool_code"] == pool_code)
+    label = vm.get("pool")
+    if pool_code and label == pool_code:
+        return True
+    # Workshop's current VM listing exposes a display label in "pool".
+    return bool((not label or label == pool_name) and student_pattern
+                and student_pattern.fullmatch(str(vm.get("student_id") or "")))
 
 
 def _pool_vmids(base: str, password: str, pool_name: str, pool_code: str,
@@ -766,11 +802,8 @@ def _pool_vmids(base: str, password: str, pool_name: str, pool_code: str,
         for v in vms:
             if not isinstance(v, dict):
                 continue
-            student = str(v.get("student_id") or "")
-            vm_pool = v.get("pool")
-            if (pool_code and vm_pool == pool_code) or (
-                    not vm_pool and student_re is not None and student_re.fullmatch(student)):
-                vmids.append(v.get("vmid"))
+            if v.get("vmid") is not None and _vm_in_pool(v, pool_code, pool_name, student_re):
+                vmids.append(v["vmid"])
         if vmids:
             return vmids
         if attempt + 1 < tries:
@@ -782,6 +815,14 @@ def extend_pool_expiry(store: Store, comp: CompetitionRecord,
                        extension_s: int, *, margin_s: float = 300.0) -> dict:
     """Bump the portal's reclaim clock when overtime would outlive it (the
     portal expires VMs on its own schedule, independent of the engine's clocks)."""
+    with portal_operation(comp.id) as allowed:
+        fresh = store.get_competition(comp.id)
+        if not allowed or fresh is None or fresh.status != "live":
+            return {"bumped": False, "reason": "the competition has ended"}
+        return _extend_pool_expiry(store, fresh, extension_s, margin_s)
+
+
+def _extend_pool_expiry(store, comp, extension_s, margin_s):
     base, _secret = config()
     password = _admin_password()
     multi = is_multi(store, comp)
@@ -791,6 +832,8 @@ def extend_pool_expiry(store: Store, comp: CompetitionRecord,
     else:
         pins = ([(comp.scenario_name, comp.workshop_pool_code,
                   pool_name_for(comp))] if comp.workshop_pool_code else [])
+    pins.extend((r["scenario_name"], r["pool_code"], r["pool_name"])
+                for r in store.retired_competition_pools(comp.id) if r["pool_code"])
     if not (base and password) or not pins:
         return {"bumped": False,
                 "reason": "portal not configured or no pinned pool"}
@@ -812,14 +855,16 @@ def extend_pool_expiry(store: Store, comp: CompetitionRecord,
             return {"bumped": False, "reason": "portal reclaim clocks have headroom"}
         tight = [(p, None) for p in legacy]
     hours = max(1, -(-int(extension_s) // 3600))
-    outcomes, needed = [], []
+    outcomes = []
+    entries = {slot.scenario_name if slot else comp.scenario_name for _player, slot in tight}
     for s_name, code, stored_name in pins:
+        if s_name not in entries or store.pool_pin_conflict(comp.id, s_name, code, stored_name):
+            continue
         pool_name = stored_name or workshop.competition_pool_name(comp.slug)
         expected = int(getattr(store.get_competition(comp.id),
                                "max_players", 0) or 0) or len(tight)
         vmids = _pool_vmids(base, password, pool_name, code, expected,
                             attempts=2)
-        needed.extend(vmids)
         if vmids:
             outcomes.extend(workshop.extend_vms(base, password, vmids, hours))
     if not outcomes:
@@ -908,6 +953,8 @@ def _cleanup_pool_pin(store, comp, row, multi, base, password, stats) -> bool:
             if actual != name and (name is None or name in legacy_names) and actual in legacy_names:
                 name = actual
             if actual != name:
+                if name and name.startswith(f"huitz-ranked-{comp.id}-"):
+                    return False
                 # A portal code may be recycled or may have been inherited from
                 # an old operator pool. It confers no ownership by itself.
                 stats["legacy"] = True
@@ -921,11 +968,15 @@ def _cleanup_pool_pin(store, comp, row, multi, base, password, stats) -> bool:
 
         same_name = [p for p in pools if isinstance(p, dict) and
                      p.get("name") == name and p.get("code") != code]
+        if same_name and entry is None:
+            return False
         if same_name:
             # The code is authoritative. Name-only records cannot be assigned
             # safely while a different pool actively uses the same name.
             name = None
 
+        if code and workshop.provision_is_running(base, password, code):
+            return False
         expected = int((entry or {}).get("count") or (entry or {}).get("total") or 0)
         vmids = _pool_vmids(base, password, name, code, expected,
                             attempts=None if entry is not None else 3)

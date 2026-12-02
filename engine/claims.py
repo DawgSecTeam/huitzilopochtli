@@ -159,11 +159,10 @@ def _set_claim_state(store: Store, comp: CompetitionRecord,
     in step: the mirror is always the position-0 slot's view."""
     if slot is None and comp is not None:
         slot = _mirror_slot(store, comp, player)
-    with store.atomic():
-        if slot is None or (comp is not None and slot.scenario_name == comp.scenario_name):
-            store.update_player(player.player_id, **fields)
-        else:
-            store.update_run_slot(slot.slot_id, **fields)
+    if slot is None:
+        store.update_player(player.player_id, **fields)
+    else:
+        store.update_run_slot(slot.slot_id, **fields)
 
 
 def _claim_slot(store: Store, comp: CompetitionRecord, player: PlayerRecord, slot):
@@ -591,11 +590,22 @@ def _reclaim_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
                              slot.scenario_name if slot is not None else None))):
         return {"ok": True}
     base, _secret = config()
-    if target.claim_uid and not _release_uid(base, target.claim_uid):
-        return {"ok": False, "error": "Could not release the current VM. Try again."}
+    if target.claim_uid:
+        with store.atomic():
+            current = _claim_slot(store, comp, player, slot)
+            if current is not None:
+                if current.box_id or current.box_released_at is not None:
+                    return {"ok": False, "error": "this slot already has a bound or released box"}
+                slot = current
+                store.update_run_slot(slot.slot_id, status="reclaiming")
+        if not _release_uid(base, target.claim_uid):
+            _record_error(store, player, "Could not release the current VM. Try again.", slot=slot)
+            return {"ok": False, "error": "Could not release the current VM. Try again."}
     with store.atomic():
         if target.claim_ticket:
             store.queue_workshop_ticket(comp.id, target.claim_ticket)
+        if slot is not None and target.claim_uid:
+            store.update_run_slot(slot.slot_id, status="invited")
         _set_claim_state(store, comp, player, slot,
                          claim_url=None, claim_uid=None, claim_ticket=None,
                          claim_expires_at=None, claim_error=None,

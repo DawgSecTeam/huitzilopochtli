@@ -136,10 +136,19 @@ class PlayersMixin:
         if not sets:
             return
         vals.append(slot_id)
-        with self._lock:
+        with self.atomic():
             self._conn.execute(
                 f"UPDATE run_slots SET {', '.join(sets)} WHERE slot_id = ?", vals)
-            self._commit()
+            mirrored = {key: value for key, value in fields.items()
+                        if key.startswith("claim_") and key in allowed}
+            if mirrored:
+                sql = ", ".join(f"{key} = ?" for key in mirrored)
+                self._conn.execute(
+                    f"UPDATE players SET {sql} WHERE player_id = ("
+                    "SELECT rs.player_id FROM run_slots rs JOIN competitions c "
+                    "ON c.id = rs.competition_id AND c.scenario_name = rs.scenario_name "
+                    "WHERE rs.slot_id = ?)",
+                    (*mirrored.values(), slot_id))
 
     def set_slot_claim(self, slot_id: str, url: Optional[str],
                        uid: Optional[str] = None, ticket: Optional[str] = None,
@@ -339,6 +348,13 @@ class PlayersMixin:
                 (player_id,))
             self._commit()
 
+    def revoke_teammate_sessions(self, player_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM player_sessions WHERE player_id = ? AND handle_norm IS NOT NULL",
+                (player_id,))
+            self._commit()
+
     def purge_player_sessions(self) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM player_sessions WHERE expires_at <= ?",
@@ -469,6 +485,8 @@ class PlayersMixin:
                 return "scenario_mismatch", player, comp
             slot = self.get_run_slot(player.player_id, scenario_name)
             if slot is not None:
+                if slot.status == "reclaiming":
+                    return "replacing_box", player, comp
                 if slot.box_id or slot.box_released_at is not None:
                     return "already_joined", player, comp
             else:
@@ -500,7 +518,7 @@ class PlayersMixin:
                           if first_bind else ())
             self._conn.execute(
                 f"UPDATE players SET status = 'running', {clock_sql}"
-                "box_id = CASE WHEN ? THEN ? ELSE box_id END "
+                "box_id = CASE WHEN ? THEN ? ELSE box_id END, box_released_at = NULL "
                 "WHERE player_id = ?",
                 (*clock_vals, scenario_name == comp.scenario_name, box_id, player.player_id),
             )

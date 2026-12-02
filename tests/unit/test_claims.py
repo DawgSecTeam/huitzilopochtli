@@ -65,6 +65,8 @@ def player(store, comp):
 @pytest.fixture(autouse=True)
 
 def portal_env(monkeypatch):
+    monkeypatch.setattr(workshop,
+                        "provision_is_running", lambda *a, **kw: False)
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_URL", "http://portal")
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_SECRET", "s3cret")
 
@@ -1195,20 +1197,18 @@ def test_cleanup_pool_keeps_the_pin_while_destroy_is_pending(store, comp,
         comp.workshop_pool_code
 
 
-def test_destroy_vms_waits_out_a_running_destroy_job(monkeypatch):
+def test_destroy_vms_reports_busy_to_get_a_fresh_listing(monkeypatch):
     calls = []
 
     def fake_call(base, method, path, body, timeout, **kw):
         calls.append(path)
-        if len(calls) == 1:
-            raise workshop.WorkshopError("A destroy job is already running.")
-        return {"job_id": None}
+        raise workshop.WorkshopError("A destroy job is already running.")
 
     monkeypatch.setattr(workshop, "_call", fake_call)
-    monkeypatch.setattr(workshop.time, "sleep", lambda _s: None)
-    out = workshop.destroy_vms("http://portal", "pw", [1, 2])
-    assert out["status"] == "done"
-    assert len(calls) == 2
+    with pytest.raises(workshop.WorkshopError, match="already running"):
+        workshop.destroy_vms("http://portal", "pw", [1, 2])
+    assert calls == ["/api/admin/destroy"]
+
 
 
 def _live(store, slug, name, scenario="ClaimCompPool", auto_end=False):

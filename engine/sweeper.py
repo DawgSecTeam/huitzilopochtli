@@ -123,11 +123,12 @@ def _maybe_auto_end(store: Store, comp: CompetitionRecord, now: float,
 def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
                now: float, stats: dict) -> None:
     from engine import claims as _claims_mod
-    from engine.claims import poll, rotate_code_if_needed, start
+    from engine.claims import poll, reclaim, rotate_code_if_needed, start
     if comp.status == "ended" and _has_pinned_pool(store, comp):
-        _claims_mod.cleanup_pool(store, comp)
-        prune_competition_runtime(comp.id)
-        stats["cleaned"] += 1
+        result = _claims_mod.cleanup_pool(store, comp)
+        if not result or not result.get("destroy_pending"):
+            prune_competition_runtime(comp.id)
+            stats["cleaned"] += 1
         return
     if comp.status != "live":
         return
@@ -143,6 +144,11 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
             work_slot = slot
             url, ticket = target.claim_url, target.claim_ticket
             last, att = target.claim_last_attempt_at, target.claim_attempts
+            if slot is not None and slot.status == "reclaiming":
+                if now - (last or 0) >= _retry_backoff(att):
+                    if reclaim(store, comp, p, back_url=back, slot=slot).get("ok"):
+                        stats["retried"] += 1
+                continue
             if url:
                 if not handled_rotate:
                     handled_rotate = True
@@ -238,7 +244,10 @@ def dispatch_sweep(store: Store, server_secret: bytes, now=None) -> None:
     now = time.time() if now is None else now
     comps = store.list_competitions()
     for comp in comps:
-        _maybe_auto_end(store, comp, now, {}, portal_enabled=False)
+        try:
+            _maybe_auto_end(store, comp, now, {}, portal_enabled=False)
+        except Exception as exc:
+            _sweep_failed(comp.id, exc)
     if not enabled():
         return
     for comp in store.list_competitions():

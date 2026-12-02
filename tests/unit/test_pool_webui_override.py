@@ -49,6 +49,7 @@ def _portal_pool(code: str, name: str, template_vm_id: int = 132,
         "in_use": in_use,
         "config": {
             "template_vm_id": template_vm_id,
+            "private": True,
             "template_vm_access_method": access_method,
             "group": "Challenge",
             "dispenser": True,

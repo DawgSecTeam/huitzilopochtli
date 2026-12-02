@@ -380,6 +380,10 @@ function refreshNode(node){
   var url=new URL(node.getAttribute('data-fragment-url')||location.href,location.href);
   url.searchParams.set('frag',node.id);
   return fetch(url,{credentials:'same-origin'}).then(function(r){
+    if((r.status===403||r.status===404)&&(boxPanel||node.id==='run')){
+      location.assign('/');
+      return '';
+    }
     if(!r.ok){throw 0;}return r.text();
   }).then(function(text){
     pollOk();
@@ -436,8 +440,7 @@ if(liveNodes.length&&typeof EventSource!=='undefined'){
     var esUrl='/api/events'+(comp?'?comp='+encodeURIComponent(comp):'');
     var es=new EventSource(esUrl);
     var pendingRefresh=false;
-    es.addEventListener('open',function(){pollOk();});
-    es.addEventListener('error',function(){pollFail();});
+    es.addEventListener('open',function(){refreshNodes('[data-live]');});
     es.addEventListener('score',function(){
       if(document.hidden){pendingRefresh=true;return;}
       refreshNodes('[data-live]');

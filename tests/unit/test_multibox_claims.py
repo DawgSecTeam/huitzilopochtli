@@ -82,6 +82,8 @@ def solo(store):
 
 @pytest.fixture(autouse=True)
 def portal_env(monkeypatch):
+    monkeypatch.setattr(claims.workshop,
+                        "provision_is_running", lambda *a, **kw: False)
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_URL", "http://portal")
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_SECRET", "s3cret")
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")

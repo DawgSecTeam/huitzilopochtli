@@ -241,6 +241,12 @@ def _join(eng: Engine, slug: str, name: str):
     return status, text, cookie
 
 
+def _player_id(eng: Engine, cookie: str) -> str:
+    status, body, _ = eng.request("GET", "/api/public/me", headers={"Cookie": cookie})
+    assert status == 200, body
+    return json.loads(body)["player"]["player_id"]
+
+
 def _live_competition(launch_engine, tmp_path, *, player_name=None):
     eng = _standard_engine(launch_engine, tmp_path)
     comp = _create_competition(eng)
@@ -250,7 +256,7 @@ def _live_competition(launch_engine, tmp_path, *, player_name=None):
     if player_name is not None:
         status, text, cookie = _join(eng, comp["slug"], player_name)
         assert status == 303, (status, text)
-        player_id = cookie.partition("=")[2].partition(".")[0]
+        player_id = _player_id(eng, cookie)
         assert player_id
     return eng, comp, cookie, player_id
 
@@ -468,7 +474,7 @@ def _seed_csv_players(eng: Engine, comp: dict):
     for name in CSV_NAMES:
         status, text, cookie = _join(eng, comp["slug"], name)
         assert status == 303, (name, status, text)
-        real_joins.append((name, cookie.partition("=")[2].partition(".")[0]))
+        real_joins.append((name, _player_id(eng, cookie)))
 
     expected = {}
     conn = sqlite3.connect(eng.db)
