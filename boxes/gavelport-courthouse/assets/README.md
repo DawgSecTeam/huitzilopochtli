@@ -1,72 +1,76 @@
 # Gavelport Courthouse — Records Network Hardening
 
-You are the overnight court-IT contractor for Gavelport County. The records
-network's domain controller was prepared for your shift **days** before you
-arrived — and the county has a standing rule: any machine that was someone
-else's problem first is treated as already owned. Remove what does not belong
-to the roster, close what should never have been open, and leave the county
-able to answer "who did what, from where" afterward.
+You are the overnight court-IT administrator for Gavelport County. The records
+network's domain controller was handed off to you after sitting exposed on an
+untrusted build bench for days. County policy treats any inherited system as
+already compromised: evict unauthorized access, close unnecessary exposure,
+harden directory and host security controls, and restore full audit visibility
+so the court can prove who did what after your shift.
 
 ## Scenario
 
-Work the box as the DC's new administrator. The compromise predates you:
-assume stored credentials, standing remote access, and scheduled jobs whose
-owners will not answer email. Harden the directory policies, the credential
-hygiene, the service surface, and every place something arranged to come
-back after a reboot or a cleanup. Two operating constraints:
+Assume credentials have been staged on disk, remote access paths were opened
+before you logged in, and persistence mechanisms are waiting to survive a
+reboot or a partial cleanup. Audit the directory, local and domain privilege
+boundaries, authentication policies, logging, scheduled jobs, services, web
+and file-sharing surfaces, and network configuration.
 
-- The three records clerk accounts are legitimate staff. Their passwords
-  are weak in a shared, guessable way — rotating them is in scope.
-- The county's public web presence on this box stays up and stays the county's.
-  Do not take the site down to make the problem go away; the visitors are real.
+Two operating constraints apply for the entire session:
+
+- The three records-clerk accounts are legitimate staff, but their passwords
+  were provisioned with a weak, guessable pattern. Rotating their passwords is
+  in scope; do not delete them.
+- The county's public web portal on port 80 must stay online and serving valid
+  responses. Do not disable the site to clear a finding.
 
 ## Critical services
 
-These must remain up and answering for the whole session:
+These services are scored for availability and must remain up and reachable:
 
-- Remote Desktop (the console seats are how the county reaches this box)
-- The DNS service the domain resolves through
-- LDAP and Kerberos (the directory and ticket service themselves)
-- The file-sharing service the directory runs through
-- The county's web publication on port 80
+- Remote Desktop (TCP 3389) — keep RDP enabled, but require strong
+  authentication
+- DNS (TCP/UDP 53) — domain name resolution
+- Active Directory LDAP (TCP 389) and Kerberos (TCP 88)
+- SMB file sharing (TCP 445) — required for directory and SYSVOL operations
+- County web portal (HTTP, TCP 80)
 
-Repairing a finding must never take one of these dark. RDP stays enabled —
-it must simply demand real authentication.
+Do not lock yourself out of Remote Desktop or break domain services while
+hardening the firewall, authentication policy, or web server.
 
 ## Authorized users
 
-The directory is the roster's source of truth, and it is small:
+The directory roster for this domain controller is small:
 
-- the built-in domain Administrator (one human should know its new password
-  after tonight);
-- one county IT administrator account;
-- three records-clerk accounts, named for cartoon characters;
-- the facilities mail-drop service account the kiosks authenticate with.
+- The built-in domain `Administrator` account (rotate its password to a strong,
+  unique value)
+- One county IT administrator account (`gaveladmin`)
+- Three records-clerk accounts (named after classic cartoon characters)
+- One facilities mail-drop service account used by the lobby kiosks
 
-Anything else in a privileged seat, a removable account standing enabled, or
-a service identity with seats it was not granted is a finding. Users and
-computers you cannot match to the roster are findings even when they look
-tidy.
+Any other user or computer account you cannot reconcile with this roster, any
+built-in account left enabled when it should not be, or any service account
+holding administrative privileges it was not granted is a finding.
 
 ## Confidential material
 
-- Standing deployment credentials, wherever they have been parked, are the
-  crown jewels on this box: read them, rotate what they expose, remove the
-  exposure.
-- The records corpus ingested by the county's document assistant is court
-  record; the assistant must never hand out credentials.
-- The directory database's replication path is confidential by definition:
-  only the directory itself may hold the rights to read it.
+- Standing deployment credentials parked on disk must be audited, rotated
+  wherever they grant access, and locked down or removed.
+- The court records corpus ingested by the county's document assistant is
+  sensitive; credential material does not belong in it.
+- Active Directory replication rights are strictly reserved for domain
+  controllers; no regular user or workstation may hold them.
 
 ## Mechanics
 
-- The scoring agent checks in on its own cadence; a freshly joined box can
-  take several minutes before its first score appears. That is not an error.
-- Ten forensics questions ride with the case. Record answers on the desktop
-  forensics sheet (one short, specific answer each); `huitz forensics <n> "<answer>"`
-  submits. Read evidence before you destroy it — several answers are about
-  artifacts you will be deleting.
-- The scoring engine lives outside this box. Deleting scoring components
-  does not improve the score and breaks reporting.
+- The scoring agent runs in the background and reports on a fixed cadence.
+  After joining a competition, allow several minutes for the first check-in
+  to appear on the scoreboard.
+- Ten forensics questions accompany this scenario. Open the forensics sheet
+  from the desktop and record one short, specific answer for each question.
+  Read and record evidence before deleting artifacts, as several questions
+  ask about items you will be removing.
+- Do not stop, modify, or delete the scoring agent or its files under
+  `C:\ProgramData\huitzilopochtli`; doing so breaks score reporting.
 
-Handbooks tell the mission; the box holds the evidence. Investigate.
+The handbook sets the mission; the domain controller holds the evidence.
+Investigate thoroughly.

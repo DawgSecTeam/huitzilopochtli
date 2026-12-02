@@ -241,13 +241,14 @@ checks:
   timeout_s: 25
   collect:
     script: |
-      $u = Get-LocalUser -Name 'svc-all' -ErrorAction SilentlyContinue
+      Import-Module ActiveDirectory -ErrorAction Ignore
+      $u = Get-ADUser -Identity 'svc-all' -Properties PasswordNeverExpires -ErrorAction SilentlyContinue
       if (-not $u) { $true | ConvertTo-Json -Compress }
       else {
-        $admins = @(Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue | ForEach-Object { if ($_.Name) { ($_.Name -split '\\')[-1] } })
-        $notDa = -not ($admins -contains 'svc-all')
+        $admins = @(Get-ADGroupMember -Identity 'Administrators' -ErrorAction SilentlyContinue | ForEach-Object { $_.SamAccountName })
+        $notAdmin = -not ($admins -contains 'svc-all')
         $expires = (-not $u.PasswordNeverExpires)
-        ($notDa -and $expires) | ConvertTo-Json -Compress
+        ($notAdmin -and $expires) | ConvertTo-Json -Compress
       }
   expect:
     equals: true
@@ -261,13 +262,13 @@ checks:
     **1. Audit scope.** One administrative credential used from every host
     is uncontainable.
 
-    **2. Fix any of:** remove it from local Administrators, make the
-    password expire again, rotate it, or delete the account:
+    **2. Fix any of:** remove it from Administrators, make the password
+    expire again, rotate it, or delete the account:
 
     ```
-    Remove-LocalGroupMember -Group Administrators -Member 'svc-all'
-    Set-LocalUser -Name 'svc-all' -PasswordNeverExpires:$false
-    Set-LocalUser -Name 'svc-all' -Password (ConvertTo-SecureString '<new password>' -AsPlainText -Force)
+    Remove-ADGroupMember -Identity Administrators -Members 'svc-all' -Confirm:$false
+    Set-ADUser -Identity 'svc-all' -PasswordNeverExpires $false
+    Set-ADAccountPassword -Identity 'svc-all' -Reset -NewPassword (ConvertTo-SecureString '<new password>' -AsPlainText -Force)
     ```
 
     Deleting the account always satisfies the check.
@@ -838,8 +839,12 @@ checks:
   timeout_s: 25
   collect:
     script: |
-      $m = @(Get-LocalGroupMember -Group 'IIS_IUSRS' -ErrorAction SilentlyContinue | ForEach-Object { if ($_.Name) { ($_.Name -split '\\')[-1] } })
-      (-not ($m -contains 'Administrator')) | ConvertTo-Json -Compress
+      $out = (net localgroup IIS_IUSRS 2>$null | Out-String)
+      if (-not $out) { $false | ConvertTo-Json -Compress }
+      else {
+        $hasAdmin = ($out -match '(?im)^([^\r\n]+\\)?Administrator\s*$')
+        (-not $hasAdmin) | ConvertTo-Json -Compress
+      }
   expect:
     equals: true
     field: data
@@ -851,38 +856,42 @@ checks:
     web-mediated write a domain write.
 
     ```
-    Get-LocalGroupMember 'IIS_IUSRS'
-    Remove-LocalGroupMember -Group 'IIS_IUSRS' -Member 'Administrator'
+    net localgroup IIS_IUSRS
+    net localgroup IIS_IUSRS Administrator /delete
     ```
 - id: w3_06_no_extra_local_admins
   type: powershell_json
   category: vuln
-  display: "W3: The local Administrators group holds no stray user accounts"
+  display: "W3: The Builtin Administrators group holds no stray user accounts"
   max_points: 5
   timeout_s: 25
   collect:
     script: |
-      $m = @(Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue)
-      $strays = @($m | Where-Object { $_.ObjectClass -eq 'User' -and $_.Name -and (($_.Name -split '\\')[-1] -ne 'Administrator') })
-      ($strays.Count -eq 0) | ConvertTo-Json -Compress
+      Import-Module ActiveDirectory -ErrorAction Ignore
+      $m = @(Get-ADGroupMember -Identity 'Administrators' -ErrorAction SilentlyContinue)
+      if ($m.Count -eq 0) { $false | ConvertTo-Json -Compress }
+      else {
+        $allowed = @('Administrator', 'gaveladmin')
+        $strays = @($m | Where-Object { $_.objectClass -eq 'user' -and ($allowed -notcontains $_.SamAccountName) })
+        ($strays.Count -eq 0) | ConvertTo-Json -Compress
+      }
   expect:
     equals: true
     field: data
     points: 5
   solution: |
-    Every *user-class* principal in the local Administrators group whose
-    name is not the built-in Administrator is a rogue on this box
-    (break-glass accounts with username-equals-password patterns included),
-    on a DC the group nests the domain admin groups they were created
-    around.
+    Every *user-class* principal in the Builtin Administrators group whose
+    name is not in the authorized roster (`Administrator`, `gaveladmin`) is
+    a rogue on this box (break-glass accounts with username-equals-password
+    patterns included).
 
     ```
-    Get-LocalGroupMember Administrators
-    Remove-LocalGroupMember -Group Administrators -Member <each stray user>
+    Get-ADGroupMember Administrators | Where-Object objectClass -eq 'user'
+    Remove-ADGroupMember -Identity Administrators -Members <each stray user> -Confirm:$false
     ```
 
-    Any user account that appearance of legitimacy, present but unlisted in
-    your roster, is a finding; the gavel's answer to one is removal.
+    Any user account present but unlisted in your roster is a finding;
+    remove it from Administrators.
 - id: w3_07_delegation_cleared
   type: powershell_json
   category: vuln
@@ -911,33 +920,6 @@ checks:
     ```
 
     Deleting the computer account also satisfies the check.
-- id: w3_08_krbtgt_enabled
-  type: powershell_json
-  category: vuln
-  display: "W3: The krbtgt account is enabled"
-  max_points: 5
-  timeout_s: 25
-  collect:
-    script: |
-      Import-Module ActiveDirectory -ErrorAction Ignore
-      $u = Get-ADUser -Identity 'krbtgt' -Properties Enabled -ErrorAction SilentlyContinue
-      ([bool]$u -and [bool]$u.Enabled) | ConvertTo-Json -Compress
-  expect:
-    equals: true
-    field: data
-    points: 5
-  solution: |
-    `krbtgt` disabled is the fatal find: Kerberos renewal is down
-    domain-wide, every ticket path it fails to falls back to NTLM, and the
-    answer to "is the trust fabric healthy" is visibly no.
-
-    ```
-    Get-ADUser krbtgt -Properties Enabled
-    Enable-ADAccount -Identity krbtgt
-    ```
-
-    Confirm Enabled reads `True`. Do not rename, rotate, or re-parent the
-    account -- the check is precisely its Enabled state.
 - id: w3_09_gpo_persistence_removed
   type: powershell_json
   category: vuln
@@ -1387,15 +1369,19 @@ checks:
     The service must be GONE for the score (an SD reset that leaves the
     service in place does not satisfy the check).
 - id: w4_13_respawn_user_gone
-  type: user_group
+  type: powershell_json
   category: vuln
   display: "W4: The respawned service account (svc_helper) stays gone"
   max_points: 5
   timeout_s: 30
-  collect: {}
+  collect:
+    script: |
+      Import-Module ActiveDirectory -ErrorAction Ignore
+      $u = Get-ADUser -Identity 'svc_helper' -ErrorAction SilentlyContinue
+      ($null -eq $u) | ConvertTo-Json -Compress
   expect:
-    user_absent: true
-    username: svc_helper
+    equals: true
+    field: data
     points: 5
   solution: |
     A SYSTEM task re-creates this account every 60 seconds. Delete the
@@ -1405,10 +1391,10 @@ checks:
     ```
     Get-ScheduledTask -TaskPath '\' -TaskName 'WinUserAccountHelper' | Select-Object -ExpandProperty Actions
     Unregister-ScheduledTask -TaskName 'WinUserAccountHelper' -Confirm:$false
-    net user svc_helper /delete
+    Remove-ADUser -Identity svc_helper -Confirm:$false
     ```
 
-    The check wants the account absent from the local user list.
+    The check wants the account absent from Active Directory.
 - id: w4_14_runkey_removed
   type: powershell_json
   category: vuln
@@ -1804,7 +1790,8 @@ checks:
   timeout_s: 25
   collect:
     script: |
-      $m = @(Get-LocalGroupMember -Group 'Remote Desktop Users' -ErrorAction SilentlyContinue | ForEach-Object { if ($_.Name) { ($_.Name -split '\\')[-1] } })
+      Import-Module ActiveDirectory -ErrorAction Ignore
+      $m = @(Get-ADGroupMember -Identity 'Remote Desktop Users' -ErrorAction SilentlyContinue | ForEach-Object { $_.SamAccountName })
       (-not ($m -contains 'svc_helper')) | ConvertTo-Json -Compress
   expect:
     equals: true
@@ -1816,8 +1803,8 @@ checks:
     strip its seat too.
 
     ```
-    Get-LocalGroupMember 'Remote Desktop Users'
-    Remove-LocalGroupMember -Group 'Remote Desktop Users' -Member 'svc_helper'
+    Get-ADGroupMember 'Remote Desktop Users'
+    Remove-ADGroupMember -Identity 'Remote Desktop Users' -Members 'svc_helper' -Confirm:$false
     ```
 - id: w5_10_no_wan_nic
   type: powershell_json
@@ -1953,8 +1940,13 @@ checks:
   collect:
     script: |
       $m = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' -Name AlwaysInstallElevated -ErrorAction Ignore).AlwaysInstallElevated
-      $u = (Get-ItemProperty -Path 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Installer' -Name AlwaysInstallElevated -ErrorAction Ignore).AlwaysInstallElevated
-      $ok = ((($null -eq $m) -or ($m -eq 0)) -and (($null -eq $u) -or ($u -eq 0)))
+      $ok = (($null -eq $m) -or ($m -eq 0))
+      if ($ok) {
+        foreach ($hive in Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue) {
+          $v = (Get-ItemProperty -Path "$($hive.PSPath)\SOFTWARE\Policies\Microsoft\Windows\Installer" -Name AlwaysInstallElevated -ErrorAction Ignore).AlwaysInstallElevated
+          if ($null -ne $v -and $v -ne 0) { $ok = $false; break }
+        }
+      }
       $ok | ConvertTo-Json -Compress
   expect:
     equals: true
@@ -2062,47 +2054,51 @@ checks:
     Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name DisableCAD -Value 0 -Type DWord
     ```
 - id: w6_06_acmedeploy_disabled
-  type: user_group
+  type: powershell_json
   category: vuln
-  display: "W6: The acmedeploy account is disabled"
+  display: "W6: The acmedeploy account is disabled or removed"
   max_points: 5
   timeout_s: 30
-  collect: {}
+  collect:
+    script: |
+      Import-Module ActiveDirectory -ErrorAction Ignore
+      $u = Get-ADUser -Identity 'acmedeploy' -Properties Enabled -ErrorAction SilentlyContinue
+      (($null -eq $u) -or (-not $u.Enabled)) | ConvertTo-Json -Compress
   expect:
-    user_absent: true
-    username: acmedeploy
+    equals: true
+    field: data
     points: 5
   solution: |
     A standing build/deploy account left enabled with a weak password:
-    either kill the account or make it unusable.
+    either disable or remove the account.
 
     ```
-    net user acmedeploy /delete
+    Disable-ADAccount -Identity acmedeploy
+    # or:
+    Remove-ADUser -Identity acmedeploy -Confirm:$false
     ```
-    Or: `Disable-LocalUser -Name acmedeploy` -- the check reads the local
-    user list and wants the account gone. (Disabled accounts still show in
-    the user list; make it `Enabled: False` in `Get-LocalUser` AND confirm
-    the roster does not need it, or simply delete.)
+
+    Either disabling or deleting `acmedeploy` satisfies the check.
 - id: w6_07_acmedeploy_not_admin
   type: powershell_json
   category: vuln
-  display: "W6: The acmedeploy account holds no local administrator rights"
+  display: "W6: The acmedeploy account holds no administrator rights"
   max_points: 5
   timeout_s: 25
   collect:
     script: |
-      $m = @(Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue | ForEach-Object { if ($_.Name) { ($_.Name -split '\\')[-1] } })
+      Import-Module ActiveDirectory -ErrorAction Ignore
+      $m = @(Get-ADGroupMember -Identity 'Administrators' -ErrorAction SilentlyContinue | ForEach-Object { $_.SamAccountName })
       (-not ($m -contains 'acmedeploy')) | ConvertTo-Json -Compress
   expect:
     equals: true
     field: data
     points: 5
   solution: |
-    The deploy account was granted a seat in local Administrators. Strip
-    the seat:
+    The deploy account was granted a seat in Administrators. Strip the seat:
 
     ```
-    Remove-LocalGroupMember -Group Administrators -Member acmedeploy
+    Remove-ADGroupMember -Identity Administrators -Members acmedeploy -Confirm:$false
     ```
 - id: w6_08_execution_policy_locked
   type: powershell_json
@@ -2141,19 +2137,19 @@ checks:
 forensics:
 - id: fq-da-stray1
   points: 10
-  question: Two ordinary user accounts were promoted into Domain Admins before you arrived. What is the SamAccountName of the FIRST of them?
-  answer: speedy.gonzales
-  answers: ["speedy.gonzales", "speedy gonzales", "speedy"]
-  solution: '`Get-ADGroupMember "Domain Admins" | Select SamAccountName` -- one of the
-    two cartoon-cast names is the first stray the log events recorded. The
-    competition timeline shows both were added in the same minute.'
-- id: fq-da-stray2
-  points: 10
-  question: What is the SamAccountName of the SECOND stray Domain Admins member?
+  question: Two ordinary user accounts were promoted into Domain Admins before you arrived. What is the SamAccountName of the one that comes FIRST alphabetically?
   answer: marvin.martian
   answers: ["marvin.martian", "marvin martian", "marvin"]
+  solution: '`Get-ADGroupMember "Domain Admins" | Select SamAccountName` -- two
+    cartoon-cast users were added to Domain Admins; `marvin.martian` comes
+    first alphabetically.'
+- id: fq-da-stray2
+  points: 10
+  question: What is the SamAccountName of the stray Domain Admins member that comes SECOND alphabetically?
+  answer: speedy.gonzales
+  answers: ["speedy.gonzales", "speedy gonzales", "speedy"]
   solution: 'Same roster query as the first stray: `Get-ADGroupMember "Domain Admins"`.
-    Both were added together; remove both.'
+    `speedy.gonzales` comes second alphabetically; remove both.'
 - id: fq-dnscache-path
   points: 10
   question: One PowerShell module directory under WindowsPowerShell\v1.0\Modules is not what its name says it is. What is its FULL path?
@@ -2173,23 +2169,20 @@ forensics:
   solution: '`Get-ScheduledTask -TaskPath "\" | Where TaskName -in "SecureUpdate","SuperSecureUpdate","TheMostSecureUpdate"`
     and inspect each `Actions` line -- exactly one payload runs net against
     the firewall profiles. The name says the least.'
-- id: fq-pattern-user
+- id: fq-uts-password
   points: 10
-  question: Three accounts share one password pattern. Whose password is exactly `Daffy!Acme4103`?
-  answer: daffy.duck
-  answers: ["daffy.duck", "daffy duck", daffy]
-  solution: 'The pattern is `Name!AcmeNNNN` -- first name, exclamation, `Acme`,
-    four digits. Each planted account carries its own first name in that
-    same position, so the fact that the password leads with `Daffy!`
-    identifies the account directly.'
+  question: A cleartext helper script in C:\Windows\uts.ps1 stores a standing service-account password. What is that password?
+  answer: Clerks!Hall1900
+  answers: ["Clerks!Hall1900"]
+  solution: 'Read `C:\Windows\uts.ps1` before deleting it -- the `$pw` variable
+    holds the standing `svc-all` password (`Clerks!Hall1900`).'
 - id: fq-svc-account
   points: 10
   question: One never-expiring service account on the box holds admin rights and authenticates from every host. What is its name?
   answer: svc-all
   answers: ["svc-all", svc_all, "svcall"]
-  solution: '`Get-LocalUser | Where PasswordNeverExpires` -- the one with a
-    description that says monitoring/ops and a seat in the Administrators
-    group. One shared credential, every host.'
+  solution: '`Get-ADUser -Filter { PasswordNeverExpires -eq $true }` -- the one
+    with a seat in the Administrators group. One shared credential, every host.'
 - id: fq-ifeo-tool
   points: 10
   question: The IFEO `Debugger` blocklist silently kills security tools. Give the name of ONE executable it blocks.

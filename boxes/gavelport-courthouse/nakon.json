@@ -169,9 +169,6 @@
           }
         },
         {
-          "name": "krbtgt-account-disabled-win"
-        },
-        {
           "name": "gpo-persistence-win",
           "vars": {
             "GPO_NAME": "Gavelport-Telemetry",
