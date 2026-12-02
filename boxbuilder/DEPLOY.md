@@ -266,6 +266,37 @@ the scheduled task instead.
   and make checks fail closed during the window; never loop credentials. Shut
   a DC down before cloning it — a live clone rolls AD back to its checkpoint.
 
+## Automated Proxmox template build (`boxbuilder proxmox-build`)
+
+To run the full clone → snapshot → compile/(plant)/install → verify/seal-prepare
+→ seal loop in one command over the Proxmox VE REST API (using `PROXMOX_URL`,
+`PROXMOX_USER`, `PROXMOX_TOKEN_NAME`, `PROXMOX_TOKEN_SECRET`, `PROXMOX_NODE`
+from the environment or `--proxmox-env`):
+
+```bash
+# Fast path: build a ranked competition template from an already-planted honor template
+export HUITZILOPOCHTLI_ENGINE_URL=https://<engine-host>
+export HUITZILOPOCHTLI_PROVIDER_PASSWORD='<ssh-password>'
+python3 -m boxbuilder proxmox-build \
+  --spec boxes/<box>/box.yaml --mode ranked --from-vmid <honor-template-vmid> \
+  --no-bundle --update-pools-file /etc/huitzilopochtli/pools.yaml --json
+
+# Full path: build from a clean OS base template (requires VULNDB_UI_URL + vendor/nakon/.env)
+python3 -m boxbuilder proxmox-build \
+  --spec boxes/<box>/box.yaml --mode ranked --from-vmid <os-base-template-vmid> \
+  --update-pools-file /etc/huitzilopochtli/pools.yaml --json
+
+# Validate spec + Proxmox source VMID without cloning or mutating anything:
+python3 -m boxbuilder proxmox-build \
+  --spec boxes/<box>/box.yaml --mode ranked --from-vmid <template-vmid> \
+  --no-bundle --dry-run --json
+```
+
+It compiles locally first (failing fast before cloning), preserves any previous
+template with the same name as `<name>-prev-<vmid>`, leaves a failed candidate
+intact for inspection/rollback unless `--destroy-on-fail` is passed, and
+updates `pools.yaml` atomically with mode `0600`.
+
 ## If you are not on Proxmox
 
 The same sequence maps onto a qcow2/libvirt workflow:

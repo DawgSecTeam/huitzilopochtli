@@ -120,9 +120,11 @@ def _apply_provider_overrides(spec: BoxSpec, args) -> BoxSpec:
 
     if "user" not in provider:
         provider["user"] = "root"
-    if not provider.get("password") and args.command in (
-            "plant", "install", "verify", "seal-prepare"):
-        # Never prompt on `compile`/`package`; those do not log in.
+    if not provider.get("password") and (
+            args.command in ("plant", "install", "verify", "seal-prepare")
+            or (args.command == "proxmox-build"
+                and not getattr(args, "dry_run", False))):
+        # Never prompt on `compile`/`package`/`proxmox-build --dry-run`.
         import getpass
         provider["password"] = getpass.getpass(
             f"SSH password for {provider.get('user')}@{provider.get('host', '?')}: ")
@@ -401,6 +403,60 @@ def cmd_seal_prepare(args) -> int:
     return 0 if result.get("ok") else 1
 
 
+def cmd_proxmox_build(args) -> int:
+    from boxbuilder.proxmox_build import (
+        DEFAULT_AGENT_TIMEOUT_S,
+        DEFAULT_CLONE_TIMEOUT_S,
+        DEFAULT_IP_TIMEOUT_S,
+        DEFAULT_SHUTDOWN_TIMEOUT_S,
+        DEFAULT_SSH_TIMEOUT_S,
+        build_proxmox_template,
+    )
+    spec = _spec_from_args(args)
+    out = args.out or os.path.join(os.getcwd(), "artifacts")
+    try:
+        result = build_proxmox_template(
+            spec,
+            from_vmid=args.from_vmid,
+            artifacts_dir=out,
+            proxmox_env=args.proxmox_env,
+            template_name=args.template_name,
+            storage=args.storage,
+            no_bundle=args.no_bundle,
+            competition=args.competition,
+            init_system=args.init,
+            checkin_interval=args.checkin_interval,
+            enrollment_ttl=args.enrollment_ttl,
+            nakon_dir=args.nakon_dir,
+            vulndb_url=args.vulndb_url,
+            snapshot=not args.no_snapshot,
+            seal=not args.no_seal,
+            skip_verify=args.skip_verify,
+            expect_total=args.expect_total,
+            destroy_on_fail=args.destroy_on_fail,
+            pools_file=args.update_pools_file,
+            pool_access_method=args.pool_access_method,
+            pool_username=args.pool_username,
+            pool_password=args.pool_password,
+            pool_vm_count=args.pool_vm_count,
+            clone_timeout_s=args.clone_timeout,
+            agent_timeout_s=args.agent_timeout,
+            ip_timeout_s=args.ip_timeout,
+            ssh_timeout_s=args.ssh_timeout,
+            shutdown_timeout_s=args.shutdown_timeout,
+            dry_run=args.dry_run,
+            log=_eprint,
+        )
+    except Exception as exc:
+        _eprint(f"proxmox-build failed: {exc}")
+        if args.json:
+            _emit({"ok": False, "error": str(exc), "step": "proxmox-build"},
+                  as_json=True)
+        return 1
+    _emit(result, args.json)
+    return 0 if result.get("ok") else 1
+
+
 def _add_verify_flags(p) -> None:
     p.add_argument("--competition", action="store_true",
                    help="expect a ranked competition template (unit stopped, no token)")
@@ -496,6 +552,60 @@ def build_parser() -> argparse.ArgumentParser:
     p_seal.add_argument("--yes", action="store_true",
                         help="required: this mutates the box irreversibly")
     p_seal.set_defaults(func=cmd_seal_prepare)
+
+    p_pmx = sub.add_parser(
+        "proxmox-build",
+        help="clone a Proxmox base/honor template, run boxbuilder, verify, and seal")
+    _add_spec_inputs(p_pmx)
+    p_pmx.add_argument("--from-vmid", type=int, required=True,
+                       help="Proxmox base OS or honor template VMID to full-clone")
+    p_pmx.add_argument("--out", help="artifacts output dir (default: ./artifacts)")
+    p_pmx.add_argument("--proxmox-env",
+                       help="optional .env file with PROXMOX_* credentials "
+                            "(fallback: process env, then tests/proxmox/.env)")
+    p_pmx.add_argument("--template-name",
+                       help="sealed template name (default: huitz-ranked-<box>-template "
+                            "or challenge-<box>-template)")
+    p_pmx.add_argument("--storage", help="optional Proxmox target storage for full clone")
+    p_pmx.add_argument("--no-bundle", action="store_true",
+                       help="install-only build (skip nakon bundle & plant; for cloning "
+                            "an already-planted honor template)")
+    p_pmx.add_argument("--competition", action="store_true", default=True,
+                       help="ranked competition box: no enrollment token (default: on)")
+    p_pmx.add_argument("--no-competition", dest="competition", action="store_false",
+                       help="build a non-competition box (mints enrollment token)")
+    p_pmx.add_argument("--init", choices=("systemd", "openrc", "windows", "none"),
+                       help="init system (default: auto-detect)")
+    p_pmx.add_argument("--checkin-interval", type=int, default=60)
+    p_pmx.add_argument("--enrollment-ttl", type=int, default=86400)
+    p_pmx.add_argument("--expect-total", type=int,
+                       help="expected report total for pre-seal verify")
+    p_pmx.add_argument("--skip-verify", action="store_true",
+                       help="skip pre-seal verify gate")
+    p_pmx.add_argument("--no-snapshot", action="store_true",
+                       help="skip taking/deleting the pre-deploy-clean snapshot")
+    p_pmx.add_argument("--no-seal", action="store_true",
+                       help="stop after seal-prepare without converting VM to template")
+    p_pmx.add_argument("--destroy-on-fail", action="store_true",
+                       help="destroy the cloned VM if a build step fails (default: keep for inspection)")
+    p_pmx.add_argument("--update-pools-file",
+                       help="atomically update template_vm_id in this pools.yaml after sealing")
+    p_pmx.add_argument("--pool-access-method", choices=("ssh", "vnc", "rdp"),
+                       help="access method to record when --update-pools-file is set")
+    p_pmx.add_argument("--pool-username",
+                       help="template login user to record when --update-pools-file is set")
+    p_pmx.add_argument("--pool-password",
+                       help="template login password to record when --update-pools-file is set")
+    p_pmx.add_argument("--pool-vm-count", type=int,
+                       help="initial vm_count to record when --update-pools-file is set")
+    p_pmx.add_argument("--clone-timeout", type=float, default=900.0)
+    p_pmx.add_argument("--agent-timeout", type=float, default=2700.0)
+    p_pmx.add_argument("--ip-timeout", type=float, default=300.0)
+    p_pmx.add_argument("--ssh-timeout", type=float, default=180.0)
+    p_pmx.add_argument("--shutdown-timeout", type=float, default=180.0)
+    p_pmx.add_argument("--dry-run", action="store_true",
+                       help="validate spec & Proxmox source VMID and print plan without cloning")
+    p_pmx.set_defaults(func=cmd_proxmox_build)
 
     p_lint = sub.add_parser(
         "lint",

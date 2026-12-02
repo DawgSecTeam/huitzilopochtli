@@ -465,13 +465,13 @@ def test_windows_invalid_mirror_json_is_reported():
     assert "not valid JSON" in facts["report_error"]
 
 
-def test_windows_competition_seal_gate_accepts_ready_task():
+def test_windows_competition_seal_gate_accepts_ready_task(tmp_path):
     handle = FakeWinHandle(_win_state_output(
         files=("agent.pyz", "manifest.signed.json",
                "authoring_public_key.b64", "agent_config.json"),
         config={"mode": "ranked", "engine_url": "https://engine.test",
                 "rubric_path": None, "enrollment_token": None}))
-    result = prepare_seal(handle, _Spec(mode="ranked"), "artifacts",
+    result = prepare_seal(handle, _Spec(mode="ranked"), str(tmp_path),
                           competition=True)
     assert result["verify"]["ok"], [
         c for c in result["verify"]["checks"] if c["status"] == FAIL]
@@ -518,7 +518,7 @@ def test_seal_prepare_aborts_when_verification_fails():
     assert not any("##stop" in cmd for cmd in handle.commands)
 
 
-def test_seal_prepare_purges_state_and_wipes_machine_id():
+def test_seal_prepare_purges_state_and_wipes_machine_id(tmp_path):
     state = _state_output()
     seal = "\n".join([
         "##stop", "ok", "##purge", "ok", "##mirrors", "ok",
@@ -535,7 +535,7 @@ def test_seal_prepare_purges_state_and_wipes_machine_id():
             return RunResult(0, stdout=state)
 
     result = prepare_seal(SealHandle({}), _Spec(mode="ranked"),
-                          "artifacts", skip_verify=True)
+                          str(tmp_path), skip_verify=True)
     assert result["ok"] is True
     steps = {step["id"]: step["status"] for step in result["steps"]}
     assert steps["machine-id"] == "done"
