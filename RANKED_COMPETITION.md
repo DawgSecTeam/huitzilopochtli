@@ -368,10 +368,24 @@ does with it:
   warm fix under the legacy slug name is still recognised as this
   competition's (its name is anchored on the competition slug) and is torn
   down normally, not orphaned.
-- The only admin operation is read-only visibility plus **clearing** a pinned
-  pool (`POST /admin/api/competitions/<id>/pool` with an empty `pool_code`) so
-  the next claim provisions afresh. A competition can never be pointed at an
-  arbitrary existing pool.
+- **Admin pool viewing & overrides (Web UI and API):** On a draft or live
+  competition's **Boxes & pool** tab (`/admin/competitions/<id>/boxes`, or
+  `GET /admin/api/competitions/<id>/pool`), admins can inspect each lineup
+  entry's pool code, pool name, ownership (`Auto-provisioned` vs `External —
+  kept on End`), template VMID, access method, live counts, and individual
+  portal VMs. From the **Pool configuration & selection** card (or
+  `POST /admin/api/competitions/<id>/pool`), admins can:
+  - **Pin an existing workshop portal pool** (`mode=pin` / `pool_code`): marks
+    the pin external (`owned=0`), so ending the competition releases claimed
+    player VMs and drops the pin without deleting the operator's pool or its
+    unclaimed clones;
+  - **Override provisioning parameters** (`mode=override`): overrides
+    `template_vm_id`, `template_vm_access_method`, credentials, `vm_count`,
+    `guac_link_ttl_seconds`, or `group` for that competition/scenario without
+    editing `pools.yaml` (and optionally resets back to scenario defaults via
+    `mode=reset_override`);
+  - **Clear a pinned pool** (`mode=clear` or empty `pool_code`) so the next
+    pre-deploy or claim provisions a fresh dedicated pool.
 - **Pre-deploy** (the competition page's *Pre-deploy boxes* card) warms the
   pool ahead of the joins. In a multi-box competition it warms **every lineup
   entry**, each under its own portal name
@@ -486,25 +500,22 @@ plain claim; with only the portal side set, nothing changes.
 ## 4. Player join flow
 
 **One competition at a time.** A slot is reserved per browser (`huitz_player`
-cookie) and a live display name cannot be reused elsewhere; another join is
-refused with a link back to the run until that competition ends or the slot is
-left. While active, `/` is the run dashboard (score, clock, uptime strip,
-board, VM actions, **Leave competition**); `/c/<slug>/me` is the permanent
-per-competition link.
+cookie), and a live display name cannot be reused elsewhere. The run dashboard
+lives at `/c/<slug>/me`. While the seat is active, `/` also shows the dashboard.
+Older portal links to `/c/<slug>/join/success` open the same dashboard.
 
-1. Open `/c/<slug>`, click **Join**, enter a display name.
-2. The engine reserves the slot, mints a one-time code, claims a VM from the
-   competition's pool (provisioning it first if needed), and redirects to `/`.
-3. The dashboard shows **Open my VM**, a stable portal link; failed claims
-   retry automatically and **Get a new VM** forces an attempt.
-4. Opening the link mints a fresh Guacamole session and runs `huitz join`
-   (on a Windows box: the same bind, from the **Join Competition Box**
-   Desktop icon, if the prebind path is unavailable).
-5. The engine binds the box and starts that player's clock; signed check-ins
-   begin, and the dashboard flips to "your box is joined".
+1. Open `/c/<slug>`, click **Join**, and enter a display name.
+2. The engine reserves your seat and takes you directly to your dashboard.
+   VM setup continues in the background.
+3. The VM panel updates as your box becomes ready. Click **Open my VM** to
+   connect in a new tab. Failed claims retry automatically, and **Retry VM setup**
+   starts an attempt on demand. An unjoined VM can be replaced with **Replace VM**.
+4. The portal runs the join command when the VM opens, if prebind is available.
+   For a manual join, the dashboard shows the shared code and the Linux and
+   Windows instructions. The engine starts the seat's clock on the first bind.
 
-The link stays valid for the life of the claim: reopening it always mints a
-new session; if the VM is gone, the portal says so and links back.
+The VM link opens a fresh Guacamole session each time for browsers signed in
+to the seat. Teammates can use the team invite to sign in on another device.
 
 **A seat is a team.** The run page carries a team link, and the seat's named
 roster the members manage themselves: add, remove, rotate the link. A
@@ -519,8 +530,8 @@ seating at once. A browser already seated on a different team (here or in
 another competition) is refused, exactly as the join page refuses it — a
 team link never silently swaps which seat a browser holds.
 
-**Multi-box competitions.** Steps 1–2 happen once per seat; the claim-and-
-bind flow of steps 3–5 then happens **per lineup entry**, tracked by entry
+**Multi-box competitions.** Steps 1–2 happen once per seat. Steps 3–4 happen
+**per lineup entry**, tracked by entry
 cards on the run page (*"N of M boxes joined"*). The **same join code**
 works on every box — each box self-identifies with its enrolled scenario
 and the engine routes the bind to that entry's slot; a box outside the
@@ -537,19 +548,9 @@ competition page. `GET /leaderboard?scenario=…` is the scenario's historical
 view: it lists every score ever submitted, and a forfeited box simply stops
 checking in — rows age out by silence, they are not deleted.)
 
-**Scripted players.** The join POST is a PRG: it answers 303 with the
-`huitz_player` cookie *on the redirect*, and every later call needs it.
-Browsers carry it across redirects; HTTP clients that follow redirects
-without storing `Set-Cookie` (urllib's default opener is the classic) end up
-cookie-less and see `/c/<slug>/join/success` 404 "No player session" — even
-though the join itself created the invited player and started the claim.
-Suppress redirects (or capture the cookie jar on the 303) and replay the
-Location by hand.
-
-**Fallback.** The join page's "Join from the terminal" section carries
-`huitz join` and the code; an admin can reissue it (rotating the portal's copy)
-from the roster. The fresh code is shown once in a banner, never in the page
-or URL.
+**Scripted players.** The join POST answers 303 to `/c/<slug>/me` with the
+`huitz_player` cookie. Configure the HTTP client to store and replay that cookie
+when following the redirect or querying claim status.
 
 ## 5. Admin and engine ops
 

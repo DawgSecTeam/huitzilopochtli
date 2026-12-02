@@ -223,6 +223,7 @@ def seat_boxes_view(store: Store, comp: CompetitionRecord, p) -> list:
             "pending": bool(s.claim_ticket) if s else False,
             "error": (s.claim_error if s else None),
             "released_at": (s.box_released_at if s else None),
+            "releasing": bool(s and s.status == "releasing"),
         })
     return out
 
@@ -501,7 +502,8 @@ def extend_runs(store: Store, comp: CompetitionRecord, seconds: int, *,
         bound_slots = [s for s in slots if s.box_id]
         has_bound_box = bool(bound_slots or p.box_id)
         if bound_slots:
-            all_released = all(bool(s.box_released_at) for s in bound_slots)
+            all_released = all(s.box_released_at is not None or s.status == "releasing"
+                               for s in bound_slots)
         else:
             all_released = bool(p.box_released_at)
         if all_released and (has_bound_box or p.box_released_at):
@@ -604,7 +606,11 @@ def sweep_scheduled_ends(store: Store, *, now: Optional[float] = None,
         if not scheduled or now < scheduled:
             continue
         try:
-            stopped = store.end_competition(comp.id)
+            with store.atomic():
+                fresh = store.get_competition(comp.id)
+                stopped = (fresh is not None and fresh.status == "live"
+                           and fresh.scheduled_end_at == scheduled
+                           and store.end_competition(comp.id))
             if not stopped:
                 continue  # already ended between the read and the write
             store.add_audit("system", "competition_scheduled_end", comp.id,
@@ -635,6 +641,7 @@ def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
                 next_checkin_s: int = 60) -> tuple:
     """Verify and bind a box to a player; returns (HTTP status, JSON-able
     payload)."""
+    clock_override = now
     now = time.time() if now is None else now
     required = {
         "join_code": str, "box_id": str, "public_key": str,
@@ -682,6 +689,9 @@ def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
         return 410, {"error": "join code expired; ask the admin for a new one"}
     if pre_comp.status != "live":
         return 409, {"error": "competition is not accepting joins"}
+    deadline = effective_run_end(pre_comp, pre_player)
+    if deadline is not None and now >= deadline:
+        return 409, {"error": "the team run has ended"}
 
     canonical_bytes = canon.canonicalize(body)
     verified = verify_gate.verify(public_key, canonical_bytes, sig)
@@ -691,13 +701,14 @@ def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
         return 403, {"error": "bad signature"}
     status, player, comp = store.bind_player_box_atomic(
         code_hash, body["box_id"], body["public_key"], body["scenario_name"],
-        body["scenario_version"], now=now,
+        body["scenario_version"], now=clock_override,
     )
     if status != "ok":
         messages = {
             "unknown_code": (403, "invalid join code"),
             "expired_code": (410, "join code expired; ask the admin for a new one"),
             "not_live": (409, "competition is not accepting joins"),
+            "run_over": (409, "the team run has ended"),
             "full": (409, "competition is full"),
             "scenario_mismatch": (409, "this box was built for a different scenario"),
             "already_joined": (409, "this player already has a box"),
@@ -844,17 +855,24 @@ def extend_competition_with_pool(
     """Multi-step overtime mutation: extend live runs, bump portal pool expiry,
     shift scheduled_end_at if set, and record the audit entry."""
     seconds = minutes * 60
-    report = extend_runs(store, comp, seconds)
+    with store.atomic():
+        comp = store.get_competition(comp.id)
+        if comp is None or comp.status != "live":
+            raise ExtendRefused("only a live competition can be extended")
+        now = time.time()
+        if comp.scheduled_end_at is not None and now >= comp.scheduled_end_at:
+            raise ExtendRefused("the competition's scheduled end has passed")
+        report = extend_runs(store, comp, seconds, now=now)
+        scheduled_moved_to = None
+        if comp.scheduled_end_at is not None:
+            scheduled_moved_to = comp.scheduled_end_at + seconds
+            store.update_competition(comp.id, scheduled_end_at=scheduled_moved_to)
     bump = {"bumped": False, "reason": "not attempted"}
     if extend_pool_fn is not None:
         try:
             bump = extend_pool_fn(store, comp, seconds)
         except Exception as exc:
             bump = {"bumped": False, "reason": str(exc)[:200]}
-    scheduled_moved_to = None
-    if comp.scheduled_end_at is not None:
-        scheduled_moved_to = comp.scheduled_end_at + seconds
-        store.update_competition(comp.id, scheduled_end_at=scheduled_moved_to)
     store.add_audit(
         actor,
         "competition_extend",

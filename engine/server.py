@@ -8,6 +8,7 @@ import hmac
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import ssl
@@ -24,6 +25,8 @@ from engine import auth, build as engine_build, claims, competition, enrollment,
 from engine import scenario as scenario_mod
 from engine.checkin import CheckinError, handle_checkin
 from engine.enrollment import EnrollError
+from engine.events import EventBus
+from engine.sweeper import dispatch_sweep
 from engine.store import Store
 
 
@@ -61,6 +64,7 @@ class EngineContext:
     rate_limiter: Optional["_RateLimiter"] = None
     flash_store: Optional["_Flash"] = None
     claims_runtime: ClaimsRuntime = dataclasses.field(default_factory=lambda: DEFAULT_RUNTIME)
+    event_bus: EventBus = dataclasses.field(default_factory=EventBus)
 
 def _jsonable(obj):
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
@@ -174,6 +178,7 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
     next_checkin_s: int = 60
     rate_limiter: "_RateLimiter" = None
     flash_store: "_Flash" = None
+    event_bus: Optional[EventBus] = None
 
     timeout = 30
 
@@ -188,6 +193,12 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             self.rate_limiter = ctx.rate_limiter
             self.flash_store = ctx.flash_store
             self.claims_runtime = ctx.claims_runtime
+            self.event_bus = ctx.event_bus
+
+    def _notify_score(self, competition_id: Optional[str] = None, **extra) -> None:
+        bus = getattr(self, "event_bus", None)
+        if bus is not None:
+            bus.notify_score(competition_id, **extra)
 
     def log_message(self, fmt, *args):
         pass
@@ -242,15 +253,15 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
         self.wfile.write(payload)
 
     def _is_https(self) -> bool:
-        pub = os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", "").strip().lower()
-        if pub.startswith("https://"):
-            return True
         if getattr(self.server, "_ssl_ctx", None) is not None:
             return True
         if os.environ.get("HUITZILOPOCHTLI_TRUST_PROXY") == "1":
             xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-            if xfp == "https":
-                return True
+            if xfp:
+                return xfp == "https"
+        pub = os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", "").strip().lower()
+        if pub.startswith("https://"):
+            return True
         return False
 
     def _public_base(self) -> str:
@@ -293,6 +304,8 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             location = f"{m.group(1)}/{tab}{m.group(2)}"
         self.send_response(303)
         self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Length", "0")
         for k, v in (extra_headers or {}).items():
             self.send_header(k, v)
@@ -306,11 +319,19 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
         return None
 
     def _verified_player_id(self) -> Optional[str]:
-        raw = self._cookie("huitz_player")
-        return claims.verify_player_cookie(self.server_secret, raw)
+        session = self._player_session()
+        return session[0] if session else None
 
-    def _player_cookie_header(self, player_id: str) -> str:
-        signed = claims.sign_player_cookie(self.server_secret, player_id)
+    def _player_session(self):
+        raw = self._cookie("huitz_player")
+        session_id = claims.verify_player_cookie(self.server_secret, raw)
+        return self.store.get_player_session(claims.hash_player_session(session_id)) if session_id else None
+
+    def _player_cookie_header(self, player_id: str, handle: Optional[str] = None) -> str:
+        session_id = secrets.token_hex(32)
+        self.store.create_player_session(claims.hash_player_session(session_id),
+                                         player_id, handle, time.time() + 86400)
+        signed = claims.sign_player_cookie(self.server_secret, session_id)
         sec = "; Secure" if self._is_https() else ""
         return (f"huitz_player={signed}; Path=/; HttpOnly; "
                 f"SameSite=Lax; Max-Age=86400{sec}")
@@ -396,6 +417,7 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
         payload = json.dumps(_jsonable(body)).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -542,30 +564,8 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             # competitions they cannot currently join.
             player, current = self._current_player()
             if competition.is_active_player(player, current):
-                if claims.rotate_code_if_needed(
-                        self.store, player, self.server_secret,
-                        back_url=(f"{self._public_base()}/c/{current.slug}"
-                                  "/join/success")):
-                    player = self.store.get_player(player.player_id)
-                data = competition.leaderboard_payload(self.store, current)
-                if current.leaderboard_hidden:
-                    row = competition.player_board_row(self.store, current, player)
-                else:
-                    row = next((r for r in data["leaderboard"]
-                                if r["player_id"] == player.player_id), None)
-                services = (row.get("services") if row else None) or \
-                    competition.service_rows(self.store, current,
-                                             player.box_id, player=player)
-                player_csrf = claims.player_csrf(self.server_secret,
-                                                 player.player_id)
-                self._send_html(200, web.home_competition_page(
-                    current, player, row, data["leaderboard"], player.claim_url,
-                    csrf=player_csrf, leave_csrf=player_csrf,
-                    player_count=data["competition"]["player_count"],
-                    services=services, admin=self._admin_actor()[0],
-                    boxes=competition.seat_boxes_view(self.store, current,
-                                                     player),
-                    **self._team_context(current, player)))
+                self._render_player_run(
+                    current, player, parts.query, admin=self._admin_actor()[0])
                 return
             admin_view = self._admin_actor()[0]
             comps = self.store.list_competitions()
@@ -671,6 +671,9 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             if path.endswith("/warm"):
                 self._send_json(200, claims.warm_status(comp.id))
                 return
+            if path.endswith("/pool"):
+                self._send_json(200, claims.pool_details(self.store, comp))
+                return
             payload = competition.leaderboard_payload(self.store, comp)
             payload["players"] = [
                 {"player_id": p.player_id, "name": p.display_name,
@@ -731,10 +734,22 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             if len(rest) == 2 and rest[1] == "status":
                 self._handle_claim_status(rest[0])
                 return
+            if len(rest) == 2 and rest[1] == "open":
+                self._handle_console_open(rest[0], parts.query)
+                return
             self._send_json(404, {"error": "not found"})
             return
         if path == "/api/public/me":
             self._handle_public_me()
+            return
+        if path == "/api/events":
+            if not self.server.event_slots.acquire(blocking=False):
+                self._send_json(503, {"error": "event stream capacity reached"})
+                return
+            try:
+                self._handle_events(parts.query)
+            finally:
+                self.server.event_slots.release()
             return
         if "text/html" in (self.headers.get("Accept") or ""):
             self._send_html(404, web.error_page(404, "Not found",
@@ -743,6 +758,48 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             self._send_json(404, {"error": "not found"})
 
 
+
+    def _handle_events(self, query: str) -> None:
+        bus = getattr(self, "event_bus", None)
+        if bus is None:
+            self._send_json(503, {"error": "event stream unavailable"})
+            return
+        qs = parse_qs(query)
+        comp_param = (qs.get("comp") or [""])[0].strip() or None
+        comp_id = None
+        if comp_param and self.store is not None:
+            comp = (self.store.get_competition(comp_param)
+                    or self.store.get_competition_by_slug(comp_param))
+            comp_id = comp.id if comp is not None else comp_param
+        elif comp_param:
+            comp_id = comp_param
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        try:
+            with bus.subscribe(competition_id=comp_id) as sub:
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+                while True:
+                    try:
+                        item = sub.get(timeout=15.0)
+                    except queue.Empty:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        continue
+                    if item is None:
+                        break
+                    event_type, data = item
+                    payload = (f"event: {event_type}\n"
+                               f"data: {json.dumps(data)}\n\n").encode("utf-8")
+                    self.wfile.write(payload)
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
 
     def _rate_limited(self) -> bool:
         if self.rate_limiter is None:
@@ -943,12 +1000,21 @@ class _EngineHTTPServer(ThreadingHTTPServer):
     with no timeout, so one idle client could freeze the engine."""
 
     request_queue_size = 128
+    daemon_threads = True
 
     def __init__(self, addr, handler, ssl_ctx=None, max_conns=64, ctx=None):
         self._ssl_ctx = ssl_ctx
         self._slots = threading.BoundedSemaphore(max_conns)
+        self.event_slots = threading.BoundedSemaphore(
+            min(max_conns - 1, max(1, max_conns // 4)))
         self.ctx = ctx
         super().__init__(addr, handler)
+
+    def server_close(self):
+        ctx = getattr(self, "ctx", None)
+        if ctx is not None and getattr(ctx, "event_bus", None) is not None:
+            ctx.event_bus.close()
+        super().server_close()
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
@@ -1075,16 +1141,17 @@ def main() -> None:
                 print(f"scenario sync error: {exc}", file=sys.stderr)
             try:
                 for note in competition.sweep_scheduled_ends(
-                        store, cleanup=claims.cleanup_pool):
+                        store):
                     print(f"scheduled end: {note}", file=sys.stderr)
             except Exception as exc:
                 print(f"scheduled end error: {exc}", file=sys.stderr)
             try:
-                claims.sweep(store, server_secret)
+                dispatch_sweep(store, server_secret)
             except Exception as exc:
                 print(f"sweep error: {exc}", file=sys.stderr)
             try:
                 store.purge_admin_sessions()
+                store.purge_player_sessions()
                 claims.evict_stale_caches()
             except Exception as exc:
                 print(f"housekeeping error: {exc}", file=sys.stderr)

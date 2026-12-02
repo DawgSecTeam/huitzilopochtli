@@ -76,6 +76,12 @@ def release_vm(base_url: str, uid: str, timeout: float = 10.0) -> dict:
     return _call(base_url, "POST", "/api/release", {"uid": uid}, timeout)
 
 
+def open_vm(base_url: str, uid: str, timeout: float = 45.0) -> dict:
+    """Mint a console session without giving a browser the stable VM UID."""
+    from urllib.parse import quote
+    return _call(base_url, "POST", f"/api/open/{quote(uid, safe='')}", timeout=timeout)
+
+
 def poll_ticket(base_url: str, ticket: str, *, secret: Optional[str] = None,
                 timeout: float = 15.0) -> dict:
     """GET /api/redeem/<ticket>. The secret identifies the engine so its own

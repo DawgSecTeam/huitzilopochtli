@@ -96,6 +96,12 @@ class ApiRoutesMixin:
             self.store.add_audit("system", "box_join", details_json=json.dumps(
                 {"box_id": body.get("box_id"), "player_id": payload.get("player_id")}),
                 remote_addr=self.client_address[0] if self.client_address else None)
+            player = self.store.get_player_by_box(body.get("box_id", ""))
+            self._notify_score(
+                player.competition_id if player is not None else None,
+                reason="join",
+                box_id=body.get("box_id"),
+            )
         else:
             print(f"join rejected ({status}): box={body.get('box_id')!r} "
                   f"scenario={body.get('scenario_name')!r} "
@@ -161,6 +167,12 @@ class ApiRoutesMixin:
                 500, {"error": "internal error during check-in", "last_seq": None}
             )
             return
+        player = self.store.get_player_by_box(bundle.box_id)
+        self._notify_score(
+            player.competition_id if player is not None else None,
+            reason="checkin",
+            box_id=bundle.box_id,
+        )
         self._send_json(200, response)
 
     def _handle_admin_create_token(self):

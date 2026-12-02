@@ -262,8 +262,11 @@ def test_signed_player_cookies_and_claim_status_auth_and_audit_route(tmp_path):
         comp.id, "Ada", comp_mod.normalize_name("Ada"),
         "hash-ada", time.time() + 900, join_code_plain="ABCD")
 
-    signed = claims_mod.sign_player_cookie(secret, player.player_id)
-    assert claims_mod.verify_player_cookie(secret, signed) == player.player_id
+    session_id = "session-ada"
+    store.create_player_session(claims_mod.hash_player_session(session_id),
+                                player.player_id, None, time.time() + 900)
+    signed = claims_mod.sign_player_cookie(secret, session_id)
+    assert claims_mod.verify_player_cookie(secret, signed) == session_id
     assert claims_mod.verify_player_cookie(secret, player.player_id) is None
     assert claims_mod.verify_player_cookie(secret, f"{player.player_id}.deadbeef") is None
 
@@ -525,5 +528,5 @@ def test_boxes_panels_includes_windows_join_note(tmp_path):
     secret = b"w" * 32
     player, _code, _ = comp_mod.create_player_with_code(store, comp, "Delta", secret)
     boxes = comp_mod.seat_boxes_view(store, comp, player)
-    html = web._boxes_panels(comp, player, "csrf-tok", boxes)
+    html = web.player_boxes_panel(comp, player, "csrf-tok", boxes)
     assert web.JOIN_ICON_NAME in html

@@ -115,7 +115,12 @@ def autowarm_tick(store: Store, comp: CompetitionRecord, *,
                 continue
             deficit = target - int(snap.get("available") or 0)
             if deficit > 0:
-                workshop.provision_more(base, password, pool_code, deficit)
+                with _pools_mod.portal_operation(comp.id) as allowed:
+                    fresh = store.get_competition(comp.id)
+                    if (not allowed or fresh is None or fresh.status != "live"
+                            or _pool_pin(store, fresh, s_name, multi)[0] != pool_code):
+                        continue
+                    workshop.provision_more(base, password, pool_code, deficit)
                 store.add_audit("system", "competition_autowarm", comp.id,
                                 details_json=json.dumps(
                                     {"deficit": deficit, "target": target,
@@ -288,7 +293,7 @@ def _warm_one(store: Store, comp: CompetitionRecord, count: int, *,
     scenario_name = scenario_name or comp.scenario_name
     scenario_version = (scenario_version if scenario_version is not None
                         else comp.scenario_version)
-    pool_name = scenario_pool_name(comp.slug, scenario_name, multi)
+    pool_name = None
     try:
         count = int(count)
     except (TypeError, ValueError):
@@ -308,78 +313,31 @@ def _warm_one(store: Store, comp: CompetitionRecord, count: int, *,
         return {"status": "error", "requested": count,
                 "scenario_name": scenario_name,
                 "error": "the workshop admin password is not configured"}
-    pool_code = _pool_pin(store, comp, scenario_name, multi)[0]
-    created = False
-    if pool_code and not _pools_mod._pin_is_alive(base, password, pool_code):
-        _pool_clear(store, comp, scenario_name, multi)
-        store.add_audit("system", "competition_pool_stale", comp.id,
-                        details_json=json.dumps({"pool": pool_code,
-                                                 "scenario": scenario_name}))
-        print(f"competition {comp.slug}: pinned pool {pool_code} is gone; "
-              "pre-deploy will clone a fresh one", flush=True)
-        comp = store.get_competition(comp.id) or comp
-        pool_code = None
+    known, _ = _pool_pin(store, comp, scenario_name, multi)
+    for attempt in range(31):
+        pool_code, error, provisioned = ensure_pool(
+            store, comp, (scenario_name, scenario_version), minimum_boxes=count,
+            report_provisioned=True)
+        if pool_code or "already running" not in (error or "").lower() or attempt == 30:
+            break
+        time.sleep(10)
     if not pool_code:
-        lock_key = comp.id if not multi else f"{comp.id}|{scenario_name}"
-        with _pool_lock(lock_key):
-            fresh = store.get_competition(comp.id)
-            comp = fresh or comp
-            pool_code = _pool_pin(store, comp, scenario_name, multi)[0]
-            if not pool_code:
-                spec = scenario_mod.load_pool_spec(store, scenario_name,
-                                                   scenario_version)
-                if not spec:
-                    return {"status": "error", "requested": count,
-                            "scenario_name": scenario_name,
-                            "error": ("the scenario has no pool provisioning "
-                                      "block; add a 'pool:' section and "
-                                      "re-upload it")}
-                spec = dict(spec)
-                spec["vm_count"] = max(count, int(spec.get("vm_count") or 2))
-                pool_code = None
-                for attempt in range(31):
-                    try:
-                        if multi:
-                            result = workshop.provision_pool(
-                                base, password, comp.slug, spec,
-                                pool_name=pool_name)
-                        else:
-                            result = workshop.provision_pool(
-                                base, password, comp.slug, spec)
-                    except workshop.WorkshopError as exc:
-                        if "already running" not in str(exc).lower() \
-                                or attempt == 30:
-                            return {"status": "error", "requested": count,
-                                    "scenario_name": scenario_name,
-                                    "error": str(exc)}
-                        time.sleep(10)
-                        try:
-                            existing = workshop.find_pool_by_name(
-                                workshop.list_pools(base, password), pool_name)
-                        except workshop.WorkshopError:
-                            existing = None
-                        if existing is not None:
-                            pool_code = existing["code"]
-                            _pin_pool(store, comp, pool_code, "reused_warm",
-                                      scenario_name=scenario_name, multi=multi)
-                            break
-                        continue
-                    pool_code = result["pool_code"]
-                    _pin_pool(store, comp, pool_code, "provisioned_warm",
-                              scenario_name=scenario_name, multi=multi)
-                    created = True
-                    break
-                if not pool_code:
-                    return {"status": "error", "requested": count,
-                            "scenario_name": scenario_name,
-                            "error": "the portal never accepted the pool"}
+        return {"status": "error", "requested": count,
+                "scenario_name": scenario_name, "error": error}
+    comp = store.get_competition(comp.id) or comp
+    pool_name = _pool_pin(store, comp, scenario_name, multi)[1]
+    created = known != pool_code
     started = time.time()
     deadline = started + (WARM_WAIT_S if wait_s is None else max(1.0, wait_s))
-    topup_sent = created
+    topup_sent = provisioned
     next_topup_at = 0.0
     available = total = in_use = 0
     target = None
     while True:
+        current = store.get_competition(comp.id)
+        if current is None or current.status == 'ended':
+            return {"status": "error", "scenario_name": scenario_name,
+                    "error": "the competition has ended"}
         try:
             snap = workshop.pool_snapshot(base, password, pool_code)
         except workshop.WorkshopError as exc:
@@ -422,8 +380,13 @@ def _warm_one(store: Store, comp: CompetitionRecord, count: int, *,
                               f"after {int(now - started)} s")}
         if not topup_sent and now >= next_topup_at:
             try:
-                workshop.provision_more(base, password, pool_code,
-                                        max(0, target - available))
+                with _pools_mod.portal_operation(comp.id) as allowed:
+                    current = store.get_competition(comp.id)
+                    if (not allowed or current is None or current.status == "ended"
+                            or _pool_pin(store, current, scenario_name, multi)[0] != pool_code):
+                        return {"status": "error", "scenario_name": scenario_name,
+                                "error": "the competition pool is no longer active"}
+                    workshop.provision_more(base, password, pool_code, max(0, target - available))
                 topup_sent = True
             except workshop.WorkshopError as exc:
                 if "already running" in str(exc).lower():

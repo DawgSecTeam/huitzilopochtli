@@ -51,16 +51,19 @@ shell running boxbuilder — it otherwise silently falls back to `http://127.0.0
   (`packaging/huitz-join-win.pyw`, which imports the same `agent/join.py`;
   there is no `huitz` command and no PATH shim there). Do not add an
   honor→ranked shortcut.
-- **Each ranked competition provisions its own workshop pool** — one pool per
-  scenario lineup entry in a multi-box competition. Each pool is cloned from
-  the ranked template named in that scenario record's `pool:` block
-  (`RANKED_COMPETITION.md` §3.1); the engine never picks among the portal's
-  pre-existing pools, so a ranked competition can never hand out an honor box.
-  Teardown destroys **only this competition's clones** — exact pool code, or the
-  portal's `<pool name>-<digits>` student id anchored on the stored pool name,
-  never a slug prefix (`demo` must never destroy `demo-2`). **Any number of
-  competitions may be live at once**; per-competition state (pool, clock, board,
-  locks) must never be globalized.
+- **Each ranked competition provisions its own workshop pool by default** — one
+  pool per scenario lineup entry in a multi-box competition, cloned from the
+  ranked template named in that scenario record's `pool:` block
+  (`RANKED_COMPETITION.md` §3.1) or a per-competition pool config override.
+  Admins may also explicitly view and override a draft or live competition's
+  pool from the **Boxes & pool** tab (pinning an existing portal pool, editing
+  provisioning parameters, or clearing the pin). Teardown destroys **only this
+  competition's engine-provisioned clones** — marked `owned=1` and anchored on
+  exact pool code / `<pool name>-<digits>` student id, never a slug prefix
+  (`demo` must never destroy `demo-2`), and never an admin-pinned external pool
+  (`owned=0`, where teardown only releases claimed player VMs and drops the
+  pin). **Any number of competitions may be live at once**; per-competition
+  state (pool, clock, board, locks) must never be globalized.
 - **Competition run clocks are per-player** (one team clock per seat, started
   at the seat's first box bind — at its join for a single-box competition —
   fixed duration, no pause) and all scoring timestamps remain engine receipt

@@ -15,6 +15,7 @@ import re
 import threading
 import time
 from typing import Optional
+from urllib.parse import urlencode
 
 from engine import competition, scenario as scenario_mod, workshop
 from engine.pools import (  # noqa: F401
@@ -43,6 +44,7 @@ from engine.pools import (  # noqa: F401
     _pool_vmids,
     cleanup_pool,
     config,
+    effective_pool_spec,
     enabled,
     ensure_pool,
     evict_stale_caches,
@@ -50,7 +52,13 @@ from engine.pools import (  # noqa: F401
     is_multi,
     lineup_of,
     live_pool_status,
+    managed_pool_name,
+    portal_operation,
+    retire_pool,
+    _pool_lock_key,
     no_pool_message,
+    pin_existing_pool,
+    pool_details,
     pool_name_for,
     portal_pool_counts,
     post_run_grace_s,
@@ -108,6 +116,15 @@ def check_csrf(server_secret: bytes, player_id: str, token) -> bool:
         player_csrf(server_secret, player_id), str(token))
 
 
+def seat_recovery_code(server_secret: bytes, player_id: str) -> str:
+    return hmac.new(server_secret, b"huitz-recover:" + player_id.encode(),
+                    hashlib.sha256).hexdigest()[:40]
+
+
+def hash_player_session(session_id: str) -> str:
+    return hashlib.sha256(session_id.encode()).hexdigest()
+
+
 def sign_player_cookie(server_secret: bytes, player_id: str) -> str:
     """Return HMAC-authenticated cookie value ``<player_id>.<sig>``."""
     sig = hmac.new(server_secret,
@@ -140,15 +157,107 @@ def _set_claim_state(store: Store, comp: CompetitionRecord,
                      player: PlayerRecord, slot, **fields) -> None:
     """Write claim fields to the slot doing the work and keep the players mirror
     in step: the mirror is always the position-0 slot's view."""
-    mirror_name = comp.scenario_name if comp is not None else None
-    if slot is None or slot.scenario_name == mirror_name:
-        store.update_player(player.player_id, **fields)
+    if slot is None and comp is not None:
+        slot = _mirror_slot(store, comp, player)
+    with store.atomic():
+        if slot is None or (comp is not None and slot.scenario_name == comp.scenario_name):
+            store.update_player(player.player_id, **fields)
+        else:
+            store.update_run_slot(slot.slot_id, **fields)
+
+
+def _claim_slot(store: Store, comp: CompetitionRecord, player: PlayerRecord, slot):
     if slot is not None:
-        store.update_run_slot(slot.slot_id, **fields)
-    elif mirror_name is not None:
-        m = store.get_run_slot(player.player_id, mirror_name)
-        if m is not None:
-            store.update_run_slot(m.slot_id, **fields)
+        return store.get_run_slot(player.player_id, slot.scenario_name)
+    return _mirror_slot(store, comp, player) if comp is not None else None
+
+
+def _claim_open(comp, player, now=None) -> bool:
+    if not competition.is_active_player(player, comp):
+        return False
+    deadline = competition.effective_run_end(comp, player)
+    return deadline is None or (time.time() if now is None else now) < deadline
+
+
+def _release_uid(base: str, uid: str) -> bool:
+    if not base:
+        return False
+    try:
+        workshop.release_vm(base, uid)
+    except workshop.WorkshopError as exc:
+        return getattr(exc, "status", None) in (404, 410)
+    return True
+
+
+def _resolve_release_ticket(base, secret, ticket):
+    if not base:
+        return False, None
+    try:
+        result = workshop.poll_ticket(base, ticket, secret=secret or None)
+    except workshop.WorkshopError as exc:
+        return getattr(exc, "status", None) in (404, 410), None
+    if result.get("status") == "ready" and result.get("uid"):
+        return True, result["uid"]
+    return result.get("status") in ("error", "expired", "cancelled"), None
+
+
+def drain_workshop_releases(store: Store, comp_id: str) -> tuple:
+    base, secret = config()
+    pending = False
+    released = 0
+    for ticket in store.queued_workshop_tickets(comp_id):
+        done, uid = _resolve_release_ticket(base, secret, ticket)
+        if done:
+            with store.atomic():
+                if uid:
+                    store.queue_workshop_release(comp_id, uid)
+                store.finish_workshop_ticket(ticket)
+        else:
+            pending = True
+    for uid in store.queued_workshop_releases(comp_id):
+        if _release_uid(base, uid):
+            store.finish_workshop_release(uid)
+            released += 1
+        else:
+            pending = True
+    return released, pending
+
+
+def release_seat_claims(store: Store, player: PlayerRecord, *,
+                        bound_only=False, scenario_name=None, now=None) -> tuple:
+    base, secret = config()
+    released = 0
+    pending = False
+    with _player_lock(player.player_id):
+        player = store.get_player(player.player_id)
+        if player is None:
+            return 0, False
+        comp = store.get_competition(player.competition_id)
+        slots = store.list_run_slots(player.player_id)
+        items = [(s.scenario_name, s) for s in slots] if slots else [(None, player)]
+        for name, item in items:
+            if scenario_name is not None and name != scenario_name:
+                continue
+            if bound_only and not item.box_id:
+                continue
+            uid = item.claim_uid
+            if bound_only and name is not None and (uid or item.claim_ticket):
+                store.update_run_slot(item.slot_id, status="releasing")
+            if item.claim_ticket and not uid:
+                done, uid = _resolve_release_ticket(base, secret, item.claim_ticket)
+                if not done:
+                    pending = True
+                    continue
+                if uid:
+                    _set_claim_state(store, comp, player, item if name is not None else None,
+                                     claim_ticket=None, claim_uid=uid)
+            if uid and not _release_uid(base, uid):
+                pending = True
+                continue
+            if uid or item.claim_ticket:
+                store.release_player_box(player.player_id, now, scenario_name=name)
+                released += int(bool(uid))
+    return released, pending
 
 
 def _record_error(store: Store, player: PlayerRecord, message,
@@ -166,13 +275,9 @@ def _apply_ready(store: Store, player: PlayerRecord, result: dict, *,
                  comp=None, slot=None) -> None:
     fresh = store.get_player(player.player_id)
     if fresh is None or fresh.status == "removed":
-        base, _secret = config()
         uid = result.get("uid")
-        if base and uid:
-            try:
-                workshop.release_vm(base, uid)
-            except workshop.WorkshopError:
-                pass
+        if uid:
+            store.queue_workshop_release(player.competition_id, uid)
         return
     if comp is None:
         comp = store.get_competition(fresh.competition_id)
@@ -210,22 +315,23 @@ def start_seat(store: Store, comp: CompetitionRecord, player: PlayerRecord,
 
 def start(store: Store, comp: CompetitionRecord, player: PlayerRecord,
           *, back_url: str = "", slot=None) -> dict:
-    with _player_lock(player.player_id):
+    with portal_operation(comp.id) as allowed, _player_lock(player.player_id):
+        if not allowed:
+            return {"ok": False, "error": "the competition's VMs are being cleaned up"}
         return _start_locked(store, comp, player, back_url=back_url, slot=slot)
 
 
 def _start_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
                   *, back_url: str = "", slot=None) -> dict:
-    fresh = store.get_player(player.player_id)
-    if fresh is None or fresh.status == "removed":
+    player = store.get_player(player.player_id)
+    comp = store.get_competition(comp.id)
+    if not _claim_open(comp, player):
         return {"ok": False, "error": "player no longer active"}
-    player = fresh
-    if slot is not None:
-        slot = store.get_run_slot(player.player_id, slot.scenario_name) or slot
-    box_id = slot.box_id if slot is not None else player.box_id
-    claim_url = slot.claim_url if slot is not None else player.claim_url
-    claim_ticket = (slot.claim_ticket if slot is not None
-                    else player.claim_ticket)
+    slot = _claim_slot(store, comp, player, slot)
+    target = slot if slot is not None else player
+    if target.box_released_at is not None:
+        return {"ok": False, "error": "this slot has been released"}
+    box_id, claim_url, claim_ticket = target.box_id, target.claim_url, target.claim_ticket
     if box_id:
         return {"ok": True, "bound": True}
     if claim_url:
@@ -253,23 +359,15 @@ def _start_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
     except workshop.WorkshopError as exc:
         # A pool can disappear between the pin check and the claim ("Unknown
         # code."): clear the stale pin, provision fresh, retry once.
-        pinned = (slot is not None and
-                  _pool_pin(store, comp, slot.scenario_name,
-                            is_multi(store, comp))[0]) \
-            or (comp.workshop_pool_code if slot is None or
-                slot.scenario_name == comp.scenario_name else None)
-        if pinned and "unknown code" in str(exc).lower():
-            _pool_clear(store, comp,
-                        slot.scenario_name if slot is not None
-                        else comp.scenario_name,
-                        is_multi(store, comp))
-            store.add_audit("system", "competition_pool_stale", comp.id,
-                            player.player_id,
-                            details_json=json.dumps(
-                                {"pool": pinned, "error": str(exc)[:200]}))
-            print(f"competition {comp.slug}: claim hit a stale pool "
-                  f"{pinned}; reprovisioning", flush=True)
+        if "unknown code" in str(exc).lower():
+            name = slot.scenario_name if slot is not None else comp.scenario_name
+            with _pool_lock(_pool_lock_key(store, comp, name)):
+                current = store.get_competition(comp.id)
+                if current and _pool_pin(store, current, name, is_multi(store, current))[0] == pool:
+                    retire_pool(store, current, name)
             fresh = store.get_competition(comp.id)
+            if fresh is None:
+                return {"ok": False, "error": "the competition has ended"}
             pool, pool_err = ensure_pool(store, fresh, scenario)
             if not pool:
                 message = pool_err or "no workshop pool is available"
@@ -320,8 +418,8 @@ def poll(store: Store, player: PlayerRecord, *, now: Optional[float] = None,
          force: bool = False, slot=None) -> PlayerRecord:
     """Advance a provisioning ticket with per-player throttling and backoff
     (the portal rate-limits redeem calls)."""
-    with _player_lock(player.player_id):
-        return _poll_locked(store, player, now=now, force=force, slot=slot)
+    with portal_operation(player.competition_id) as allowed, _player_lock(player.player_id):
+        return _poll_locked(store, player, now=now, force=force, slot=slot) if allowed else player
 
 
 def _poll_locked(store: Store, player: PlayerRecord, *, now: Optional[float] = None,
@@ -331,13 +429,12 @@ def _poll_locked(store: Store, player: PlayerRecord, *, now: Optional[float] = N
     if fresh is None or fresh.status == "removed":
         return fresh if fresh is not None else player
     player = fresh
-    if slot is not None:
-        slot = store.get_run_slot(player.player_id, slot.scenario_name) or slot
     comp = store.get_competition(player.competition_id)
-    box_id = slot.box_id if slot is not None else player.box_id
-    claim_url = slot.claim_url if slot is not None else player.claim_url
-    claim_ticket = (slot.claim_ticket if slot is not None
-                    else player.claim_ticket)
+    if not _claim_open(comp, player, now):
+        return player
+    slot = _claim_slot(store, comp, player, slot)
+    target = slot if slot is not None else player
+    box_id, claim_url, claim_ticket = target.box_id, target.claim_url, target.claim_ticket
     if box_id or claim_url or not claim_ticket:
         return player
     base, secret = config()
@@ -460,57 +557,75 @@ def _rotate_code_if_needed_locked(store: Store, player: PlayerRecord,
 
 
 def reclaim(store: Store, comp: CompetitionRecord, player: PlayerRecord,
-            *, back_url: str = "", slot=None) -> dict:
-    with _player_lock(player.player_id):
-        return _reclaim_locked(store, comp, player, back_url=back_url, slot=slot)
+            *, back_url: str = "", slot=None,
+            expected_url: Optional[str] = None) -> dict:
+    with portal_operation(player.competition_id) as allowed, _player_lock(player.player_id):
+        if not allowed:
+            return {"ok": False, "error": "the competition's VMs are being cleaned up"}
+        return _reclaim_locked(store, comp, player, back_url=back_url, slot=slot,
+                               expected_url=expected_url)
 
 
 def _reclaim_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
-                    *, back_url: str = "", slot=None) -> dict:
+                    *, back_url: str = "", slot=None,
+                    expected_url: Optional[str] = None) -> dict:
     fresh_p = store.get_player(player.player_id)
     if fresh_p is None or fresh_p.status == "removed":
         return {"ok": False, "error": "player no longer active"}
     player = fresh_p
-    if slot is not None:
-        slot = store.get_run_slot(player.player_id, slot.scenario_name) or slot
-    if slot is not None:
-        if slot.box_id:
-            return {"ok": False, "error": "this slot already has a bound box"}
-        uid, box_id = slot.claim_uid, slot.box_id
-    else:
-        uid, box_id = player.claim_uid, player.box_id
-    if box_id:
-        return {"ok": False, "error": "this slot already has a bound box"}
-    if comp is None or comp.status != "live":
-        message = "this competition is no longer live"
-        _record_error(store, player, message, slot=slot)
+    comp = store.get_competition(player.competition_id)
+    if not _claim_open(comp, player):
+        message = ("this competition is no longer live"
+                   if comp is None or comp.status != "live" else "this seat is no longer active")
         return {"ok": False, "error": message}
+    slot = _claim_slot(store, comp, player, slot)
+    target = slot if slot is not None else player
+    if target.box_id or target.box_released_at is not None:
+        return {"ok": False, "error": "this slot already has a bound or released box"}
+    # An automatic retry or another teammate may already have acted.
+    if expected_url is not None and (
+            target.claim_ticket or expected_url not in (
+                target.claim_url or "",
+                console_link(player.player_id, target.claim_url),
+                console_link(player.player_id, target.claim_url,
+                             slot.scenario_name if slot is not None else None))):
+        return {"ok": True}
     base, _secret = config()
-    if base and uid:
-        try:
-            workshop.release_vm(base, uid)
-        except workshop.WorkshopError:
-            pass
-    _set_claim_state(store, comp, player, slot,
-                     claim_url=None, claim_uid=None, claim_ticket=None,
-                     claim_expires_at=None, claim_error=None,
-                     claim_attempts=0, claim_last_attempt_at=None,
-                     claim_last_poll_at=None)
+    if target.claim_uid and not _release_uid(base, target.claim_uid):
+        return {"ok": False, "error": "Could not release the current VM. Try again."}
+    with store.atomic():
+        if target.claim_ticket:
+            store.queue_workshop_ticket(comp.id, target.claim_ticket)
+        _set_claim_state(store, comp, player, slot,
+                         claim_url=None, claim_uid=None, claim_ticket=None,
+                         claim_expires_at=None, claim_error=None,
+                         claim_attempts=0, claim_last_attempt_at=None,
+                         claim_last_poll_at=None)
     fresh = store.get_player(player.player_id)
     fresh_slot = (store.get_run_slot(player.player_id, slot.scenario_name)
                   if slot is not None else None)
     return start(store, comp, fresh, back_url=back_url, slot=fresh_slot)
 
 
+def console_link(player_id: str, url: Optional[str], scenario_name=None) -> Optional[str]:
+    if not url:
+        return None
+    # This revision also lets a stale reclaim form detect a replaced VM.
+    params = {"claim": hashlib.sha256(url.encode()).hexdigest()[:24]}
+    if scenario_name is not None:
+        params["scenario"] = scenario_name
+    return f"/api/public/join/{player_id}/open?{urlencode(params)}"
+
+
 def describe(player: PlayerRecord) -> dict:
-    """The claim fields the join page/status JS needs; never the code itself."""
+    """Claim status for API clients, without the join code."""
     return {
         "claim_url": player.claim_url,
         "claim_pending": bool(player.claim_ticket and not player.claim_url),
         "claim_error": player.claim_error,
         "claim_attempts": player.claim_attempts or 0,
         "code_expires_at": player.join_code_expires_at,
-        "box_bound": bool(player.box_id),
+        "box_bound": bool(player.started_at is not None or player.box_id),
         "run_ends_at": player.ends_at,
     }
 

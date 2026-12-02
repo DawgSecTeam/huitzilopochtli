@@ -27,11 +27,12 @@ def test_dry_run_reports_the_pin(tmp_path, capsys):
 
 def test_cleanup_calls_the_shared_teardown(tmp_path, capsys, monkeypatch):
     store, comp = _store(tmp_path)
+    store.end_competition(comp.id)
     seen = []
 
     def fake(store_arg, comp_arg):
         seen.append(comp_arg.slug)
-        return {"released": 0, "destroyed": 2, "deleted": True}
+        return {"released": 0, "destroyed": 2, "deleted": True, "destroy_pending": False}
 
     monkeypatch.setattr(cleanup.claims, "cleanup_pool", fake)
     rc = cleanup.main(["--slug", "clean-me", "--db", str(tmp_path / "engine.db")])

@@ -137,6 +137,7 @@ document.addEventListener('click',function(ev){
   var btn=ev.target.closest?ev.target.closest('[data-copy]'):null;
   if(!btn)return;
   var val=btn.getAttribute('data-copy');
+  if(val.charAt(0)==='/'){val=new URL(val,location.origin).href;}
   function done(){flash(btn);}
   function fallbackCopy(){
     var ta=document.createElement('textarea');ta.value=val;
@@ -348,9 +349,9 @@ function tickCountdowns(){
   });
 }
 armCountdowns();tickCountdowns();setInterval(tickCountdowns,1000);
-var lastTouch=0;
 document.addEventListener('click',function(ev){
-  if(ev.target.closest&&ev.target.closest('[data-poll]')){lastTouch=Date.now();}
+  var panel=ev.target.closest&&ev.target.closest('[data-poll],[data-live]');
+  if(panel){panel._touchedAt=Date.now();}
 },true);
 var pollFails=0,pollBanner=null;
 function pollFail(){
@@ -368,82 +369,123 @@ function pollOk(){
   pollFails=0;
   if(pollBanner)pollBanner.hidden=true;
 }
-function poll(){
-  if(document.hidden){return;}
-  /* A confirm dialog holds a reference to the form it is about to submit, and
-     the swap below replaces whole rows wholesale. Redrawing the table while
-     the dialog is up would leave that form detached from the document, and
-     the second click would submit nothing at all. */
-  if(modal){return;}
-  var ae=document.activeElement;
-  if(ae&&ae.closest&&ae.closest('[data-poll]')){return;}
-  if(Date.now()-lastTouch<8000){return;}
-  $all('[data-poll]').forEach(function(node){
-    if(!node.id){return;}
-    /* Ask for just this node (?frag=<id>): the server answers with the
-       fragment alone, so a poll costs a few hundred bytes, not the page. */
-    var base=location.href.split('#')[0];
-    var url=base+(base.indexOf('?')>=0?'&':'?')+
-            'frag='+encodeURIComponent(node.id);
-    fetch(url,{credentials:'same-origin'}).then(function(r){
-      if(!r.ok){throw 0;}return r.text();
-    }).then(function(text){
-      pollOk();
+function claimPanelBusy(node){
+  return node.id==='player-boxes'&&node.querySelector('[aria-busy=true]');
+}
+function refreshNode(node){
+  if(node._refreshing||claimPanelBusy(node)){return;}
+  node._refreshing=true;
+  node._lastRefresh=Date.now();
+  var boxPanel=node.id==='player-boxes';
+  var url=new URL(node.getAttribute('data-fragment-url')||location.href,location.href);
+  url.searchParams.set('frag',node.id);
+  return fetch(url,{credentials:'same-origin'}).then(function(r){
+    if(!r.ok){throw 0;}return r.text();
+  }).then(function(text){
+    pollOk();
+    var doc=new DOMParser().parseFromString(text,'text/html');
+    var fresh=doc.getElementById(node.id);
+    if(!fresh||modal||claimPanelBusy(node)){return;}
+    var active=document.activeElement;
+    if(!boxPanel&&node.contains(active)){return;}
+    if(!boxPanel){
       var stamp='updated '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
       $all('[data-live-ind]').forEach(function(el){el.textContent=stamp;});
-      var doc=new DOMParser().parseFromString(text,'text/html');
-      var fresh=doc.getElementById(node.id);
-      if(fresh&&fresh.outerHTML!==node.outerHTML){
-        node.replaceWith(fresh);armCountdowns();
-      }
-    }).catch(pollFail);
-  });
-}
-var rates=$all('[data-poll]').map(function(n){
-  return parseInt(n.getAttribute('data-poll'),10)||0;
-}).filter(function(v){return v>=2000;});
-if(rates.length){setInterval(poll,Math.min.apply(null,rates));}
-/* Join-success claim polling: #vm-poll carries the player id and the claim
-   state at render time; reload when the box binds or any of it changes. */
-var vmp=document.getElementById('vm-poll');
-if(vmp){
-  (function(){
-    var pid=vmp.getAttribute('data-pid')||'';
-    var startUrl=vmp.getAttribute('data-url')||'';
-    var startErr=vmp.getAttribute('data-err')||'';
-    var startCodeExp=parseFloat(vmp.getAttribute('data-code-exp')||'0');
-    var startBoxes=vmp.getAttribute('data-boxes')||'';
-    var polls=0,errs=0;
-    function showNote(msg){
-      vmp.hidden=false;
-      vmp.className='muted small';
-      vmp.textContent=msg;
     }
-    var t=setInterval(function(){
-      if(++polls>200){
-        clearInterval(t);
-        showNote('Still waiting — reload this page to check again.');
-        return;
+    fresh._lastRefresh=node._lastRefresh;
+    fresh._renderedHTML=fresh.outerHTML;
+    if(fresh._renderedHTML!==(node._renderedHTML||node.outerHTML)){
+      var restoreFocus=boxPanel&&node.contains(active);
+      node.replaceWith(fresh);
+      if(restoreFocus){
+        (document.getElementById(active.id)||fresh).focus({preventScroll:true});
       }
-      fetch('/api/public/join/'+encodeURIComponent(pid)+'/status').then(function(r){
-        if(!r.ok)throw 0;
-        return r.json();
-      }).then(function(d){
-        errs=0;
-        if(!d)return;
-        if(d.box_bound){location.reload();return;}
-        var boxesSig=d.boxes?JSON.stringify(d.boxes.map(function(b){
-          return [b.scenario_name,!!b.bound,b.claim_url||'',b.error||''];
-        })):'';
-        if((d.claim_url||'')!==startUrl||(d.claim_error||'')!==startErr||
-           (d.code_expires_at||0)!==startCodeExp||
-           (startBoxes&&boxesSig!==startBoxes)){location.reload();}
-      }).catch(function(){
-        if(++errs>=3){
-          showNote('Having trouble reaching the server — retrying…');
-        }
-      });
-    },3000);
+      armCountdowns();
+    }
+  }).catch(pollFail).finally(function(){node._refreshing=false;});
+}
+function refreshNodes(selector, dueOnly){
+  /* Keep the form attached while a confirm dialog refers to it. */
+  if(document.hidden||modal){return;}
+  return Promise.all($all(selector).map(function(node){
+    if(!node.id){return;}
+    if(dueOnly&&Date.now()-(node._lastRefresh||0)<Number(node.getAttribute('data-poll'))){return;}
+    if(node.id!=='player-boxes'&&
+       (node.contains(document.activeElement)||Date.now()-(node._touchedAt||0)<8000)){return;}
+    return refreshNode(node);
+  }));
+}
+function schedulePoll(){
+  var rates=$all('[data-poll]').map(function(node){
+    return parseInt(node.getAttribute('data-poll'),10)||0;
+  }).filter(function(v){return v>=2000;});
+  if(rates.length){
+    setTimeout(function(){
+      Promise.resolve(refreshNodes('[data-poll]',true)).then(schedulePoll);
+    },Math.min.apply(null,rates));
+  }
+}
+schedulePoll();
+/* Server-Sent Events for live score updates: the backend pushes a 'score'
+   notification whenever a check-in or competition change occurs, and the
+   client fetches only the updated fragment. */
+var liveNodes=$all('[data-live]');
+if(liveNodes.length&&typeof EventSource!=='undefined'){
+  (function(){
+    var comp=liveNodes[0].getAttribute('data-comp')||'';
+    var esUrl='/api/events'+(comp?'?comp='+encodeURIComponent(comp):'');
+    var es=new EventSource(esUrl);
+    var pendingRefresh=false;
+    es.addEventListener('open',function(){pollOk();});
+    es.addEventListener('error',function(){pollFail();});
+    es.addEventListener('score',function(){
+      if(document.hidden){pendingRefresh=true;return;}
+      refreshNodes('[data-live]');
+    });
+    document.addEventListener('visibilitychange',function(){
+      if(!document.hidden&&pendingRefresh){
+        pendingRefresh=false;
+        refreshNodes('[data-live]');
+      }
+    });
+    window.addEventListener('beforeunload',function(){es.close();});
   })();
+}
+var boxPanel=document.getElementById('player-boxes');
+if(boxPanel){
+  boxPanel._renderedHTML=boxPanel.outerHTML;
+  document.addEventListener('visibilitychange',function(){
+    var panel=document.querySelector('#player-boxes[data-poll]');
+    if(panel&&!document.hidden&&!modal){refreshNode(panel);}
+  });
+  document.addEventListener('submit',function(ev){
+    var form=ev.target;
+    if(ev.defaultPrevented||!form.matches('[data-claim-form]')){return;}
+    ev.preventDefault();
+    var panel=form.closest('#player-boxes');
+    if(claimPanelBusy(panel)){return;}
+    var button=form.querySelector('button');
+    var label=button.textContent;
+    var feedback=document.getElementById('claim-feedback');
+    var body=new URLSearchParams(new FormData(form));
+    form.setAttribute('aria-busy','true');
+    button.disabled=true;
+    button.textContent='Requesting VM…';
+    feedback.hidden=true;
+    fetch(form.action,{method:'POST',headers:{Accept:'application/json'},body:body})
+      .then(function(response){return response.json();})
+      .then(function(result){
+        if(!result.ok){throw new Error(result.error||'Could not request a VM.');}
+      }).catch(function(error){
+        feedback.textContent=error.message||'Could not request a VM.';
+        feedback.hidden=false;
+      }).finally(function(){
+        form.removeAttribute('aria-busy');
+        form._confirmed=false;
+        button.disabled=false;
+        button.textContent=label;
+        refreshNode(panel);
+      });
+  });
 }
 })();

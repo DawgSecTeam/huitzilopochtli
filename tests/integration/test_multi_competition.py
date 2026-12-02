@@ -237,19 +237,16 @@ def test_two_live_competitions_tear_down_independently(tmp_path):
         code_a = rows["demo"]["workshop_pool_code"]
         code_b = rows["demo-2"]["workshop_pool_code"]
         assert code_a and code_b and code_a != code_b
-        assert rows["demo"]["workshop_pool_name"] == "huitz-ranked-demo"
-        assert rows["demo-2"]["workshop_pool_name"] == "huitz-ranked-demo-2"
+        name_a = rows["demo"]["workshop_pool_name"]
+        name_b = rows["demo-2"]["workshop_pool_name"]
+        assert name_a.startswith(f"huitz-ranked-{first['id']}-")
+        assert name_b.startswith(f"huitz-ranked-{second['id']}-")
 
-        # Clones as the portal names them. 201/202 belong to demo-2 and must
-        # survive demo's teardown even though "huitz-ranked-demo" is a string
-        # prefix of their ids.
+        # The pool code wins even if another VM has the current pool's student ID.
         _Portal.vms = [
-            {"vmid": 101, "pool": code_a, "claimed": True,
-             "student_id": "huitz-ranked-demo-1"},
-            {"vmid": 201, "pool": code_b, "claimed": True,
-             "student_id": "huitz-ranked-demo-2-1"},
-            {"vmid": 202, "pool": code_b, "claimed": True,
-             "student_id": "huitz-ranked-demo-2-2"},
+            {"vmid": 101, "pool": code_a, "claimed": True, "student_id": name_a + "-1"},
+            {"vmid": 201, "pool": code_b, "claimed": True, "student_id": name_b + "-1"},
+            {"vmid": 202, "pool": code_b, "claimed": True, "student_id": name_a + "-2"},
         ]
 
         status, body = _http(

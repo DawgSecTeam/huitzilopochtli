@@ -7,6 +7,7 @@ import time
 from typing import Optional
 from urllib.parse import quote, urlencode
 
+from common.scenario_record import validate_pool_spec
 from engine import auth, claims, competition, leaderboard, scenario as scenario_mod, web, workshop
 
 
@@ -87,14 +88,18 @@ class AdminRoutesMixin:
         board = competition.leaderboard_payload(self.store, comp)
         players = self.store.list_players(comp.id)
         pool = claims.live_pool_status(comp, self.store)
+        pool_info = (claims.pool_details(self.store, comp)
+                     if tab in ("boxes", "all") else None)
         self._send_html(200, web.admin_competition_page(
             comp, board, players, session.csrf_token, msg, error,
             warm=claims.warm_status(comp.id),
             team_members=self.store.team_members_by_competition(comp.id),
+            slots_by_player=self.store.list_run_slots_for_competition(comp.id),
             lineup=[name for name, _version in
                     (self.store.get_competition_scenarios(comp.id) or
                      [(comp.scenario_name, comp.scenario_version)])],
             pool=pool,
+            pool_details=pool_info,
             predeploy_warn=claims.predeploy_blocker(
                 self.store, comp, pool=pool) or "",
             public_base=self._public_base(),
@@ -484,21 +489,190 @@ class AdminRoutesMixin:
             self._redirect(f"/admin/competitions/{comp.id}")
             return
         if action == "pool":
-            pool = str(form.get("pool_code", "")).strip().upper()
-            if pool:
-                message = ("Pools are provisioned per competition; only "
-                           "clearing a pinned pool is supported.")
+            if comp.status == "ended":
+                message = "Cannot modify the pool of an ended competition."
+                if session is None:
+                    self._send_json(409, {"error": message})
+                else:
+                    self._render_admin_competition(session, comp.id,
+                                                   error=message, tab="boxes")
+                return
+            lineup = claims.lineup_of(self.store, comp)
+            versions = dict(lineup)
+            multi = len(lineup) > 1
+            raw_scen = str(form.get("scenario_name", "")).strip()
+            if raw_scen and raw_scen not in versions:
+                message = f"Scenario {raw_scen!r} is not in this competition."
                 if session is None:
                     self._send_json(400, {"error": message})
                 else:
-                    self._render_admin_competition(session, comp.id, error=message)
+                    self._render_admin_competition(session, comp.id,
+                                                   error=message, tab="boxes")
                 return
-            self.store.update_competition(comp.id, workshop_pool_code=None,
-                                          workshop_pool_name=None)
-            for s_name, _code, _pname in self.store.list_competition_pools(comp.id):
-                self.store.pin_competition_pool(comp.id, s_name, None, None)
+            target_scen = raw_scen or comp.scenario_name
+            mode = str(form.get("mode", "")).strip().lower()
+            pool_code = str(form.get("pool_code", "")).strip().upper()
+            if not pool_code:
+                pool_code = str(form.get("pool_code_manual", "")).strip().upper()
+            if not mode:
+                mode = "pin" if pool_code else "clear"
+            remote = self.client_address[0] if self.client_address else None
+
+            if mode == "pin":
+                try:
+                    res = claims.pin_existing_pool(
+                        self.store, comp, target_scen, pool_code)
+                except (ValueError, workshop.WorkshopError) as exc:
+                    message = str(exc)
+                    if session is None:
+                        status_code = 502 if isinstance(exc, workshop.WorkshopError) else 400
+                        self._send_json(status_code, {"error": message})
+                    else:
+                        self._render_admin_competition(
+                            session, comp.id, error=message, tab="boxes")
+                    return
+                self.store.add_audit(
+                    actor, "competition_pool", comp.id,
+                    details_json=json.dumps({
+                        "pool": res["pool_code"],
+                        "pool_name": res["pool_name"],
+                        "scenario": target_scen,
+                        "source": "admin_pinned",
+                    }),
+                    remote_addr=remote)
+                message = (f"Pinned {target_scen} to workshop pool "
+                           f"{res['pool_name']} ({res['pool_code']}). "
+                           "This external pool will not be deleted when the "
+                           "competition ends.")
+                if res.get("template_mismatch"):
+                    message += f" Warning: {res['template_mismatch']}."
+                if session is None:
+                    self._send_json(200, {"ok": True, **res})
+                    return
+                self._redirect(f"/admin/competitions/{comp.id}?msg={quote(message)}")
+                return
+
+            if mode == "override":
+                base_eff = claims.effective_pool_spec(
+                    self.store, comp, target_scen,
+                    versions.get(target_scen, comp.scenario_version)) or {}
+                spec = {}
+                raw_vmid = str(form.get("template_vm_id", "")).strip()
+                try:
+                    spec["template_vm_id"] = int(raw_vmid)
+                except ValueError:
+                    message = "Template VMID must be a positive integer."
+                    if session is None:
+                        self._send_json(400, {"error": message})
+                    else:
+                        self._render_admin_competition(
+                            session, comp.id, error=message, tab="boxes")
+                    return
+                access = str(form.get("template_vm_access_method", "")).strip().lower()
+                if access:
+                    spec["template_vm_access_method"] = access
+                elif base_eff.get("template_vm_access_method"):
+                    spec["template_vm_access_method"] = base_eff["template_vm_access_method"]
+                user = str(form.get("template_vm_username", "")).strip()
+                if user:
+                    spec["template_vm_username"] = user
+                elif base_eff.get("template_vm_username"):
+                    spec["template_vm_username"] = base_eff["template_vm_username"]
+                pw = str(form.get("template_vm_password", ""))
+                if pw.strip():
+                    spec["template_vm_password"] = pw
+                elif base_eff.get("template_vm_password"):
+                    spec["template_vm_password"] = base_eff["template_vm_password"]
+                for int_key in ("vm_count", "guac_link_ttl_seconds"):
+                    raw_val = str(form.get(int_key, "")).strip()
+                    if raw_val:
+                        try:
+                            spec[int_key] = int(raw_val)
+                        except ValueError:
+                            message = f"{int_key} must be an integer."
+                            if session is None:
+                                self._send_json(400, {"error": message})
+                            else:
+                                self._render_admin_competition(
+                                    session, comp.id, error=message, tab="boxes")
+                            return
+                    elif int_key in base_eff:
+                        spec[int_key] = base_eff[int_key]
+                group = str(form.get("group", "")).strip()
+                if group:
+                    spec["group"] = group
+                elif base_eff.get("group"):
+                    spec["group"] = base_eff["group"]
+                for bool_key in ("dispenser", "private"):
+                    if bool_key in base_eff:
+                        spec[bool_key] = base_eff[bool_key]
+                errors = validate_pool_spec(spec, allow_env_placeholders=False)
+                if errors:
+                    message = "; ".join(errors[:4])
+                    if session is None:
+                        self._send_json(400, {"error": message, "details": errors})
+                    else:
+                        self._render_admin_competition(
+                            session, comp.id, error=message, tab="boxes")
+                    return
+                self.store.set_competition_pool_spec(comp.id, target_scen, spec)
+                cleared_pin = False
+                if str(form.get("reprovision", "")).strip().lower() in ("1", "on", "true"):
+                    cleared_pin = claims.retire_pool(self.store, comp, target_scen)
+                audit_detail = {
+                    k: v for k, v in spec.items() if k != "template_vm_password"
+                }
+                audit_detail["scenario"] = target_scen
+                audit_detail["cleared_pin"] = cleared_pin
+                self.store.add_audit(
+                    actor, "competition_pool_override", comp.id,
+                    details_json=json.dumps(audit_detail),
+                    remote_addr=remote)
+                message = (f"Saved pool config override for {target_scen} "
+                           f"(template VMID {spec['template_vm_id']}).")
+                if cleared_pin:
+                    message += (" Cleared the pinned pool so the next claim "
+                                "or pre-deploy provisions from the new config.")
+                if session is None:
+                    self._send_json(200, {
+                        "ok": True,
+                        "scenario": target_scen,
+                        "cleared_pin": cleared_pin,
+                        "spec": {k: v for k, v in spec.items()
+                                 if k != "template_vm_password"},
+                    })
+                    return
+                self._redirect(f"/admin/competitions/{comp.id}?msg={quote(message)}")
+                return
+
+            if mode == "reset_override":
+                self.store.set_competition_pool_spec(comp.id, target_scen, None)
+                self.store.add_audit(
+                    actor, "competition_pool_override", comp.id,
+                    details_json=json.dumps({"scenario": target_scen, "reset": True}),
+                    remote_addr=remote)
+                message = f"Reset pool config override for {target_scen} to scenario defaults."
+                if session is None:
+                    self._send_json(200, {"ok": True, "scenario": target_scen, "reset": True})
+                    return
+                self._redirect(f"/admin/competitions/{comp.id}?msg={quote(message)}")
+                return
+
+            if mode != "clear":
+                message = f"Unknown pool action mode: {mode!r}"
+                if session is None:
+                    self._send_json(400, {"error": message})
+                else:
+                    self._render_admin_competition(session, comp.id,
+                                                   error=message, tab="boxes")
+                return
+
+            for s_name in ([raw_scen] if raw_scen else versions):
+                if not claims.retire_pool(self.store, comp, s_name):
+                    self._send_json(409, {"error": "pool changes are unavailable during cleanup"})
+                    return
             comp = self.store.get_competition(comp.id)
-            back = f"{self._public_base()}/c/{comp.slug}/join/success"
+            back = claims._back_url(comp, self._public_base())
             claimed = 0
             for p in self.store.list_players(comp.id):
                 slots = self.store.list_run_slots(p.player_id)
@@ -513,8 +687,10 @@ class AdminRoutesMixin:
                         claimed += 1
             self.store.add_audit(actor, "competition_pool", comp.id,
                                  details_json=json.dumps(
-                                     {"pool": None, "claims_started": claimed}),
-                                 remote_addr=self.client_address[0] if self.client_address else None)
+                                     {"pool": None,
+                                      **({"scenario": raw_scen} if raw_scen else {}),
+                                      "claims_started": claimed}),
+                                 remote_addr=remote)
             message = "Workshop pool cleared; a dedicated pool is provisioned at the next claim."
             if claimed:
                 message += f" Started {claimed} VM claim(s)."
@@ -522,7 +698,7 @@ class AdminRoutesMixin:
                 self._send_json(200, {"ok": True, "pool": None,
                                       "claims_started": claimed})
                 return
-            self._redirect(f"/admin/competitions/{comp.id}?msg={message.replace(' ', '+')}")
+            self._redirect(f"/admin/competitions/{comp.id}?msg={quote(message)}")
             return
         if action == "delete":
             if comp.status != "ended":
@@ -532,25 +708,15 @@ class AdminRoutesMixin:
                 else:
                     self._render_admin_competition(session, comp.id, error=message)
                 return
-            # Release every VM this competition handed out: a delete must not leak
-            # legacy pins' VMs.
-            base, _secret = claims.config()
-            released = 0
-            if base:
-                for p in self.store.list_players(comp.id):
-                    uids = set()
-                    if p.claim_uid:
-                        uids.add(p.claim_uid)
-                    for s in self.store.list_run_slots(p.player_id):
-                        if s.claim_uid:
-                            uids.add(s.claim_uid)
-                    for uid in uids:
-                        try:
-                            workshop.release_vm(base, uid)
-                            released += 1
-                        except workshop.WorkshopError:
-                            pass
             pool_stats = claims.cleanup_pool(self.store, comp)
+            released = pool_stats["released"]
+            if pool_stats["destroy_pending"] or self.store.has_pool_cleanup(comp.id):
+                message = "VM cleanup is still pending. The competition can be removed after cleanup."
+                if session is None:
+                    self._send_json(409, {"error": message, "pool": pool_stats})
+                else:
+                    self._render_admin_competition(session, comp.id, error=message)
+                return
             if not self.store.delete_competition(comp.id):
                 message = "The competition could not be removed; reload and retry."
                 if session is None:
@@ -647,7 +813,9 @@ class AdminRoutesMixin:
                 return
         elif action == "end":
             self.store.end_competition(comp.id)
-            claims.cleanup_pool(self.store, self.store.get_competition(comp.id))
+            pool = claims.cleanup_pool(self.store, self.store.get_competition(comp.id))
+            if pool["destroy_pending"]:
+                self.store.add_audit("system", "competition_pool_cleanup_pending", comp.id)
         elif action == "toggle-auto-end":
             if comp.status not in ("draft", "live"):
                 message = (f"Auto-end can only be changed for a draft or live "
@@ -717,9 +885,23 @@ class AdminRoutesMixin:
         slots = self.store.list_run_slots(player.player_id)
         has_any_bound = bool(player.box_id or any(s.box_id for s in slots))
         has_unbound_slot = (
-            any(not s.box_id for s in slots)
+            any(not s.box_id and not s.box_released_at for s in slots)
             if slots else (player.status == "invited" and not player.box_id)
         )
+        if action == "recover-seat":
+            if not competition.is_active_player(player, comp):
+                self._send_json(409, {"error": "this seat is no longer active"})
+                return
+            code = claims.seat_recovery_code(self.server_secret, player_id)
+            self.store.add_audit(actor, "player_recovery_code", comp.id, player_id)
+            if session is None:
+                self._send_json(200, {"recovery_code": code})
+            else:
+                if self.flash_store is not None:
+                    self.flash_store.put(session.session_hash, comp.id,
+                                         f"Seat recovery code for {player.display_name}: {code}")
+                self._redirect(f"/admin/competitions/{comp.id}/teams")
+            return
         if action == "reissue":
             if player.status not in ("invited", "running") or not has_unbound_slot:
                 self._send_json(409, {"error": "reissue is only for players without a bound box"})
@@ -748,7 +930,7 @@ class AdminRoutesMixin:
                     try:
                         workshop.push_prebind(
                             base, uid, code, secret=secret,
-                            back_url=f"{self._public_base()}/c/{comp.slug}/join/success")
+                            back_url=claims._back_url(comp, self._public_base()))
                     except workshop.WorkshopError:
                         pass
             self.store.add_audit(actor, "player_reissue", comp.id if comp else None,
@@ -767,12 +949,12 @@ class AdminRoutesMixin:
             if player.status not in ("invited", "running") or not has_unbound_slot:
                 self._send_json(409, {"error": "only an unbound slot can claim a VM"})
                 return
-            back = (f"{self._public_base()}/c/{comp.slug}/join/success"
+            back = (claims._back_url(comp, self._public_base())
                     if comp else "")
             if slots and len(slots) > 1:
                 results = [
                     claims.reclaim(self.store, comp, player, back_url=back, slot=s)
-                    for s in slots if not s.box_id
+                    for s in slots if not s.box_id and not s.box_released_at
                 ]
                 result = results[0] if len(results) == 1 else {
                     "ok": all(r.get("ok") for r in results),
@@ -813,52 +995,28 @@ class AdminRoutesMixin:
                 prior = "invited"
             self.store.set_player_status(player.player_id, prior)
         elif action == "remove":
-            self.store.remove_player(player.player_id)
+            with claims.portal_operation(player.competition_id) as allowed:
+                with claims._player_lock(player.player_id):
+                    self.store.remove_player(player.player_id)
+                if allowed:
+                    count, _pending = claims.drain_workshop_releases(
+                        self.store, player.competition_id)
+                    released = count > 0
         elif action == "release_box":
-            releasable_uids = []
-            if slots:
-                releasable_uids = [
-                    s.claim_uid for s in slots
-                    if s.box_id and s.claim_uid and not s.box_released_at
-                ]
-            if not releasable_uids and player.box_id and player.claim_uid and not player.box_released_at:
-                releasable_uids = [player.claim_uid]
-            if not releasable_uids:
+            with claims.portal_operation(player.competition_id) as allowed:
+                count, pending = (claims.release_seat_claims(self.store, player, bound_only=True)
+                                  if allowed else (0, True))
+            if pending:
+                self._send_json(502, {"error": "Some VM releases are pending. Try again.",
+                                      "released_vms": count})
+                return
+            if not count:
                 self._send_json(409, {"error": "no bound box to release"})
                 return
-            base, _secret = claims.config()
-            if not base:
-                self._send_json(409, {"error": "no workshop portal configured"})
-                return
-            for uid in dict.fromkeys(releasable_uids):
-                try:
-                    workshop.release_vm(base, uid)
-                except workshop.WorkshopError:
-                    self._send_json(502, {"error": "the portal did not accept the "
-                                                   "release; try again"})
-                    return
-            self.store.release_player_box(player.player_id)
             released = True
         else:
             self._send_json(400, {"error": f"unknown player action: {action}"})
             return
-        # §7.1: disqualification is a board exclusion, not an eviction -- the
-        # DQ'd player keeps VM, clock and check-ins; nothing is released here.
-        if action == "remove":
-            base, _secret = claims.config()
-            if base:
-                uids = set()
-                if player.claim_uid:
-                    uids.add(player.claim_uid)
-                for s in slots:
-                    if s.claim_uid:
-                        uids.add(s.claim_uid)
-                for uid in uids:
-                    try:
-                        workshop.release_vm(base, uid)
-                        released = True
-                    except workshop.WorkshopError:
-                        pass
         self.store.add_audit(actor, f"player_{action}",
                              comp.id if comp else None, player.player_id,
                              details_json=json.dumps({

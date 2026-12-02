@@ -120,6 +120,8 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
         """Run several Store calls as one transaction; holds the store lock so other
         threads' Store calls wait."""
         with self._lock:
+            if self._txn_depth == 0 and not self._conn.in_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
             self._txn_depth += 1
             try:
                 yield

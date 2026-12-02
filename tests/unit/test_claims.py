@@ -172,7 +172,7 @@ def test_ensure_pool_reuses_its_own_pool_after_a_restart(store,
                         lambda *a, **kw: provisions.append(1))
     monkeypatch.setattr(
         claims.workshop, "list_pools",
-        lambda *a, **kw: [_portal_pool("NEWP1", "huitz-ranked-provision-me")])
+        lambda *a, **kw: [_portal_pool("NEWP1", claims.managed_pool_name(comp_provisioned, comp_provisioned.scenario_name))])
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     assert claims.ensure_pool(store, comp_provisioned) == ("NEWP1", None)
     assert provisions == []
@@ -183,7 +183,7 @@ def test_ensure_pool_refuses_a_same_name_pool_from_the_wrong_template(
         store, comp_provisioned, monkeypatch):
     monkeypatch.setattr(
         claims.workshop, "list_pools",
-        lambda *a, **kw: [_portal_pool("NEWP1", "huitz-ranked-provision-me",
+        lambda *a, **kw: [_portal_pool("NEWP1", claims.managed_pool_name(comp_provisioned, comp_provisioned.scenario_name),
                                        template=999)])
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     code, err = claims.ensure_pool(store, comp_provisioned)
@@ -202,7 +202,7 @@ def test_ensure_pool_reports_a_busy_portal_and_retries_later(
     monkeypatch.setattr(claims.workshop, "provision_pool", boom)
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     code, err = claims.ensure_pool(store, comp_provisioned)
-    assert code is None and "still provisioning" in err
+    assert code is None and "already running" in err
     assert store.get_competition(comp_provisioned.id).workshop_pool_code is None
 
 
@@ -215,7 +215,7 @@ def test_ensure_pool_recovers_from_a_busy_portal_by_reusing_the_pool(
         calls["n"] += 1
         if calls["n"] == 1:
             return []
-        return [_portal_pool("NEWP1", "huitz-ranked-provision-me",
+        return [_portal_pool("NEWP1", claims.managed_pool_name(comp_provisioned, comp_provisioned.scenario_name),
                              template=174)]
 
     def boom(*a, **kw):
@@ -225,6 +225,7 @@ def test_ensure_pool_recovers_from_a_busy_portal_by_reusing_the_pool(
     monkeypatch.setattr(claims.workshop, "provision_pool", boom)
     monkeypatch.setattr(claims.time, "sleep", lambda *_: None)
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
+    assert claims.ensure_pool(store, comp_provisioned)[0] is None
     code, err = claims.ensure_pool(store, comp_provisioned)
     assert err is None and code == "NEWP1"
     assert store.get_competition(comp_provisioned.id).workshop_pool_code == \
@@ -395,7 +396,9 @@ def test_poll_stops_after_a_terminal_ticket_error(store, comp, player,
 
 def test_poll_does_nothing_once_the_box_is_bound(store, comp, player,
                                                  monkeypatch):
-    store.update_player(player.player_id, claim_ticket="t1", box_id="box-1")
+    store.update_player(player.player_id, claim_ticket="t1")
+    assert store.bind_player_box_atomic(
+        player.join_code_hash, "box-1", "key", comp.scenario_name, comp.scenario_version)[0] == "ok"
     monkeypatch.setattr(claims.workshop, "poll_ticket",
                         lambda *a, **kw: (_ for _ in ()).throw(
                             AssertionError("must not poll a bound slot")))
@@ -737,14 +740,14 @@ def test_cleanup_pool_keeps_the_pin_while_the_portal_is_down(store, comp,
     assert store.get_competition(comp.id).workshop_pool_code == "POOL1"
 
 
-def test_cleanup_pool_without_a_portal_clears_the_pin(store, comp,
+def test_cleanup_pool_without_a_portal_retains_the_pin(store, comp,
                                                       monkeypatch):
     monkeypatch.delenv("HUITZILOPOCHTLI_WORKSHOP_URL")
     stats = claims.cleanup_pool(store, comp)
     assert stats == {"released": 0, "destroyed": 0, "deleted": False,
                      "legacy": False, "pool_missing": False,
-                     "destroy_pending": False}
-    assert store.get_competition(comp.id).workshop_pool_code is None
+                     "destroy_pending": True}
+    assert store.get_competition(comp.id).workshop_pool_code == comp.workshop_pool_code
 
 
 def test_sweep_cleans_up_an_ended_competitions_pool(store, comp, monkeypatch):
@@ -818,11 +821,12 @@ def test_warm_status_is_idle_before_any_job():
 
 def test_warm_creates_the_pool_at_the_requested_size(store, comp_provisioned,
                                                      monkeypatch):
+    monkeypatch.setattr(workshop, "list_pools", lambda *a, **kw: [])
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     monkeypatch.setattr(claims.time, "sleep", lambda _s: None)
     sent = {}
 
-    def fake_provision(base, password, slug, spec):
+    def fake_provision(base, password, slug, spec, **kwargs):
         sent.update(spec)
         return {"pool_code": "WARM1"}
 
@@ -913,6 +917,7 @@ def test_warm_tolerates_a_busy_portal_job_then_retries(store, comp, monkeypatch)
 
 
 def test_warm_reports_a_portal_failure(store, comp_provisioned, monkeypatch):
+    monkeypatch.setattr(workshop, "list_pools", lambda *a, **kw: [])
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     monkeypatch.setattr(claims.workshop, "provision_pool",
                         lambda *a, **kw: (_ for _ in ()).throw(
@@ -945,6 +950,7 @@ def test_warm_multi_lineup_warms_every_entry_under_its_own_name(
     name -- not the legacy single-pool name for entry 0 and nothing for the
     rest (the 2026-11-29 live defect)."""
     import threading
+    monkeypatch.setattr(workshop, "list_pools", lambda *a, **kw: [])
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     monkeypatch.setattr(claims.time, "sleep", lambda _s: None)
     scenario_mod.save_scenario_record(store, _rubric("ClaimCompPoolB"), {}, [],
@@ -968,7 +974,7 @@ def test_warm_multi_lineup_warms_every_entry_under_its_own_name(
             available[code] = 4
         return {"pool_code": code}
 
-    def fake_snapshot(base, password, code):
+    def fake_snapshot(base, password, code, **kwargs):
         return _warm_row(code, available.get(code, 0), available.get(code, 0))
 
     monkeypatch.setattr(claims.workshop, "provision_pool", fake_provision)
@@ -977,12 +983,12 @@ def test_warm_multi_lineup_warms_every_entry_under_its_own_name(
     out = claims.warm_boxes(store, c, 4, wait_s=30)
     assert out["status"] == "ready", out
     names = sorted(p["name"] for p in provisions)
-    assert names == ["huitz-ranked-multi-warm-claimcomppool",
-                     "huitz-ranked-multi-warm-claimcomppoolb"], provisions
+    assert names == sorted(claims.managed_pool_name(c, name)
+                           for name in ("ClaimCompPool", "ClaimCompPoolB")), provisions
     for scenario in ("ClaimCompPool", "ClaimCompPoolB"):
         row = store.get_competition_pool(c.id, scenario)
         assert row is not None and row[0], (scenario, row)
-        assert row[1] == claims.scenario_pool_name(c.slug, scenario, True)
+        assert row[1] == claims.managed_pool_name(c, scenario)
     assert out["available"] == 8 and out["target"] == 8, out
     assert len(out["pools"]) == 2 and all(
         p["available"] == 4 for p in out["pools"]), out
@@ -1085,6 +1091,7 @@ def test_start_warm_refuses_a_click_that_cannot_work(store, comp, monkeypatch):
 def test_warm_replaces_a_pinned_pool_the_portal_lost(store, comp_provisioned,
                                                      monkeypatch):
     """Pre-deploy recovers a dead pin the way a first claim does."""
+    monkeypatch.setattr(workshop, "list_pools", lambda *a, **kw: [])
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
     monkeypatch.setattr(claims.time, "sleep", lambda _s: None)
     store.update_competition(comp_provisioned.id, workshop_pool_code="GONE1")
@@ -1092,7 +1099,7 @@ def test_warm_replaces_a_pinned_pool_the_portal_lost(store, comp_provisioned,
     monkeypatch.setattr("engine.pools._pin_is_alive", lambda *a, **kw: False)
     sent = {}
 
-    def fake_provision(base, password, slug, spec):
+    def fake_provision(base, password, slug, spec, **kwargs):
         sent.update(spec)
         return {"pool_code": "FRESH1"}
 
@@ -1100,7 +1107,8 @@ def test_warm_replaces_a_pinned_pool_the_portal_lost(store, comp_provisioned,
     monkeypatch.setattr(claims.workshop, "provision_pool", fake_provision)
     monkeypatch.setattr(
         claims.workshop, "pool_snapshot",
-        lambda *a, **kw: rows.pop(0) if rows else _warm_row("FRESH1", 3, 3))
+        lambda _b, _p, code, **kw: None if code == "GONE1"
+        else rows.pop(0) if rows else _warm_row("FRESH1", 3, 3))
     out = claims.warm_boxes(store, c, 3, wait_s=30)
     assert out["status"] == "ready", out
     assert out["pool_code"] == "FRESH1"

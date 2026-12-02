@@ -17,9 +17,7 @@ DEFAULT_DB = "/var/lib/huitzilopochtli/engine.db"
 
 
 def _has_any_pool_pin(store: Store, comp) -> bool:
-    if comp.workshop_pool_code:
-        return True
-    return any(code for _name, code, _pname in store.list_competition_pools(comp.id) if code)
+    return store.has_pool_cleanup(comp.id)
 
 
 def main(argv=None) -> int:
@@ -52,9 +50,13 @@ def main(argv=None) -> int:
                 "players": [p.display_name for p in store.list_players(comp.id)],
             }))
             return 0
+        if comp.status != "ended":
+            print(json.dumps({"ok": False, "error": "end this competition before cleaning up"}))
+            return 1
         stats = claims.cleanup_pool(store, comp)
-        print(json.dumps({"ok": True, "slug": comp.slug, **stats}))
-        return 0
+        ok = not stats["destroy_pending"]
+        print(json.dumps({"ok": ok, "slug": comp.slug, **stats}))
+        return 0 if ok else 1
     targets = [c for c in store.list_competitions()
                if c.status == "ended" and _has_any_pool_pin(store, c)]
     if not targets:

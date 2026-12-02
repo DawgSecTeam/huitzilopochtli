@@ -2,15 +2,14 @@ from engine.web.core import *  # noqa: F401,F403
 from engine.web import core as _core
 from engine.web.core import __all__ as _all
 globals().update({n: getattr(_core, n) for n in _all})
-from engine.web.public import _board_table, _claim_retry_form, _join_step_text, _players_joined, _team_inner, _boxes_panels  # noqa
+from engine.web.public import _board_table, _players_joined, _team_inner  # noqa
 
 
 def _run_clock(comp: CompetitionRecord, player: PlayerRecord,
                now: Optional[float] = None):
-    """Shared clock computation for the two player run pages: counts to the run's
-    own deadline or an earlier scheduled competition end, whichever comes first."""
+    """Count down to the seat's deadline or an earlier competition end."""
     now = time.time() if now is None else now
-    running = player.status == "running"
+    running = comp.status == "live" and player.status in ("running", "disqualified")
     effective_end = competition.effective_run_end(comp, player) if running else None
     remaining = max(0, int((effective_end or 0) - now)) if (running and effective_end) else 0
     end_note = ""
@@ -21,15 +20,15 @@ def _run_clock(comp: CompetitionRecord, player: PlayerRecord,
     competition_ends = _competition_ends_line(comp, now)
     if running:
         time_block = _countdown_span(remaining, title=end_note)
-    elif player.status == "invited":
-        time_block = '<span class="muted small">starts when your box joins</span>'
+    elif comp.status == "live" and player.status == "invited":
+        time_block = '<span class="muted small">Starts when your first box joins</span>'
     else:
         time_block = '<span class="muted">—</span>'
     return time_block, end_note, competition_ends, remaining
 
 
 def _run_score_block(row: dict, player: PlayerRecord, big_class: str) -> str:
-    joined = bool(player.box_id)
+    joined = bool(player.started_at or player.box_id)
     if row:
         for_pts = row.get("forensics_points", 0) or 0
         for_span = f'<span>forensics {esc(for_pts)}</span>' if for_pts else ""
@@ -46,148 +45,123 @@ def _run_score_block(row: dict, player: PlayerRecord, big_class: str) -> str:
         return (f'<div class="{big_class} muted">—</div>'
                 '<div class="muted small">Your box is joined — waiting for its '
                 'first engine check-in.</div>')
-    return (f'<div class="{big_class} muted">—</div>'
-            '<div class="muted small">Not scoring: your box has not joined yet — '
-            + _join_step_text() + '</div>')
+    return f'<div class="{big_class} muted">—</div>'
 
 
-def player_page(comp: CompetitionRecord, player: PlayerRecord,
-                board_row: Optional[dict], claim_url: Optional[str],
-                csrf: str = "", admin: bool = False,
-                join_code: str = "", team_members=None,
-                team_url: str = "", boxes=None) -> str:
-    row = board_row or {}
-    joined = bool(player.box_id)
-    time_block, end_note, competition_ends, _remaining = _run_clock(comp, player)
-    score = _run_score_block(row, player, "bigscore")
-    join_panel = ""
-    if not joined:
-        code = (join_code or player.join_code_plain or "").strip()
-        code_block = (f'<div class="codebox" aria-label="one-time join code">'
-                      f'<code>{esc(code)}</code>{_copy_btn(code, "Copy")}</div>' if code else
-                      '<p class="muted" id="code-wait">Your one-time code is being '
-                      'prepared — refresh this page in a moment.</p>')
-        join_panel = f'''{callout("warn", "<strong>You have not joined yet.</strong> Your box is not on the board, nothing is scoring, and your clock has not started. Open your VM and join with this code:")}
-{code_block}
-<p class="small">{_join_step_text()} This page updates when the box
-joins.</p>'''
-    body = f"""<section class="page-head-row"><div>
-<div class="title-line"><h1>{esc(player.display_name)}</h1>{player_badge(player.status)}{'' if joined else '<span class="fullflag">not joined</span>'}</div>
-<p class="meta">{esc(comp.name)}</p></div></section>
-<div id="run" data-poll="15000">
-<section class="card narrow">
-{join_panel}
-{callout("warn", "<strong>Disqualified.</strong> You keep your box and your clock — work on until the end — but your score will not appear on the leaderboard.") if player.status == "disqualified" else ''}
-<div class="row me-top">
-<div>{score}</div>
-<div class="me-right"><div class="muted small">Time remaining</div>
-<div class="bigtime">{time_block}</div>
-<div class="muted small">{end_note}</div>
-{f'<div class="muted small">Competition {competition_ends}</div>' if competition_ends else ''}</div>
-</div>
-<dl class="kv">
-<dt>Status</dt><dd>{player_badge(player.status)} {esc(player.status.title())}</dd>
-<dt>Last check-in</dt><dd>{esc(_rel_ts(row.get("last_checkin")))}</dd>
-</dl>
-{f'<p><a class="btn primary" href="{esc(claim_url)}" target="_blank" rel="noopener">Open my VM</a></p>' if (claim_url and not boxes) else ''}
-{'' if (boxes or player.box_id or player.claim_url or player.claim_ticket) else _claim_retry_form(player, csrf)}
-{callout("error", esc(player.claim_error)) if (not boxes and player.claim_error and 'join code' not in player.claim_error.lower()) else ''}
-<p><a href="/c/{esc(comp.slug)}">Leaderboard →</a></p>
-</section>
-{f'<section class="card narrow"><h2>Boxes</h2>{_boxes_panels(comp, player, csrf, boxes)}</section>' if boxes else ''}
-{f'<section class="card narrow"><h2>Team</h2>{_team_inner(comp, player, csrf, team_members or [], team_url)}</section>' if player.team_token_plain else ''}
+JOIN_ICON_NAME = "Join Competition Box"
+
+
+def _claim_form(player: PlayerRecord, csrf: str, scenario: Optional[str],
+                url: str, control_id: str) -> str:
+    scen = (f'<input type="hidden" name="scenario" value="{esc(scenario)}">'
+            if scenario else "")
+    confirm = (' data-confirm="Replace this VM? You will lose access to the current VM."'
+               if url else "")
+    label = "Replace VM" if url else "Retry VM setup"
+    kind = "ghost" if url else "default"
+    return f"""<form method="post" action="/api/public/join/{esc(player.player_id)}/claim"
+      class="inline" data-claim-form{confirm}>
+<input type="hidden" name="csrf" value="{esc(csrf)}">{scen}
+<input type="hidden" name="expected_url" value="{esc(url)}">
+{button(label, kind=kind, extra=f' id="{esc(control_id)}"')}</form>"""
+
+
+def player_boxes_panel(comp: CompetitionRecord, player: PlayerRecord, csrf: str,
+                       boxes: Optional[list] = None) -> str:
+    multi = bool(boxes)
+    if not multi:
+        boxes = [{
+            "scenario_name": None,
+            "bound": bool(player.box_id),
+            "claim_url": player.claim_url,
+            "pending": bool(player.claim_ticket),
+            "error": player.claim_error,
+            "released_at": player.box_released_at,
+        }]
+    joined = sum(b["bound"] for b in boxes)
+    claimable = joined < len(boxes) and claims._claim_open(comp, player)
+    has_access = any(b["claim_url"] and not b["released_at"] for b in boxes)
+    update = (' data-poll="5000"' if claimable else ' data-poll="15000"'
+              if has_access else "")
+    title = "Your boxes" if multi else "Your VM"
+    progress = f'<span class="muted small">{joined} of {len(boxes)} joined</span>' if multi else ""
+    cards = []
+    for index, box in enumerate(boxes):
+        scenario = box["scenario_name"]
+        url = box["claim_url"] or ""
+        releasing = box.get("releasing")
+        can_claim = (
+            claimable and not box["bound"] and not box["released_at"] and not releasing
+        )
+        heading = f'<h3>{esc(scenario)}</h3>' if multi else ""
+        actions = []
+        if box["released_at"]:
+            note = "VM released."
+        elif releasing:
+            note = "Releasing VM."
+        elif box["bound"]:
+            note = "Box joined."
+        elif not can_claim:
+            note = "VM setup closed."
+        elif url:
+            note = "Ready to open."
+        elif box["pending"] or not box["error"]:
+            note = "Preparing your VM. This usually takes a few minutes."
+        else:
+            note = "VM setup hit a problem. It will retry automatically."
+        if comp.status == "live" and url and not box["released_at"] and not releasing:
+            label = "Open VM" if multi else "Open my VM"
+            actions.extend((
+                f'<a id="box-open-{index}" class="btn primary" href="{esc(url)}" '
+                f'target="_blank" rel="noopener">{label}</a>',
+                _copy_btn(url, "Copy link", control_id=f"box-copy-{index}"),
+            ))
+        if can_claim and (url or (box["error"] and not box["pending"])):
+            actions.append(_claim_form(player, csrf, scenario, url, f"box-retry-{index}"))
+        act = f'<div class="home-actions">{"".join(actions)}</div>' if actions else ""
+        cards.append(f'<div class="box-entry">{heading}<p class="muted small">{note}</p>{act}</div>')
+    help_block = ""
+    if claimable:
+        code = player.join_code_plain
+        code_block = (f'<div class="join-code"><code>{esc(code)}</code>'
+                      f'{_copy_btn(code, "Copy code", control_id="box-code-copy")}</div>'
+                      if code else '<p class="muted small">Waiting for a join code.</p>')
+        shared_note = " The same code works on every box." if multi else ""
+        help_block = f"""<div class="box-help">
+<div><h3>Manual join</h3>
+<p class="muted small">If your box doesn’t join automatically, enter this code inside the VM.
+On Windows, open <strong>{JOIN_ICON_NAME}</strong> on the desktop.
+On Linux, run <code>huitz join</code> in a terminal.{shared_note}</p></div>
+{code_block}</div>"""
+    elif comp.status == "live" and joined and has_access:
+        minutes = round(claims.post_run_grace_s() / 60)
+        access_note = (f"VM access continues for {minutes} minutes after your run ends."
+                       if minutes > 0 else "VM access ends when your run ends.")
+        help_block = f'<p class="muted small box-help">Scoring stops when your clock ends. {access_note}</p>'
+    return f"""<div id="player-boxes" class="card home-card" role="region"
+    aria-labelledby="player-boxes-title" tabindex="-1"{update}
+    data-fragment-url="/c/{esc(comp.slug)}/me">
+<div class="card-head"><h2 id="player-boxes-title">{title}</h2>{progress}</div>
+<div class="box-list">{"".join(cards)}</div>{help_block}
 </div>"""
-    return layout(player.display_name, body, comp=comp, admin=admin,
-                  current="home", refresh=15)
-
-
-def _home_vm_card(comp: CompetitionRecord, player: PlayerRecord,
-                  claim_url: Optional[str], csrf: str) -> str:
-    url = claim_url
-    if player.box_id:
-        note = callout("ok", "Box joined — run is live.")
-    elif url:
-        note = '<p class="muted small">Open your VM to begin.</p>'
-    elif player.claim_ticket:
-        note = '<p class="muted small" id="vm-wait">Preparing your VM…</p>'
-    elif player.claim_error:
-        note = callout("error", f"VM error: {esc(player.claim_error)}")
-    else:
-        note = '<p class="muted small" id="vm-wait">Provisioning your VM…</p>'
-    actions = []
-    if url:
-        actions.append(f'<a class="btn primary" href="{esc(url)}" target="_blank" '
-                       f'rel="noopener">Open my VM</a>')
-        actions.append(_copy_btn(url, "Copy link"))
-    elif not player.box_id:
-        actions.append(_claim_retry_form(player, csrf))
-    action_html = (f'<div class="home-actions">{"".join(actions)}</div>'
-                   if actions else "")
-    foot = ""
-    join_hint = ""
-    if not player.box_id:
-        code = (player.join_code_plain or "").strip()
-        code_block = (f'<div class="codebox" aria-label="one-time join code">'
-                      f'<code>{esc(code)}</code>{_copy_btn(code, "Copy")}</div>'
-                      if code else
-                      '<p class="muted small" id="code-wait">Preparing join code…</p>')
-        join_hint = f'''<p class="muted small">Not joined yet — join code:</p>
-{code_block}'''
-        help_text = (f"{_join_step_text()} Scoring and your clock start once the box joins.")
-        foot = (f'<div class="card-foot">'
-                f'<a class="small" href="/c/{esc(comp.slug)}/join/success">Join instructions</a>'
-                f'<span class="help-tip" tabindex="0">help'
-                f'<span class="help-bubble" role="tooltip">{help_text}</span></span>'
-                f'</div>')
-    return f"""<section class="card home-card">
-<div class="card-head"><h2>Your VM</h2>{player_badge(player.status)}</div>
-{note}{join_hint}{action_html}{foot}
-</section>"""
-
-
-def _home_leave_card(comp: CompetitionRecord, player: PlayerRecord,
-                     leave_csrf: str) -> str:
-    if player.status == "running":
-        consequence = ("Leaving ends your run immediately, releases your VM, "
-                       "and removes you from the leaderboard.")
-    else:
-        consequence = "Leaving releases your reserved VM and frees your slot."
-    return f"""<section class="card home-card leave-card">
-<h2>Leave competition</h2>
-<p class="muted small">{esc(consequence)} This cannot be undone.</p>
-<p class="muted small"><strong>This forfeits the whole team.</strong> The seat
-is shared — leaving removes every teammate on the roster with it.</p>
-<form method="post" action="/c/{esc(comp.slug)}/leave" class="inline"
-      data-confirm="Leave this competition? The whole team (every listed member) is removed with the seat. This cannot be undone.">
-<input type="hidden" name="csrf" value="{esc(leave_csrf)}">
-<button class="btn danger" type="submit">Leave competition</button>
-</form>
-</section>"""
 
 
 def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
                           board_row: Optional[dict], board_rows: list,
-                          claim_url: Optional[str], csrf: str = "",
-                          leave_csrf: str = "",
+                          csrf: str = "",
                           player_count: Optional[int] = None,
                           services: Optional[list] = None,
                           admin: bool = False,
                           team_members=None,
                           team_url: str = "",
-                          boxes=None) -> str:
+                          boxes=None, recovery_code: str = "") -> str:
     row = board_row or {}
     rows = board_rows or []
     services = (services if services is not None
                 else (row.get("services") or []))
     joined = comp.max_players if player_count is None else player_count
     time_block, end_note, competition_ends, _remaining = _run_clock(comp, player)
-    if player.box_id:
-        score_block = _run_score_block(row, player, "stat-big")
-    else:
-        # The VM card below carries the join instructions; the strip only
-        # needs to say nothing is scoring yet.
-        score_block = ('<div class="stat-big muted">—</div>'
-                       '<div class="muted small">Not scoring until your box joins.</div>')
+    score_block = _run_score_block(row, player, "stat-big")
     if row:
         board_total = row.get("board_total") or len(rows)
         rank_line = (f'Rank {esc(row.get("rank"))} of {esc(board_total)} on the board'
@@ -198,26 +172,17 @@ def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
              else ('<p class="empty muted">Standings are hidden by the '
                    'organizers.</p>' if comp.leaderboard_hidden else
                    '<p class="empty">No scores on the board yet.</p>'))
-    vm_url = claim_url or (player.claim_url if not boxes else None)
-    strip_actions = ""
-    if vm_url and not boxes and player.box_id:
-        strip_actions = (f'<a class="btn primary" href="{esc(vm_url)}" target="_blank" '
-                         f'rel="noopener">Open my VM</a>{_copy_btn(vm_url, "Copy link")}')
-    # The VM card only earns space when there is something to act on: the
-    # join code / provisioning state before the box joins, or an error.
-    needs_vm_card = (not player.box_id) or bool(player.claim_error)
-    boxes_block = _boxes_panels(comp, player, csrf, boxes) if boxes else ""
-    vm_aside_card = _home_vm_card(comp, player, claim_url, csrf) if (not boxes and needs_vm_card) else ""
+    boxes_block = player_boxes_panel(comp, player, csrf, boxes)
     team_block = ""
     if player.team_token_plain:
         team_block = (f'<details class="fold"><summary>Team</summary>'
-                      f'{_team_inner(comp, player, csrf, team_members or [], team_url)}</details>')
+                      f'{_team_inner(comp, player, csrf, team_members or [], team_url, recovery_code)}</details>')
     facts = (f'''<dl class="kv flat tight">
 <dt>Scenario</dt><dd>{esc(comp.scenario_name)}</dd>
 <dt>Players</dt><dd>{_players_joined(joined, comp.max_players)}</dd>
 <dt>Duration</dt><dd>{esc(_fmt_duration(comp.duration_s))}</dd>
 {f'<dt>Ends</dt><dd>{competition_ends}</dd>' if competition_ends else ''}
-<dt>Check-in</dt><dd>{esc(_rel_ts(row.get("last_checkin")))}</dd>
+<dt>Last check-in</dt><dd>{esc(_rel_ts(row.get("last_checkin")))}</dd>
 </dl>''')
     leave_consequence = ("Ends your run, releases your VM, and removes you from the board."
                          if player.status == "running"
@@ -226,31 +191,32 @@ def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
 <p class="muted small">{esc(leave_consequence)} Forfeits the whole team and cannot be undone.</p>
 <form method="post" action="/c/{esc(comp.slug)}/leave" class="inline"
       data-confirm="Leave this competition? The whole team (every listed member) is removed with the seat. This cannot be undone.">
-<input type="hidden" name="csrf" value="{esc(leave_csrf)}">
+<input type="hidden" name="csrf" value="{esc(csrf)}">
 <button class="btn danger sm" type="submit">Leave competition</button>
-</form></details>''')
+</form></details>''' if competition.is_active_player(player, comp) else "")
     end_line = f'<div class="muted small">{end_note}</div>' if end_note else ""
-    strip_svc_label = "Services" if vm_aside_card else "Your VM"
+    disqualified = (callout("warn", "<strong>Disqualified.</strong> You keep your box and your clock. Your score will not appear on the leaderboard.")
+                    if player.status == "disqualified" else "")
     body = f"""{page_header("", title_html=f"You're in {esc(comp.name)}", badge=comp_badge(comp.status),
                            meta=f'{esc(player.display_name)} · <a href="/c/{esc(comp.slug)}">leaderboard</a> · <a href="/c/{esc(comp.slug)}/display">big screen</a> · <span class="live-ind" data-live-ind>live</span>')}
-<div id="run" data-poll="15000">
+<div aria-live="polite">{boxes_block}<p id="claim-feedback" class="error" hidden></p></div>
+<div id="run" data-poll="15000" data-live="score" data-comp="{esc(comp.id)}" data-fragment-url="/c/{esc(comp.slug)}/me">
+{disqualified}
 <section class="run-strip" aria-label="Your run">
 <div class="rs-score"><div class="rs-label">Your score <span class="muted">{esc(rank_line)}</span></div>{score_block}</div>
 <div class="rs-clock"><div class="rs-label">Run clock {player_badge(player.status)}</div><div class="stat-clock">{time_block}</div>{end_line}</div>
-<div class="rs-svc"><div class="rs-label">{strip_svc_label}</div>{_service_dots(services)}<div class="rs-actions">{strip_actions}</div></div>
+<div class="rs-svc"><div class="rs-label">Services</div>{_service_dots(services)}</div>
 </section>
-{boxes_block}
 <section class="run-cols"><div>
 {card("Service uptime", _service_history(services), meta="last 10 check-ins", cls="home-card")}
 <section class="card home-card home-board"><div class="card-head"><h2>Leaderboard</h2>
 <a class="small" href="/c/{esc(comp.slug)}">Full board →</a></div>
 {board}</section>
 </div><aside>
-{vm_aside_card}
 {card("Competition", facts, cls="home-card")}
 {team_block}
 {leave}
 </aside></section>
 </div>"""
     return layout("My competition", body, comp=comp, admin=admin,
-                  current="home", refresh=15)
+                  current="run", refresh=15)

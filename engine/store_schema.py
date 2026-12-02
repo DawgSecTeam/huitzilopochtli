@@ -161,6 +161,21 @@ CREATE TABLE IF NOT EXISTS team_members (
     PRIMARY KEY (player_id, handle_norm)
 );
 
+CREATE TABLE IF NOT EXISTS player_sessions (
+    session_id TEXT PRIMARY KEY,
+    player_id TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
+    handle_norm TEXT,
+    expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_player_sessions_member
+    ON player_sessions(player_id, handle_norm);
+
+CREATE TABLE IF NOT EXISTS competition_archives (
+    competition_id TEXT PRIMARY KEY,
+    competition_json TEXT NOT NULL,
+    teams_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS player_boxes (
     player_id TEXT NOT NULL,
     box_id TEXT NOT NULL,
@@ -222,7 +237,30 @@ CREATE TABLE IF NOT EXISTS competition_pools (
     pool_code TEXT,
     pool_name TEXT,
     pinned_at REAL,
+    pool_spec_json TEXT,
+    owned INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (competition_id, scenario_name)
+);
+
+CREATE TABLE IF NOT EXISTS retired_competition_pools (
+    id INTEGER PRIMARY KEY,
+    competition_id TEXT NOT NULL,
+    scenario_name TEXT NOT NULL,
+    pool_code TEXT,
+    pool_name TEXT,
+    pinned_at REAL NOT NULL,
+    owned INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_retired_competition_pools
+    ON retired_competition_pools(competition_id);
+
+CREATE TABLE IF NOT EXISTS workshop_releases (
+    uid TEXT PRIMARY KEY,
+    competition_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workshop_tickets_to_release (
+    ticket TEXT PRIMARY KEY,
+    competition_id TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS admin_sessions (

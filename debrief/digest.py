@@ -16,7 +16,8 @@ from common.schema import Evidence
 
 _TABLE_COLS_CACHE: dict[int, dict[str, frozenset[str]]] = {}
 _TABLE_COLS_CACHE_MAX = 32
-_KNOWN_TABLES = frozenset({"boxes", "audit_log", "scores", "run_slots", "team_members"})
+_KNOWN_TABLES = frozenset({"boxes", "audit_log", "scores", "run_slots",
+                            "team_members", "competition_archives"})
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> frozenset[str]:
@@ -55,6 +56,9 @@ def _connect_readonly(db_path: Path) -> sqlite3.Connection:
 def _competitions(conn: sqlite3.Connection,
                   slug: Optional[str] = None) -> list[dict]:
     rows = [_row_dict(r) for r in conn.execute("SELECT * FROM competitions")]
+    if _has_column(conn, "competition_archives", "competition_json"):
+        rows.extend(json.loads(r["competition_json"]) for r in conn.execute(
+            "SELECT competition_json FROM competition_archives"))
     known_ids = {c["id"] for c in rows if c.get("id")}
     for arch in _archived_competitions(conn):
         if arch.get("id") not in known_ids:
@@ -137,6 +141,13 @@ def _players_for(conn: sqlite3.Connection, competition_id: str) -> list[dict]:
         " ORDER BY joined_at, player_id",
         (competition_id,),
     )]
+    if not rows and _has_column(conn, "competition_archives", "teams_json"):
+        archive = conn.execute(
+            "SELECT teams_json FROM competition_archives WHERE competition_id = ?",
+            (competition_id,)).fetchone()
+        if archive is not None:
+            return sorted(json.loads(archive["teams_json"]),
+                          key=lambda p: (p.get("joined_at") or 0, p["player_id"]))
     if not rows:
         rows = _archived_players(conn, competition_id)
     rows.sort(key=lambda p: (p.get("joined_at") or 0, p.get("player_id")))
@@ -153,7 +164,7 @@ def _archived_players(conn: sqlite3.Connection,
         " WHERE competition_id = ? ORDER BY t0, box_id",
         (competition_id,),
     ).fetchall()
-    out = []
+    out = {}
     for box in boxes:
         box_id = box["box_id"]
         player_id = box["player_id"] or box_id
@@ -163,7 +174,9 @@ def _archived_players(conn: sqlite3.Connection,
             "SELECT MAX(received_at) AS last FROM checkins WHERE box_id = ?",
             (box_id,),
         ).fetchone()
-        out.append({
+        if player_id in out:
+            continue
+        out[player_id] = {
             "player_id": player_id,
             "competition_id": competition_id,
             "display_name": display,
@@ -174,8 +187,8 @@ def _archived_players(conn: sqlite3.Connection,
             "ends_at": None,
             "finished_at": dict(last)["last"] if last else None,
             "box_id": box_id,
-        })
-    return out
+        }
+    return list(out.values())
 
 
 def _score_for(conn: sqlite3.Connection, box_id: str) -> Optional[dict]:
@@ -259,9 +272,14 @@ def _player_boxes(conn: sqlite3.Connection, player: dict, comp: dict) -> list[tu
         ).fetchall()
         out = [(r["scenario_name"], r["scenario_version"], r["box_id"])
                for r in rows if r["box_id"]]
+    if not out and _has_column(conn, "boxes", "player_id") and player.get("player_id"):
+        out = [(r["scenario_name"], r["scenario_version"], r["box_id"])
+               for r in conn.execute(
+                   "SELECT scenario_name, scenario_version, box_id FROM boxes "
+                   "WHERE player_id = ? AND competition_id = ? ORDER BY enrolled_at, box_id",
+                   (player["player_id"], comp["id"]))]
     if not out and player.get("box_id"):
-        out = [(comp.get("scenario_name"), comp.get("scenario_version"),
-                player["box_id"])]
+        out = [(comp.get("scenario_name"), comp.get("scenario_version"), player["box_id"])]
     return out
 
 
@@ -399,7 +417,8 @@ def _team_facts(conn, player: dict, comp: dict,
         "team": {
             "display_name": player.get("display_name"),
             "status": player.get("status"),
-            "members": _member_names(conn, player.get("player_id")),
+            "members": (player["members"] if "members" in player
+                        else _member_names(conn, player.get("player_id"))),
             "run_minutes": run_minutes,
             "checkin_count": checkin_count,
             "ungraded_count": ungraded_cnt,

@@ -195,10 +195,9 @@ class BoxesMixin:
                      service_points: int = 0,
                      forensics_points: int = 0,
                      score_json: Optional[str] = None,
-                     ungraded_count: int = 0) -> None:
-        import time
-
-        now = time.time()
+                     ungraded_count: int = 0,
+                     updated_at: Optional[float] = None) -> None:
+        now = time.time() if updated_at is None else updated_at
         hardening = total if hardening_points is None else hardening_points
         ungraded = ungraded_count if isinstance(ungraded_count, int) else 0
         with self._lock:

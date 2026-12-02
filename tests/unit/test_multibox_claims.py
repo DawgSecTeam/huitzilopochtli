@@ -40,6 +40,12 @@ def store(tmp_path):
     return s
 
 
+@pytest.fixture(autouse=True)
+def portal_snapshot(monkeypatch):
+    monkeypatch.setattr(claims.workshop, "pool_snapshot",
+                        lambda *a, **kw: {"config": {}})
+
+
 def _pin(store, comp, scenario_name, code, multi):
     name = claims.scenario_pool_name(comp.slug, scenario_name, multi)
     store.pin_competition_pool(comp.id, scenario_name, code, name)
@@ -141,9 +147,9 @@ def test_ensure_pool_provisions_per_entry_names(monkeypatch, store):
     monkeypatch.setattr(claims.workshop, "provision_pool", fake_provision)
     pool, err = claims.ensure_pool(store, c, ("MB-B", 1))
     assert err is None and pool == "P1"
-    assert provided == [("huitz-ranked-prov-mb-b", 202)]
+    assert provided == [(claims.managed_pool_name(c, "MB-B"), 202)]
     pool, err = claims.ensure_pool(store, c, ("MB-A", 1))
-    assert provided[1] == ("huitz-ranked-prov-mb-a", 201)
+    assert provided[1] == (claims.managed_pool_name(c, "MB-A"), 201)
 
 
 def test_start_gate_checks_each_entry_against_its_own_template(
@@ -232,9 +238,10 @@ def test_finished_seat_cannot_bind_even_with_free_slot(store, multi):
 def test_sweep_retries_unbound_slot_of_a_running_seat(monkeypatch, store,
                                                       multi):
     comp, player, code = multi
+    now = time.time()
     ch = competition.hash_join_code(SECRET, code)
     st, p, _c = store.bind_player_box_atomic(ch, "bA", "pkA", "MB-A", 1,
-                                             now=500.0)
+                                             now=now)
     assert st == "ok"
     claimed = []
 
@@ -245,10 +252,9 @@ def test_sweep_retries_unbound_slot_of_a_running_seat(monkeypatch, store,
                 "uid": f"u-{pool}", "expires_at": 9_000_000_000}
 
     monkeypatch.setattr(claims.workshop, "claim_vm", fake_claim)
-    pass
     stats = {}
     claims._sweep_one(store, store.get_competition(comp.id), SECRET,
-                      510.0, stats.setdefault("s", {
+                      now + 10, stats.setdefault("s", {
                           "retried": 0, "polled": 0, "rotated": 0,
                           "cleaned": 0, "auto_ended": 0, "deferred": 0,
                           "released_boxes": 0, "release_errors": 0,
@@ -313,9 +319,12 @@ def test_cleanup_keeps_only_the_failed_pin(monkeypatch, store, multi):
     monkeypatch.setattr(claims.workshop, "destroy_vms", flaky_destroy)
     monkeypatch.setattr(claims.workshop, "delete_pool",
                         lambda *a, **k: None)
-    monkeypatch.setattr("engine.pools._pool_vmids",
-                        lambda base, pw, name, code, expected=0, attempts=None:
-                        [900 if code == "CODEA" else 901])
+    def vmids(base, pw, name, code, expected=0, attempts=None):
+        if code == "CODEB":
+            return [901]
+        return [900] if expected else []
+
+    monkeypatch.setattr("engine.pools._pool_vmids", vmids)
     stats = claims.cleanup_pool(store, comp)
     rows = dict((n, c) for n, c, _nm in
                 store.list_competition_pools(comp.id))

@@ -14,6 +14,7 @@ import urllib.request
 
 import agent.config
 import agent.identity
+import agent.manifest
 from common import canon
 from common.crypto import signing
 from common.version import AGENT_VERSION
@@ -120,7 +121,6 @@ def join(config_path: str, code: str, start_service: bool = True) -> dict:
         raise JoinError(f"cannot load agent config {config_path!r}: {exc}") from exc
     if config.mode.value != "ranked":
         raise JoinError("this box is not a ranked competition box")
-    import agent.manifest
     try:
         manifest = agent.manifest.load_manifest(
             config.manifest_path, config.authoring_public_key_path,

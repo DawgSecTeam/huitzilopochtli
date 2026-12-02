@@ -118,7 +118,7 @@ def test_display_board_is_chrome_free_and_pinned_dark():
     page = web.display_page(_payload())
     assert 'data-theme="dark"' in page
     assert "<header" not in page and "<footer" not in page
-    assert 'data-poll="5000"' in page
+    assert 'data-live="score"' in page
 
 
 def test_accent_sanitized_and_on_accent_luminance_guard():
@@ -182,7 +182,7 @@ def test_palette_tokens_clear_45_to_1_on_worst_surface():
 
 def test_leaderboard_polls_and_carries_countdown_data():
     page = web.competition_page(_payload())
-    assert 'id="board" data-poll="5000"' in page
+    assert 'data-live="score"' in web.extract_fragment(page, "board")
     assert "<noscript><meta http-equiv=\"refresh\" content=\"5\"></noscript>" in page
     assert 'data-remaining="7199"' in page and ">1:59:59<" in page
     assert 'data-updated' not in page and "auto-updates" not in page
@@ -239,8 +239,8 @@ def test_time_cell_counts_down_then_goes_quiet():
             web.display_page(_payload(
                 leaderboard=[_board_row(status="finished", remaining_s=0)]))):
         assert ">final<" not in page and "finished<" not in page
-    me = web.player_page(_comp(), _player(status="finished"), None, None)
-    assert ">final<" not in me and '<div class="bigtime"><span class="muted">—</span></div>' in me
+    me = web.home_competition_page(_comp(), _player(status="finished"), None, [])
+    assert ">final<" not in me and '<div class="stat-clock"><span class="muted">—</span></div>' in me
 
 
 def test_settings_card_is_a_fact_grid():
@@ -304,39 +304,16 @@ def test_nav_active_underline_cannot_shift_alignment():
     assert "nav a[aria-current]{color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent-text)}" in web.CSS
 
 
-def test_copy_buttons_present_on_join_success_and_admin_comp():
-    failed = _player(status="invited", box_id=None, claim_url=None,
-                     claim_error="huitz not found in the guest")
-    page = web.join_success_page(_comp(), failed, join_code="ABCD2345",
-                                 csrf="csrf1")
-    assert 'data-copy="ABCD2345"' in page and "Copy code" in page
-    pending = _player(status="invited", box_id=None, claim_url=None,
-                      claim_ticket="t1")
-    page = web.join_success_page(_comp(), pending, join_code="ABCD2345",
-                                 csrf="csrf1")
-    assert 'data-copy="ABCD2345"' in page
-    ready = _player(status="invited", box_id=None,
-                    claim_url="http://portal/r/u1")
-    page = web.join_success_page(_comp(), ready, join_code="ABCD2345",
-                                 csrf="csrf1")
+def test_ready_box_panel_leads_with_the_vm_link_and_keeps_the_fallback_code():
+    player = _player(status="invited", box_id=None, claim_url="http://portal/r/u1")
+    page = web.player_boxes_panel(_comp(), player, "csrf1")
+    assert "Ready to open" in page and "Open my VM" in page
+    assert page.index("Open my VM") < page.index("Manual join")
     assert 'data-copy="http://portal/r/u1"' in page
-    assert 'data-copy="ABCD2345"' in page
-    board = _payload()
-    admin = _admin_page(_comp(), board, [_player()], "csrf")
-    assert 'data-copy="/c/demo/join"' in admin
-
-
-def test_join_success_leads_with_the_link_and_hides_retry_once_vmed():
-    ready = _player(status="invited", box_id=None,
-                    claim_url="http://portal/r/u1")
-    page = web.join_success_page(_comp(), ready, join_code="ABCD2345",
-                                 csrf="csrf1")
-    assert "Open my VM" in page
-    assert "clock starts when you open" in page
-    assert 'action="/api/public/join/p1/claim"' not in page
-    assert "Get a new VM" not in page
-    assert '<div class="vm-actions">' in page
-    assert 'class="btn" data-copy="http://portal/r/u1"' in page
+    assert 'data-copy="ABCD2345"' in page and "Copy code" in page
+    assert 'name="expected_url" value="http://portal/r/u1"' in page
+    assert 'data-confirm="Replace this VM?' in page
+    assert 'data-copy="/c/demo/join"' in _admin_page(_comp(), _payload(), [_player()], "csrf")
 
 
 def test_back_links_are_buttons_everywhere():
@@ -345,66 +322,32 @@ def test_back_links_are_buttons_everywhere():
     assert 'class="btn" href="/c/demo"' in page
 
 
-def test_join_success_shows_claim_error_and_retry():
-    failed = _player(status="invited", box_id=None, claim_url=None,
+def test_failed_box_shows_a_retry_action():
+    player = _player(status="invited", box_id=None, claim_url=None,
                      claim_error="No VMs available right now.")
-    page = web.join_success_page(_comp(), failed, csrf="csrf1")
-    assert "No VMs available right now." in page
-    assert "Get a new VM" in page
-    assert "ask the admin" not in page
+    panel = web.player_boxes_panel(_comp(), player, "csrf1")
+    assert "It will retry automatically" in panel
+    assert "Retry VM setup" in panel
+    assert 'name="expected_url" value=""' in panel and 'value="csrf1"' in panel
 
 
-def test_join_success_pending_page_polls_without_a_dead_end():
-    pending = _player(status="invited", box_id=None, claim_url=None,
-                      claim_ticket="t1")
-    page = web.join_success_page(_comp(), pending, csrf="csrf1")
-    assert "being prepared" in page
-    assert 'id="vm-poll"' in page and "/status" in web.JS
-    assert "ask the admin" not in page
-    assert "Get a new VM" in page
+def test_pending_box_polls_without_offering_a_duplicate_claim():
+    player = _player(status="invited", box_id=None, claim_url=None, claim_ticket="t1",
+                     claim_error="temporary portal error")
+    panel = web.player_boxes_panel(_comp(), player, "csrf1")
+    assert "Preparing your VM" in panel
+    assert 'data-poll="5000"' in panel
+    assert "data-claim-form" not in panel and "Open my VM" not in panel
 
 
-def test_bound_join_success_hides_the_fallback_code():
-    page = web.join_success_page(_comp(), _player(), join_code="ABCD2345")
-    assert "Your box is joined" in page
-    assert 'data-copy="ABCD2345"' not in page
-
-
-def test_unjoined_membership_makes_the_code_impossible_to_miss():
-    page = web.player_page(
-        _comp(), _player(status="invited", box_id=None, claim_url="http://g/x"),
-        None, "http://g/x", join_code="ABCD2345")
-    assert "You have not joined yet" in page
-    assert "not on the board" in page
-    assert 'class="codebox"' in page and "ABCD2345" in page
-    assert "huitz join" in page
-    assert '<span class="fullflag">not joined</span>' in page
-    bound = web.player_page(_comp(), _player(box_id="box-1"),
-                            _board_row(), "http://g/x", join_code="ABCD2345")
-    assert "You have not joined yet" not in bound
-    assert "ABCD2345" not in bound
-    assert "not joined</span>" not in bound
-
-
-def test_home_card_shows_the_code_until_the_box_joins():
-    page = web.home_competition_page(
-        _comp(), _player(status="invited", box_id=None), None, [], "http://g/x",
-        csrf="c", leave_csrf="c", player_count=1, services=[])
-    assert "Not joined yet" in page and 'class="codebox"' in page
-    assert "ABCD2345" in page
-
-
-def test_player_page_hides_retry_once_a_vm_exists():
-    vmed = _player(status="invited", box_id=None,
-                   claim_url="http://portal/r/u1")
-    page = web.player_page(_comp(), vmed, None, "http://portal/r/u1",
-                           csrf="csrf1")
-    assert "Open my VM" in page
-    assert 'action="/api/public/join/p1/claim"' not in page
-    failed = _player(status="invited", box_id=None, claim_url=None,
-                     claim_error="portal down")
-    assert 'action="/api/public/join/p1/claim"' in web.player_page(
-        _comp(), failed, None, None, csrf="csrf1")
+def test_bound_box_remains_openable_until_released():
+    player = _player()
+    panel = web.player_boxes_panel(_comp(), player, "csrf")
+    assert "Box joined" in panel and "Open my VM" in panel
+    assert 'data-copy="ABCD2345"' not in panel and "Replace VM" not in panel
+    released = web.player_boxes_panel(_comp(), _player(box_released_at=123.0), "csrf")
+    assert "VM released" in released
+    assert "Open my VM" not in released and "data-poll" not in released
 
 
 def test_admin_page_hides_pool_plumbing_and_keeps_claim_retry():
@@ -420,9 +363,9 @@ def test_admin_page_hides_pool_plumbing_and_keeps_claim_retry():
     assert "workshop portal unreachable" in pinned
 
 
-def test_player_page_shows_score_countdown_and_checkin():
-    page = web.player_page(_comp(), _player(), _board_row(), "http://guac/x")
-    assert 'data-poll="15000"' in page
+def test_run_dashboard_shows_score_countdown_and_checkin():
+    page = web.home_competition_page(_comp(), _player(), _board_row(), [_board_row()])
+    assert 'data-live="score"' in page
     assert "Last check-in" in page
     assert "data-remaining" in page
 
@@ -472,11 +415,11 @@ def test_join_box_reasons():
     assert "Join this competition" in web._join_box(live)
     same = web._join_box(live, viewer_comp=_comp())
     assert "Join this competition" not in same
-    assert "You're in this competition" in same and 'href="/"' in same
+    assert "You're in this competition" in same and 'href="/c/demo/me"' in same
     other = web._join_box(live, viewer_comp=_comp(id="c2", slug="other",
                                                   name="Other Cup"))
     assert "Join this competition" not in other
-    assert "Other Cup" in other and 'href="/"' in other
+    assert "Other Cup" in other and 'href="/c/other/me"' in other
     full = comp(status="live", join_open=True, max_players=4, player_count=4)
     assert 'class="fullnote">Competition is full<' in web._join_box(full)
     closed = comp(status="live", join_open=False, max_players=4, player_count=1)
@@ -513,14 +456,13 @@ def test_join_form_blocks_a_second_competition():
     other = _comp(id="c2", slug="other", name="Other Cup")
     page = web.join_form_page(_comp(), blocked_comp=other)
     assert "already in Other Cup" in page
-    assert 'href="/"' in page and "Go to my run" in page
+    assert 'href="/c/other/me">Go to my run' in page
     assert "<form" not in page
 
 
 def test_main_page_becomes_the_active_run():
     page = web.home_competition_page(
-        _comp(), _player(), _board_row(), [_board_row()], "http://guac/x",
-        csrf="t", leave_csrf="t", player_count=1)
+        _comp(), _player(), _board_row(), [_board_row()], csrf="t", player_count=1)
     assert "<title>My competition" in page
     assert "You're in Demo Cup" in page
     assert page.index("Service uptime") < page.index("Leaderboard")
@@ -531,9 +473,7 @@ def test_main_page_becomes_the_active_run():
     assert "Leaderboard" in page and "Your VM" in page
     assert "/c/demo/leave" in page and "Leave competition" in page
     assert "Permanent status link" not in page
-    normal = web.player_page(_comp(), _player(), _board_row(), "http://guac/x")
-    assert "this is your main page" not in normal
-    assert "Leave competition" not in normal
+    assert page.index("Open my VM") < page.index("Your score")
 
 
 def test_service_history_is_ten_ticks_per_service():
@@ -633,14 +573,12 @@ def test_disqualified_row_offers_reinstate_and_pages_tell_the_player():
     assert 'action="/admin/players/p1/reinstate"' in page
     assert 'action="/admin/players/p1/remove"' in page
     assert 'action="/admin/players/p1/disqualify"' not in page
-    me = web.player_page(_comp(), dq, None, "http://guac/x", csrf="csrf")
+    me = web.home_competition_page(_comp(), dq, None, [], csrf="csrf")
     assert "Disqualified." in me
     assert "will not appear on the leaderboard" in me
     assert "off-board" in me and "waiting for its" not in me
-    ok = web.join_success_page(_comp(), dq, csrf="csrf")
-    assert "Disqualified." in ok
-    assert "Disqualified." not in web.player_page(
-        _comp(), _player(), _board_row(), "http://guac/x", csrf="csrf")
+    assert "Disqualified." not in web.home_competition_page(
+        _comp(), _player(), _board_row(), [], csrf="csrf")
 
 
 def test_admin_roster_marks_unstarted_players():
@@ -746,14 +684,13 @@ def test_nav_is_identical_across_pages_and_logout_is_admin_only():
         assert ">Log out</button>" in page
     admined = [web.index_page([_comp()], admin_view=True),
                web.competition_page(_payload(), admin=True),
-               web.join_form_page(_comp(), admin=True),
-               web.join_success_page(_comp(), _player(box_id=None), admin=True),
-               web.player_page(_comp(), _player(), None, None, admin=True),
-               web.home_competition_page(_comp(), _player(), _board_row(),
-                                         [_board_row()], None, admin=True)]
+               web.join_form_page(_comp(), admin=True)]
     for page in admined:
         assert nav_hrefs(page) == ["/", "/admin"]
         assert 'action="/admin/logout"' in page
+    run = web.home_competition_page(_comp(), _player(), _board_row(), [], admin=True)
+    assert nav_hrefs(run) == ["/c/demo/me", "/admin"]
+    assert 'aria-current="page">My run' in run and 'action="/admin/logout"' in run
     assert "<header" not in web.display_page(_payload())
 
 
@@ -1014,9 +951,9 @@ def test_admin_roster_offers_release_box_only_for_a_bound_claimed_box():
 
 
 def test_join_page_states_the_post_run_access_window():
-    page = web.join_success_page(_comp(), _player(claim_uid=None))
+    page = web.player_boxes_panel(_comp(), _player(), "csrf")
     assert "Scoring stops when your clock ends" in page
-    assert "30 more minutes" in page
+    assert "30 minutes after your run ends" in page
 
 
 def test_no_inline_scripts_styles_or_handlers_any_page():
@@ -1026,10 +963,7 @@ def test_no_inline_scripts_styles_or_handlers_any_page():
         web.competition_page(_payload()),
         web.display_page(_payload()),
         web.join_form_page(_comp()),
-        web.join_success_page(_comp(), _player(), join_code="ABCD2345", csrf="c"),
-        web.player_page(_comp(), _player(), _board_row(), "http://guac/x", csrf="c"),
-        web.home_competition_page(_comp(), _player(), _board_row(), [], "http://guac/x",
-                                  csrf="c", leave_csrf="c"),
+        web.home_competition_page(_comp(), _player(), _board_row(), [], csrf="c"),
         web.login_page("e", csrf="t"),
         web.admin_dashboard_page([_comp()], {"c1": 0}, "c"),
         web.admin_audit_page([], [_comp()]),
@@ -1063,10 +997,9 @@ def test_destructive_forms_use_data_confirm_and_one_modal():
     assert "onsubmit" not in page
     assert 'data-confirm="Disqualify: keeps their box and clock' in page
     assert 'data-confirm="Remove this player from the competition?"' in page
-    assert "data-confirm=\"Release (destroy) this player's box now?" in page
+    assert '/release_box" class="inline" data-confirm="' in page
     assert "\\'" not in page
-    home = web.home_competition_page(_comp(), _player(), None, [], None,
-                                     csrf="c", leave_csrf="c")
+    home = web.home_competition_page(_comp(), _player(), None, [], csrf="c")
     assert ('data-confirm="Leave this competition? The whole team (every '
             'listed member) is removed with the seat. This cannot be '
             'undone."') in home
@@ -1122,11 +1055,9 @@ def test_every_live_page_has_a_noscript_refresh_fallback():
         web.index_page([_comp()]),
         web.competition_page(_payload()),
         web.display_page(_payload()),
-        web.player_page(_comp(), _player(), _board_row(), None),
-        web.home_competition_page(_comp(), _player(), None, [], None),
-        web.join_success_page(_comp(), _player(status="invited", box_id=None,
-                                               claim_url=None, claim_ticket="t"),
-                              csrf="c"),
+        web.home_competition_page(_comp(), _player(), None, []),
+        web.home_competition_page(_comp(), _player(status="invited", box_id=None,
+                                                    claim_url=None), None, []),
     ]
     for page in pages:
         assert '<noscript><meta http-equiv="refresh"' in page
@@ -1138,16 +1069,15 @@ def test_poll_failure_banner_exists_in_js_and_css():
     assert "catch(pollFail)" in web.JS
 
 
-def test_join_success_claim_poll_is_data_driven():
-    pending = _player(status="invited", box_id=None, claim_url="http://guac/y",
-                      claim_ticket="t", join_code_plain="WXYZ9999",
-                      join_code_expires_at=123.0)
-    page = web.join_success_page(_comp(), pending, join_code="WXYZ9999", csrf="c")
-    assert 'id="vm-poll"' in page
-    assert 'data-pid="p1"' in page and 'data-url="http://guac/y"' in page
-    assert 'data-code-exp="123.0"' in page
-    assert "getElementById('vm-poll')" in web.JS
-    assert "<script>" not in page
+def test_box_panel_refresh_is_independent_of_the_run_and_uses_the_canonical_url():
+    player = _player(status="invited", box_id=None, claim_url=None, claim_ticket="t")
+    page = web.home_competition_page(_comp(), player, None, [], csrf="c")
+    boxes = web.extract_fragment(page, "player-boxes")
+    assert boxes and "Preparing your VM" in boxes
+    assert 'data-poll="5000"' in boxes and 'data-fragment-url="/c/demo/me"' in boxes
+    assert '<div id="run"' not in boxes
+    assert 'id="player-boxes"' not in web.extract_fragment(page, "run")
+    assert "location.reload" not in web.JS
 
 
 def test_login_page_carries_csrf_field_only_when_given():
@@ -1172,22 +1102,26 @@ def test_no_inline_width_styles_remain():
     assert ".input-sm{width:4.5rem}" in web.CSS and ".input-md{width:6rem}" in web.CSS
 
 
-def test_run_pages_share_one_clock_and_score_helper():
+def test_run_dashboard_keeps_the_clock_and_score_after_a_secondary_box_joins():
     row = _board_row()
-    me = web.player_page(_comp(), _player(), row, "http://guac/x", csrf="c")
-    home = web.home_competition_page(_comp(), _player(), row, [row],
-                                     "http://guac/x", csrf="c", leave_csrf="c")
-    assert 'data-remaining="' in me and 'data-remaining="' in home
-    assert 'class="cd" role="timer"' in me and 'class="cd" role="timer"' in home
-    assert "hardening 100" in me and "hardening 100" in home
+    player = _player(box_id=None)
+    boxes = [
+        dict(scenario_name="demo", bound=False, claim_url=None, pending=True,
+             error=None, released_at=None),
+        dict(scenario_name="other", bound=True, claim_url="http://guac/other",
+             pending=False, error=None, released_at=None),
+    ]
+    home = web.home_competition_page(_comp(), player, row, [row], csrf="c", boxes=boxes)
+    assert 'class="cd" role="timer"' in home and "hardening 100" in home
     assert "Rank 1 of 1 on the board" in home
+    assert "1 of 2 joined" in home and home.count('data-copy="ABCD2345"') == 1
+    assert "Starts when your first box joins" not in home
 
 
 def test_hidden_board_home_page_uses_board_total():
     row = _board_row(board_total=7)
     home = web.home_competition_page(_comp(leaderboard_hidden=True), _player(),
-                                     row, [], "http://guac/x", csrf="c",
-                                     leave_csrf="c")
+                                     row, [], csrf="c")
     assert "Rank 1 of 7 on the board" in home
     assert "Standings are hidden" in home
 
@@ -1236,22 +1170,20 @@ def test_extract_fragment_roundtrip_with_nested_divs():
     page = web.competition_page(_payload())
     frag = web.extract_fragment(page, "board")
     assert frag is not None
-    assert frag.startswith('<div id="board" data-poll="5000">')
+    assert frag.startswith('<div id="board" ') and 'data-live="score"' in frag
     assert frag.endswith("</div>")
     assert frag.count("<div") == frag.count("</div>")
     assert "Ada" in frag and "<html" not in frag
     assert web.extract_fragment(page, "nope") is None
     home = web.home_competition_page(_comp(), _player(), _board_row(),
-                                     [_board_row()], "http://guac/x",
-                                     csrf="c", leave_csrf="c")
+                                     [_board_row()], csrf="c")
     frag = web.extract_fragment(home, "run")
     assert frag and frag.count("<div") == frag.count("</div>")
     assert "run-strip" in frag and "<html" not in frag
 
 
 def test_poll_fetches_only_the_fragment():
-    assert "'frag='+encodeURIComponent(node.id)" in web.JS
-    assert "base.indexOf('?')" in web.JS
+    assert "url.searchParams.set('frag',node.id)" in web.JS
 
 
 def test_help_texts_are_aria_describedby_wired():
@@ -1263,23 +1195,11 @@ def test_help_texts_are_aria_describedby_wired():
     assert 'id="help-scheduled-end"' in page
 
 
-def test_every_not_joined_page_names_the_windows_joiner():
-    """A Windows box has no `huitz` command, so a page that only says     "run huitz join"
-    strands its player (the join icon is     packaging/huitz-join-win.pyw, installed by
-    boxbuilder's Windows step)."""
+def test_the_fallback_names_the_windows_joiner():
     player = _player(status="invited", box_id=None, claim_url="http://g/x")
-    pages = [
-        web.join_success_page(_comp(), player, join_code="ABCD"),
-        web.player_page(_comp(), player, None, "http://g/x", join_code="ABCD"),
-        web.home_competition_page(_comp(), player, None, [], "http://g/x",
-                                  csrf="c", leave_csrf="c", player_count=1,
-                                  services=[]),
-    ]
-    for page in pages:
-        assert "huitz join" in page
-        assert web.JOIN_ICON_NAME in page
-    bound = web.player_page(_comp(), _player(box_id="box-1"), _board_row(),
-                            "http://g/x", join_code="ABCD")
+    page = web.home_competition_page(_comp(), player, None, [], csrf="c")
+    assert "huitz join" in page and web.JOIN_ICON_NAME in page
+    bound = web.home_competition_page(_comp(), _player(), _board_row(), [], csrf="c")
     assert web.JOIN_ICON_NAME not in bound
 
 

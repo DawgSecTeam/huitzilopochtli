@@ -357,8 +357,9 @@ def _time_cell(row: dict) -> str:
     return '<span class="muted">⋅</span>'
 
 
-def _copy_btn(value: str, label: str) -> str:
-    return (f'<button type="button" class="btn" data-copy="{esc(value)}">'
+def _copy_btn(value: str, label: str, *, control_id: str = "") -> str:
+    ident = f' id="{esc(control_id)}"' if control_id else ""
+    return (f'<button type="button" class="btn" data-copy="{esc(value)}"{ident}>'
             f'<span>{esc(label)}</span></button>')
 
 
@@ -420,7 +421,10 @@ def layout(title: str, body: str, *, comp: Optional[CompetitionRecord] = None,
                      f'<a href="/admin/audit"{_cur("audit")}>Audit log</a>'
                      f'<a href="/"{_cur("home")}>Player site</a>')
         else:
-            links = (f'<a href="/"{_cur("home")}>Competitions</a>'
+            on_run = current == "run" and comp is not None
+            home_url = f"/c/{esc(comp.slug)}/me" if on_run else "/"
+            home_label = "My run" if on_run else "Competitions"
+            links = (f'<a href="{home_url}"{_cur("run" if on_run else "home")}>{home_label}</a>'
                      f'<a href="/admin"{_cur("admin")}>Admin</a>')
         header = (
             '<header class="top"><div class="wrap">'

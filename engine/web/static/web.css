@@ -166,7 +166,6 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:0;padding:va
 pre code{background:none;padding:0}
 .codebox{display:flex;align-items:center;justify-content:center;gap:var(--s3);font-size:1.9rem;letter-spacing:.28em;text-align:center;background:var(--bg);border:1px dashed var(--line-2);border-radius:0;padding:var(--pad-card);font-weight:800;max-width:100%}
 .codebox code{background:none;letter-spacing:inherit;padding:0;overflow-wrap:anywhere}
-.vm-actions{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2)}
 .okmsg{color:var(--ok);background:var(--ok-bg);border:1px solid var(--ok);border-radius:0;padding:.6rem .85rem}
 .warnmsg{color:var(--warn);background:var(--warn-bg);border:1px solid var(--warn);border-radius:0;padding:.6rem .85rem}
 .error{color:var(--danger);background:var(--danger-bg);border:1px solid var(--danger);border-radius:0;padding:.6rem .85rem}
@@ -175,12 +174,6 @@ pre code{background:none;padding:0}
 .fullflag{color:var(--warn);font-weight:700;text-transform:uppercase;letter-spacing:.06em;font-size:.82em}
 .stale{color:var(--warn)}
 .ungraded{color:var(--warn);font-size:.78rem;font-weight:600}
-.steps{list-style:none;counter-reset:step;padding:0;margin:0}
-.steps>li{position:relative;padding:0 0 1.7rem 2.7rem;margin:0}
-.steps>li:last-child{padding-bottom:.2rem}
-.steps>li::before{counter-increment:step;content:counter(step);position:absolute;left:0;top:-.1rem;width:1.75rem;height:1.75rem;border-radius:0;background:var(--accent);color:var(--on-accent);font-weight:700;font-size:.9rem;display:flex;align-items:center;justify-content:center;font-family:var(--font-sans)}
-.steps>li:not(:last-child)::after{content:"";position:absolute;left:.85rem;top:1.9rem;bottom:.25rem;width:1px;background:var(--line)}
-.steps h2{font-size:1.02rem}
 /* Admin login owns the viewport: no card, vertically centered, wide type.
    The header is --header-h tall plus its 1px bottom border. */
 body.login-body main.wrap{min-height:calc(100vh - var(--header-h) - 1px);justify-content:center}

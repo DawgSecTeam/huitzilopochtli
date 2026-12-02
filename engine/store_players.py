@@ -304,12 +304,46 @@ class PlayersMixin:
         return row is not None
 
     def remove_team_member(self, player_id: str, handle: str) -> bool:
-        with self._lock:
+        with self.atomic():
+            normalized = normalize_name(handle)
             cur = self._conn.execute(
                 "DELETE FROM team_members WHERE player_id = ? AND handle_norm = ?",
-                (player_id, normalize_name(handle)))
-            self._commit()
+                (player_id, normalized))
+            self._conn.execute(
+                "DELETE FROM player_sessions WHERE player_id = ? AND handle_norm = ?",
+                (player_id, normalized))
         return cur.rowcount > 0
+
+    def create_player_session(self, session_id: str, player_id: str,
+                              handle: Optional[str], expires_at: float) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO player_sessions VALUES (?, ?, ?, ?)",
+                (session_id, player_id, normalize_name(handle) if handle else None,
+                 expires_at))
+            self._commit()
+
+    def get_player_session(self, session_id: str) -> Optional[tuple]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT s.player_id, s.handle_norm FROM player_sessions s "
+                "JOIN players p ON p.player_id = s.player_id "
+                "WHERE s.session_id = ? AND s.expires_at > ? AND p.status != 'removed'",
+                (session_id, time.time())).fetchone()
+        return (row["player_id"], row["handle_norm"]) if row else None
+
+    def revoke_captain_sessions(self, player_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM player_sessions WHERE player_id = ? AND handle_norm IS NULL",
+                (player_id,))
+            self._commit()
+
+    def purge_player_sessions(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM player_sessions WHERE expires_at <= ?",
+                               (time.time(),))
+            self._commit()
 
     def list_team_members(self, player_id: str) -> list:
         with self._lock:
@@ -368,6 +402,18 @@ class PlayersMixin:
                     self._conn.execute(
                         f"UPDATE players SET {', '.join(sets)} WHERE player_id = ?", vals
                     )
+                    mirrored = {key: value for key, value in fields.items()
+                                if key.startswith("claim_") and key in allowed}
+                    if mirrored:
+                        primary = self._conn.execute(
+                            "SELECT rs.slot_id FROM run_slots rs JOIN competitions c "
+                            "ON c.id = rs.competition_id AND c.scenario_name = rs.scenario_name "
+                            "WHERE rs.player_id = ?", (player_id,)).fetchone()
+                        if primary:
+                            sql = ", ".join(f"{key} = ?" for key in mirrored)
+                            self._conn.execute(
+                                f"UPDATE run_slots SET {sql} WHERE slot_id = ?",
+                                (*mirrored.values(), primary["slot_id"]))
             except sqlite3.IntegrityError as exc:
                 if "join_code_hash" in str(exc) or "team_token_hash" in str(exc):
                     # A collision on one of the seat's unique secrets; the minter retries
@@ -392,8 +438,8 @@ class PlayersMixin:
         not_live | full | scenario_mismatch | already_joined | duplicate_box. A
         multi-scenario seat binds one box per lineup entry with the SAME one-time
         code until every slot is bound."""
-        now = time.time() if now is None else now
         with self.atomic():
+            now = time.time() if now is None else now
             player = self.get_player_by_join_hash(code_hash)
             if player is None:
                 return "unknown_code", None, None
@@ -409,6 +455,9 @@ class PlayersMixin:
                 return "expired_code", player, comp
             if comp.status != "live":
                 return "not_live", player, comp
+            if any(deadline is not None and now >= deadline
+                   for deadline in (player.ends_at, comp.scheduled_end_at)):
+                return "run_over", player, comp
             # Lineup membership decides which slot this box feeds; a scenario
             # outside the lineup is a foreign box, not a re-join.
             lineup = self.get_competition_scenarios(comp.id) \
@@ -420,7 +469,7 @@ class PlayersMixin:
                 return "scenario_mismatch", player, comp
             slot = self.get_run_slot(player.player_id, scenario_name)
             if slot is not None:
-                if slot.box_id:
+                if slot.box_id or slot.box_released_at is not None:
                     return "already_joined", player, comp
             else:
                 dup = self._conn.execute(
@@ -436,7 +485,8 @@ class PlayersMixin:
                         "scenario_version, enrolled_at, last_seq, last_boot_id, t0, "
                         "competition_id, player_id) VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)",
                         (box_id, public_key, scenario_name, scenario_version, now,
-                         now, comp.id, player.player_id),
+                         player.started_at if player.started_at is not None else now,
+                         comp.id, player.player_id),
                     )
             except sqlite3.IntegrityError:
                 return "duplicate_box", player, comp
@@ -450,9 +500,9 @@ class PlayersMixin:
                           if first_bind else ())
             self._conn.execute(
                 f"UPDATE players SET status = 'running', {clock_sql}"
-                "box_id = CASE WHEN box_id IS NULL THEN ? ELSE box_id END "
+                "box_id = CASE WHEN ? THEN ? ELSE box_id END "
                 "WHERE player_id = ?",
-                (*clock_vals, box_id, player.player_id),
+                (*clock_vals, scenario_name == comp.scenario_name, box_id, player.player_id),
             )
             if slot is None:
                 slot_id = uuid.uuid4().hex
@@ -499,9 +549,7 @@ class PlayersMixin:
                 "unbound_at, reason) VALUES (?, ?, ?, NULL, 'join')",
                 (player.player_id, box_id, now),
             )
-            self._conn.execute(
-                "UPDATE boxes SET t0 = ? WHERE box_id = ?", (now, box_id),
-            )
+
             player = self.get_player(player.player_id)
             return "ok", player, comp
 
@@ -565,7 +613,8 @@ class PlayersMixin:
                 self._conn.execute(
                     "UPDATE run_slots SET box_released_at = ?, claim_url = NULL, "
                     "claim_uid = NULL, claim_ticket = NULL, "
-                    "claim_expires_at = NULL WHERE slot_id = ?",
+                    "claim_expires_at = NULL, status = CASE WHEN status = 'releasing' "
+                    "THEN 'finished' ELSE status END WHERE slot_id = ?",
                     (now, r["slot_id"]))
                 if r["scenario_name"] == mirror_name:
                     self._conn.execute(
@@ -587,7 +636,7 @@ class PlayersMixin:
                 "AND box_id IS NOT NULL AND box_released_at IS NULL LIMIT 1",
                 (player_id,),
             ).fetchone()
-            if scenario_name is None or unreleased_bound is None:
+            if scenario_name is None or (rows and unreleased_bound is None):
                 self._conn.execute(
                     "UPDATE players SET box_released_at = COALESCE(box_released_at, ?) "
                     "WHERE player_id = ?",
@@ -613,6 +662,12 @@ class PlayersMixin:
                 "WHERE player_id = ? AND unbound_at IS NULL",
                 (now, player_id),
             )
+            slots = self.list_run_slots(player_id)
+            for item in [player, *slots]:
+                if item.claim_uid:
+                    self.queue_workshop_release(player.competition_id, item.claim_uid)
+                if item.claim_ticket:
+                    self.queue_workshop_ticket(player.competition_id, item.claim_ticket)
             self._conn.execute(
                 "UPDATE run_slots SET status = 'removed', claim_url = NULL, "
                 "claim_uid = NULL, claim_ticket = NULL, claim_expires_at = NULL, "
@@ -622,10 +677,13 @@ class PlayersMixin:
             self._conn.execute(
                 "DELETE FROM team_members WHERE player_id = ?", (player_id,))
             self._conn.execute(
+                "DELETE FROM player_sessions WHERE player_id = ?", (player_id,))
+            self._conn.execute(
                 "UPDATE players SET status = 'removed', join_code_hash = NULL, "
                 "join_code_plain = NULL, join_code_expires_at = NULL, "
                 "team_token_hash = NULL, team_token_plain = NULL, "
-                "display_name_norm = CASE "
+                "claim_url = NULL, claim_uid = NULL, claim_ticket = NULL, claim_expires_at = NULL, "
+                "claim_error = NULL, display_name_norm = CASE "
                 "WHEN instr(display_name_norm, char(31)) = 0 "
                 "THEN display_name_norm || char(31) || player_id "
                 "ELSE display_name_norm END "

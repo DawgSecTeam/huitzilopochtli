@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from engine.claims import console_link
 from common import canon
 from common.crypto import signing
 from common.schema import Bundle, CollectorStatus, Evidence, SCHEMA_VERSION
@@ -63,7 +64,7 @@ def _http_req(port, method, path, body=None, headers=None):
 
 
 def _wait_claim_url(base, player_id, want, timeout=15.0, headers=None):
-    """Poll the join-page status endpoint until the claim lands."""
+    """Poll the public claim status API until the claim lands."""
     deadline = time.time() + timeout
     body = ""
     while time.time() < deadline:
@@ -72,7 +73,7 @@ def _wait_claim_url(base, player_id, want, timeout=15.0, headers=None):
             headers=headers)
         if status == 200:
             state = json.loads(body)
-            if state.get("claim_url") == want:
+            if state.get("claim_url") == console_link(player_id, want):
                 return state
         time.sleep(0.2)
     raise AssertionError(f"claim_url never reached {want!r}: {body!r}")
@@ -98,6 +99,7 @@ class _Workshop(BaseHTTPRequestHandler):
     counter = 0
     fail_claims = 0
     claim_delay = 0.0
+    defer_claims = False
     pools = []
     vms = []
 
@@ -141,10 +143,16 @@ class _Workshop(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         body = json.loads(raw or b"{}")
         type(self).requests.append((self.path, dict(self.headers), body))
+        if self.path.startswith("/api/open/"):
+            self._reply(200, {"valid": True, "url": "https://console.example/session",
+                              "joined": True})
+            return
         if self.path == "/api/admin/destroy":
             if not self._admin():
                 self._reply(403, {"detail": "admin auth required"})
                 return
+            destroyed = set(body.get("vmids", []))
+            type(self).vms = [vm for vm in type(self).vms if vm["vmid"] not in destroyed]
             self._reply(200, {"status": "done"})
             return
         if self.path == "/api/admin/provision":
@@ -181,6 +189,9 @@ class _Workshop(BaseHTTPRequestHandler):
         uid = f"u{type(self).counter}"
         if type(self).claim_delay:
             time.sleep(type(self).claim_delay)
+        if self.path == "/api/claim" and type(self).defer_claims:
+            self._reply(200, {"status": "pending", "ticket": uid})
+            return
         self._reply(200, {
             "status": "ready",
             "open_url": f"http://portal.example/r/{uid}",
@@ -256,9 +267,7 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
     _Workshop.counter = 0
     _Workshop.fail_claims = 0
     _Workshop.pools = []
-    _Workshop.vms = [{"vmid": 901, "pool": "PROV1", "student_id":
-                      "huitz-ranked-http-comp-1", "claimed": True,
-                      "expired": False}]
+    _Workshop.vms = []
     db = tmp_path / "engine.db"
     boxes = tmp_path / "boxes" / "http-comp-box"
     boxes.mkdir(parents=True)
@@ -308,7 +317,7 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
         resp = conn.getresponse()
         resp.read()
         assert resp.status == 303, resp.status
-        assert resp.getheader("Location") == "/"
+        assert resp.getheader("Location") == "/c/http-comp/me"
         cookie = (resp.getheader("Set-Cookie") or "").split(";", 1)[0]
         assert cookie.startswith("huitz_player=")
         conn.close()
@@ -326,14 +335,19 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
                              headers={"Cookie": cookie})
         assert status == 200, page
         assert "Ada" in page and "Open my VM" in page
-        assert "http://portal.example/r/u1" in page
-        assert "Get a new VM" not in page
-        assert "clock starts when you open" in page
+        assert console_link(player["player_id"], "http://portal.example/r/u1") in page
+        assert "http://portal.example/r/u1" not in page
+        launch = console_link(player["player_id"], "http://portal.example/r/u1")
+        status, _, _ = _http_req(port, "GET", launch)
+        assert status == 403
+        status, _, headers = _http_req(port, "GET", launch, headers={"Cookie": cookie})
+        assert status == 303 and headers["Location"] == "https://console.example/session"
+        assert "Retry VM setup" not in page
+        assert "Starts when your first box joins" in page
 
         status, page = _http("GET", base + "/", headers={"Cookie": cookie})
         assert status == 200, page
         assert "You're in HTTP Comp" in page
-        assert "this is your main page" in page
         assert 'class="run-strip"' in page
         assert "Leave competition" in page
         assert "/c/http-comp/leave" in page
@@ -393,14 +407,17 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
         _path, headers, body = claim_reqs[0]
         assert headers.get("X-Huitz-Secret") == "ws-secret"
         assert body["prebind"]["code"] == code
-        assert body["prebind"]["back_url"].endswith("/c/http-comp/join/success")
+        assert body["prebind"]["back_url"].endswith("/c/http-comp/me")
 
         prov_reqs = [r for r in _Workshop.requests
                      if r[0] == "/api/admin/provision"]
         assert len(prov_reqs) == 1, _Workshop.requests
         _path, prov_headers, prov_body = prov_reqs[0]
         assert prov_headers.get("Authorization", "").startswith("Basic ")
-        assert prov_body["pool_name"] == "huitz-ranked-http-comp"
+        assert prov_body["pool_name"].startswith(f"huitz-ranked-{comp_id}-")
+        _Workshop.vms = [{"vmid": 901, "pool": "PROV1",
+                          "student_id": prov_body["pool_name"] + "-1",
+                          "claimed": True, "expired": False}]
         assert prov_body["template_vm_id"] == 174
         assert prov_body["vm_count"] == 1
         assert prov_body["dispenser"] is True and prov_body["private"] is True
@@ -414,7 +431,7 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
             headers={"Cookie": cookie})
         assert status == 200, body
         state = json.loads(body)
-        assert state["claim_url"] == "http://portal.example/r/u1"
+        assert state["claim_url"] == console_link(player["player_id"], "http://portal.example/r/u1")
         assert state["claim_pending"] is False
         assert state["box_bound"] is False
         assert "join_code" not in state
@@ -426,13 +443,20 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
         from engine.claims import player_csrf
         csrf = player_csrf(base64.b64decode(stored["value"]),
                            player["player_id"])
-        status, body = _http(
-            "POST", base + f"/api/public/join/{player['player_id']}/claim",
-            {"csrf": csrf},
-            {"Cookie": cookie, "Accept": "application/json"})
-        assert status == 200, body
-        assert json.loads(body)["url"] == "http://portal.example/r/u2"
-        assert any(r[0] == "/api/release" for r in _Workshop.requests)
+        console_url = state["claim_url"]
+        claim_endpoint = base + f"/api/public/join/{player['player_id']}/claim"
+        expected = {"csrf": csrf, "expected_url": console_url}
+        for _ in range(2):
+            status, body = _http(
+                "POST", claim_endpoint, urllib.parse.urlencode(expected),
+                {**form, "Cookie": cookie, "Accept": "application/json"})
+            assert status == 200 and json.loads(body)["ok"], body
+        assert sum(r[0] == "/api/release" for r in _Workshop.requests) == 1
+        status, fragment = _http("GET", base + "/c/http-comp/me?frag=player-boxes",
+                                 headers={"Cookie": cookie})
+        assert status == 200
+        assert console_link(player["player_id"], "http://portal.example/r/u2") in fragment
+        assert fragment.startswith('<div id="player-boxes"') and "<html" not in fragment
         status, _body = _http(
             "POST", base + f"/api/public/join/{player['player_id']}/claim",
             {"csrf": "forged"}, {"Cookie": cookie,
@@ -457,9 +481,9 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("GET", "/c/http-comp/join/success", headers={"Cookie": cookie})
         resp = conn.getresponse()
-        resp.read()
-        assert resp.status == 303
-        assert resp.getheader("Location") == "/"
+        page = resp.read().decode()
+        assert resp.status == 200 and resp.getheader("Location") is None
+        assert "Box joined" in page and "Manual join" not in page
         conn.close()
 
         ev = [
@@ -497,7 +521,7 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
         assert board["leaderboard"][0]["total"] == 10
         status, page = _http("GET", base + "/c/http-comp")
         assert status == 200 and "Ada" in page
-        assert 'data-poll=' in page and 'data-remaining=' in page
+        assert 'data-live=' in page and 'data-remaining=' in page
 
         status, page = _http("GET", base + "/definitely-not-a-page",
                              headers={"Accept": "text/html,application/xhtml+xml"})
@@ -667,9 +691,13 @@ def test_multibox_competition_http(tmp_path):
         assert {b["scenario_name"] for b in boxes_state} == {"MBX-A", "MBX-B"}
         provs = [r for r in _Workshop.requests
                  if r[0] == "/api/admin/provision"]
-        assert {p[2]["pool_name"] for p in provs} == {
-            "huitz-ranked-mbx-comp-mbx-a", "huitz-ranked-mbx-comp-mbx-b"}, \
-            "each lineup entry provisions its own anchored pool"
+        pool_names = {p[2]["pool_name"] for p in provs}
+        assert len(pool_names) == 2
+        assert all(name.startswith(f"huitz-ranked-{comp['id']}-") for name in pool_names)
+        status, fragment = _http("GET", base + "/c/mbx-comp/me?frag=player-boxes",
+                                 headers={"Cookie": cookie})
+        assert status == 200 and "0 of 2 joined" in fragment
+        assert fragment.count("Open VM") == 2 and fragment.count("Copy code") == 1
 
         for sname, box_id in (("MBX-A", "box-ma"), ("MBX-B", "box-mb")):
             priv, pub = signing.keypair()
@@ -686,6 +714,11 @@ def test_multibox_competition_http(tmp_path):
                                          base64.b64encode(sig).decode(),
                                      "X-HUITZILOPOCHTLI-Box": box_id})
             if sname == "MBX-A":
+                assert status == 200, body
+                page_status, fragment = _http(
+                    "GET", base + "/c/mbx-comp/me?frag=player-boxes", headers={"Cookie": cookie})
+                assert page_status == 200 and "1 of 2 joined" in fragment
+                assert "Copy code" in fragment
                 xbody = {"join_code": code, "box_id": "box-x",
                          "public_key": base64.b64encode(pub).decode(),
                          "agent_version": AGENT_VERSION,
@@ -730,12 +763,9 @@ def test_multibox_competition_http(tmp_path):
         assert '"boxes"' in rows[1], "multi rows carry the per-box breakdown"
 
         _Workshop.vms = [
-            {"vmid": 911, "pool": "PROV1",
-             "student_id": "huitz-ranked-mbx-comp-mbx-a-1",
-             "claimed": True, "expired": False},
-            {"vmid": 912, "pool": "PROV2",
-             "student_id": "huitz-ranked-mbx-comp-mbx-b-1",
-             "claimed": True, "expired": False},
+            {"vmid": vmid, "pool": pool["code"], "student_id": pool["name"] + "-1",
+             "claimed": True, "expired": False}
+            for vmid, pool in enumerate(_Workshop.pools, 911)
         ]
         status, body = _http(
             "POST", base + f"/admin/api/competitions/{comp['id']}/end",
@@ -846,7 +876,7 @@ def test_team_link_and_roster_http(tmp_path):
         status, _b, hdrs = _http_req(
             port, "GET", f"/c/team-http/team/{player['team_token_plain']}",
             headers={"Cookie": mate_cookie})
-        assert status == 303 and hdrs.get("Location") == "/"
+        assert status == 303 and hdrs.get("Location") == "/c/team-http/me"
         status, page = _http(
             "GET", base + f"/c/team-http/team/{player['team_token_plain']}")
         assert status == 200 and "Join the team" in page
@@ -897,8 +927,10 @@ def test_team_link_and_roster_http(tmp_path):
             headers={"Cookie": cookie,
                      "Content-Type": "application/x-www-form-urlencoded"})
         assert status == 303
-        status, page = _http("GET", base + "/", headers={"Cookie": mate_cookie})
-        assert "Grace H." not in page and "Bob" in page
+        status, _ = _http("GET", base + "/c/team-http/me", headers={"Cookie": mate_cookie})
+        assert status == 404
+        status, page = _http("GET", base + "/c/team-http/me", headers={"Cookie": cookie})
+        assert status == 200 and "Grace H." not in page and "Bob" in page
 
         status, _b, _h = _http_req(
             port, "POST", "/c/team-http/team",
@@ -1079,7 +1111,7 @@ def test_leaderboard_visibility_toggle(tmp_path):
 
         status, page = _http("GET", base + "/")
         assert status == 200
-        assert 'id="home" data-poll=' in page
+        assert 'id="home"' in page and 'data-live="score"' in page
     finally:
         proc.terminate()
         try:
@@ -1140,9 +1172,9 @@ def test_extend_overtime(tmp_path):
                              {}, auth)
         assert status in (200, 303), body
 
-        status, _page = _http("POST", base + "/c/ot-comp/join",
-                              urllib.parse.urlencode({"name": "Ada"}), form)
-        assert status in (200, 303)
+        status, _page, headers = _http_req(
+            port, "POST", "/c/ot-comp/join", urllib.parse.urlencode({"name": "Ada"}), form)
+        assert status == 303 and headers["Location"] == "/c/ot-comp/me"
         player = _wait_db(db, "SELECT * FROM players WHERE display_name=?",
                           ("Ada",), "claim_expires_at")
         priv, pub = signing.keypair()
@@ -1184,7 +1216,7 @@ def test_extend_overtime(tmp_path):
         lead = json.loads(body)["leaderboard"][0]
         assert 900 < lead["remaining_s"] <= 4500
 
-        _Workshop.vms = [{"vmid": 352, "student_id": "huitz-ranked-ot-comp-1",
+        _Workshop.vms = [{"vmid": 352, "student_id": _Workshop.pools[0]["name"] + "-1",
                           "pool": "PROV1", "claimed": True, "expired": False,
                           "os": "Linux", "expires_at": row["ends_at"] - 300}]
         conn = sqlite3.connect(db)

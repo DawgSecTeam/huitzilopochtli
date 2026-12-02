@@ -86,6 +86,52 @@ class CompetitionsMixin:
             ).fetchone()
         return None if row is None else (row["pool_code"], row["pool_name"])
 
+    @staticmethod
+    def _pool_row_dict(row) -> dict:
+        spec = None
+        raw_spec = row["pool_spec_json"]
+        if raw_spec:
+            try:
+                parsed = json.loads(raw_spec)
+                if isinstance(parsed, dict) and parsed:
+                    spec = parsed
+            except (ValueError, TypeError):
+                spec = None
+        return {
+            "scenario_name": row["scenario_name"],
+            "pool_code": row["pool_code"],
+            "pool_name": row["pool_name"],
+            "pinned_at": row["pinned_at"],
+            "pool_spec": spec,
+            "owned": bool(row["owned"]) if row["owned"] is not None else True,
+        }
+
+    def get_competition_pool_row(self, comp_id: str,
+                                 scenario_name: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT scenario_name, pool_code, pool_name, pinned_at, "
+                "pool_spec_json, owned FROM competition_pools "
+                "WHERE competition_id = ? AND scenario_name = ?",
+                (comp_id, scenario_name),
+            ).fetchone()
+        return None if row is None else self._pool_row_dict(row)
+
+    def list_competition_pool_rows(self, comp_id: str) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT cp.scenario_name, cp.pool_code, cp.pool_name, "
+                "cp.pinned_at, cp.pool_spec_json, cp.owned "
+                "FROM competition_pools cp "
+                "LEFT JOIN competition_scenarios cs "
+                "ON cs.competition_id = cp.competition_id "
+                "AND cs.scenario_name = cp.scenario_name "
+                "WHERE cp.competition_id = ? "
+                "ORDER BY COALESCE(cs.position, 0) ASC, cp.scenario_name ASC",
+                (comp_id,),
+            ).fetchall()
+        return [self._pool_row_dict(r) for r in rows]
+
     def list_competition_pools(self, comp_id: str) -> list:
         with self._lock:
             rows = self._conn.execute(
@@ -102,18 +148,20 @@ class CompetitionsMixin:
 
     def pin_competition_pool(self, comp_id: str, scenario_name: str,
                              pool_code: Optional[str], pool_name: Optional[str],
-                             now: Optional[float] = None) -> None:
+                             now: Optional[float] = None,
+                             owned: bool = True) -> None:
         """Pin (or clear) one lineup entry's pool; the competition-level mirror
-        follows the position-0 pin."""
+        follows the position-0 pin. Preserves any stored pool_spec_json override."""
         now = time.time() if now is None else now
+        owned_int = 1 if owned else 0
         with self._lock:
             self._conn.execute(
                 "INSERT INTO competition_pools (competition_id, scenario_name, "
-                "pool_code, pool_name, pinned_at) VALUES (?, ?, ?, ?, ?) "
+                "pool_code, pool_name, pinned_at, owned) VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(competition_id, scenario_name) DO UPDATE SET "
                 "pool_code = excluded.pool_code, pool_name = excluded.pool_name, "
-                "pinned_at = excluded.pinned_at",
-                (comp_id, scenario_name, pool_code, pool_name, now))
+                "pinned_at = excluded.pinned_at, owned = excluded.owned",
+                (comp_id, scenario_name, pool_code, pool_name, now, owned_int))
             pos = self._conn.execute(
                 "SELECT position FROM competition_scenarios WHERE competition_id = ? "
                 "AND scenario_name = ?", (comp_id, scenario_name)).fetchone()
@@ -123,6 +171,119 @@ class CompetitionsMixin:
                     "workshop_pool_name = ? WHERE id = ?",
                     (pool_code, pool_name, comp_id))
             self._commit()
+
+    def set_competition_pool_spec(self, comp_id: str, scenario_name: str,
+                                  spec: Optional[dict]) -> None:
+        """Store or clear a per-competition pool provisioning override without
+        disturbing any active pool pin."""
+        raw = json.dumps(spec) if spec else None
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO competition_pools (competition_id, scenario_name, "
+                "pool_spec_json) VALUES (?, ?, ?) "
+                "ON CONFLICT(competition_id, scenario_name) DO UPDATE SET "
+                "pool_spec_json = excluded.pool_spec_json",
+                (comp_id, scenario_name, raw))
+            self._commit()
+
+    def retire_competition_pool(self, comp_id: str, scenario_name: str) -> None:
+        """Keep the old pool discoverable after a live switch or reprovision."""
+        with self.atomic():
+            old = self.get_competition_pool_row(comp_id, scenario_name)
+            comp = self.get_competition(comp_id)
+            if old and (old["pool_code"] or old["pool_name"]):
+                self._conn.execute(
+                    "INSERT INTO retired_competition_pools "
+                    "(competition_id, scenario_name, pool_code, pool_name, pinned_at, owned) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (comp_id, scenario_name, old["pool_code"], old["pool_name"],
+                     old["pinned_at"] or time.time(), int(old["owned"])))
+            elif (comp and comp.scenario_name == scenario_name
+                  and (comp.workshop_pool_code or comp.workshop_pool_name)):
+                self._conn.execute(
+                    "INSERT INTO retired_competition_pools "
+                    "(competition_id, scenario_name, pool_code, pool_name, pinned_at, owned) "
+                    "VALUES (?, ?, ?, ?, ?, 1)",
+                    (comp_id, scenario_name, comp.workshop_pool_code,
+                     comp.workshop_pool_name or f"huitz-ranked-{comp.slug}", comp.created_at))
+            self.pin_competition_pool(comp_id, scenario_name, None, None)
+
+    def retired_competition_pools(self, comp_id: str) -> list:
+        with self._lock:
+            return [dict(row) for row in self._conn.execute(
+                "SELECT * FROM retired_competition_pools WHERE competition_id = ? ORDER BY id",
+                (comp_id,))]
+
+    def forget_retired_pool(self, pool_id: int) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM retired_competition_pools WHERE id = ?", (pool_id,))
+            self._commit()
+
+    def pool_pin_conflict(self, comp_id: str, scenario_name: str, code, name,
+                          *, include_same_entry: bool = False) -> bool:
+        """Detect an ambiguous owner, including pre-upgrade pins and retired pools."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT competition_id, scenario_name, pool_code, pool_name FROM competition_pools "
+                "UNION SELECT competition_id, scenario_name, pool_code, pool_name "
+                "FROM retired_competition_pools "
+                "UNION SELECT id, scenario_name, workshop_pool_code, workshop_pool_name "
+                "FROM competitions WHERE workshop_pool_code IS NOT NULL"
+            )
+            return any(
+                (include_same_entry or (r["competition_id"], r["scenario_name"]) != (
+                    comp_id, scenario_name))
+                and ((code and r["pool_code"] == code) or (name and r["pool_name"] == name))
+                for r in rows)
+
+    def queue_workshop_release(self, comp_id: str, uid: str) -> None:
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO workshop_releases VALUES (?, ?)",
+                               (uid, comp_id))
+            self._commit()
+
+    def queued_workshop_releases(self, comp_id: str) -> list:
+        with self._lock:
+            return [row["uid"] for row in self._conn.execute(
+                "SELECT uid FROM workshop_releases WHERE competition_id = ?", (comp_id,))]
+
+    def finish_workshop_release(self, uid: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM workshop_releases WHERE uid = ?", (uid,))
+            self._commit()
+
+    def queue_workshop_ticket(self, comp_id: str, ticket: str) -> None:
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO workshop_tickets_to_release VALUES (?, ?)",
+                               (ticket, comp_id))
+            self._commit()
+
+    def queued_workshop_tickets(self, comp_id: str) -> list:
+        with self._lock:
+            return [row["ticket"] for row in self._conn.execute(
+                "SELECT ticket FROM workshop_tickets_to_release WHERE competition_id = ?",
+                (comp_id,))]
+
+    def finish_workshop_ticket(self, ticket: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM workshop_tickets_to_release WHERE ticket = ?", (ticket,))
+            self._commit()
+
+    def has_pool_cleanup(self, comp_id: str) -> bool:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM competitions WHERE id = ? AND "
+                "(workshop_pool_code IS NOT NULL OR workshop_pool_name IS NOT NULL) "
+                "UNION ALL SELECT 1 FROM competition_pools WHERE competition_id = ? AND "
+                "(pool_code IS NOT NULL OR pool_name IS NOT NULL) "
+                "UNION ALL SELECT 1 FROM retired_competition_pools WHERE competition_id = ? "
+                "UNION ALL SELECT 1 FROM workshop_releases WHERE competition_id = ? "
+                "UNION ALL SELECT 1 FROM workshop_tickets_to_release WHERE competition_id = ? "
+                "UNION ALL SELECT 1 FROM run_slots WHERE competition_id = ? AND "
+                "(claim_uid IS NOT NULL OR claim_ticket IS NOT NULL) "
+                "UNION ALL SELECT 1 FROM players WHERE competition_id = ? AND "
+                "(claim_uid IS NOT NULL OR claim_ticket IS NOT NULL) LIMIT 1",
+                (comp_id,) * 7).fetchone() is not None
 
     def get_competition(self, comp_id: str) -> Optional[CompetitionRecord]:
         with self._lock:
@@ -226,10 +387,22 @@ class CompetitionsMixin:
         survive); returns False unless the competition is ended."""
         with self.atomic():
             row = self._conn.execute(
-                "SELECT status FROM competitions WHERE id = ?", (comp_id,)
+                "SELECT * FROM competitions WHERE id = ?", (comp_id,)
             ).fetchone()
-            if row is None or row["status"] != "ended":
+            if row is None or row["status"] != "ended" or self.has_pool_cleanup(comp_id):
                 return False
+            archived = dict(row)
+            archived["scenarios"] = self.get_competition_scenarios(comp_id)
+            roster = self.team_members_by_competition(comp_id)
+            teams = [dict(player) for player in self._conn.execute(
+                "SELECT player_id, competition_id, display_name, display_name_norm, "
+                "status, joined_at, started_at, ends_at, finished_at, box_id "
+                "FROM players WHERE competition_id = ?", (comp_id,))]
+            for team in teams:
+                team["members"] = [handle for handle, _ in roster.get(team["player_id"], [])]
+            self._conn.execute(
+                "INSERT INTO competition_archives VALUES (?, ?, ?)",
+                (comp_id, json.dumps(archived), json.dumps(teams)))
             self._conn.execute(
                 "DELETE FROM player_boxes WHERE player_id IN "
                 "(SELECT player_id FROM players WHERE competition_id = ?)",

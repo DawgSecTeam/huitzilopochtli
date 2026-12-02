@@ -131,6 +131,10 @@ class MigrationsMixin:
             ("competitions", (
                 ("max_team_members", "INTEGER NOT NULL DEFAULT 10"),
             )),
+            ("competition_pools", (
+                ("pool_spec_json", "TEXT"),
+                ("owned", "INTEGER NOT NULL DEFAULT 1"),
+            )),
         ):
             cols = self._table_columns(table)
             if not cols:
@@ -198,6 +202,16 @@ class MigrationsMixin:
             "WHERE c.workshop_pool_code IS NOT NULL AND NOT EXISTS "
             "(SELECT 1 FROM competition_pools cp "
             " WHERE cp.competition_id = c.id)"
+        )
+
+        # Earlier multi-box engines mirrored the first bound box alongside
+        # its lineup's primary claim. Restore the true primary VM mirror.
+        self._conn.execute(
+            "UPDATE players AS p SET box_id = ("
+            "SELECT rs.box_id FROM run_slots rs JOIN competitions c ON c.id = rs.competition_id "
+            "WHERE rs.player_id = p.player_id AND rs.scenario_name = c.scenario_name) "
+            "WHERE (SELECT COUNT(*) FROM competition_scenarios cs "
+            "WHERE cs.competition_id = p.competition_id) > 1"
         )
 
         # Free a removed player's name for a future join: the unique index

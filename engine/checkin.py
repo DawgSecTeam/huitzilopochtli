@@ -300,119 +300,88 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
         raise CheckinError(409, "scenario_version does not match the box's enrolled version",
                            last_seq=box.last_seq)
 
-    player = store.get_player_by_box(bundle.box_id)
-    comp = store.get_competition(player.competition_id) if player else None
-    now_for_run = time.time()
-    finished = False
-    run_status = "running"
-    run_ends_at = (competition.effective_run_end(comp, player)
-                   if player is not None else None)
-    if player is not None:
-        finished, run_status = run_state_for(player, comp, now_for_run)
-
     # Load the rubric only after signature verification: an unauthenticated
     # caller must not learn whether a scenario exists or force a JSON parse.
     # The record is keyed by the *enrolled* version, so a v2 upload cannot
     # silently rescore a v1 box.
+    rubric_error = None
     if rubric is None:
         try:
             rubric, event_pool = scenario_mod.load_scenario(
                 store, box.scenario_name, box.scenario_version)
         except scenario_mod.ScenarioNotFound as exc:
-            raise CheckinError(409, str(exc), last_seq=box.last_seq)
+            rubric_error = CheckinError(409, str(exc), last_seq=box.last_seq)
         except scenario_mod.ScenarioError:
-            raise CheckinError(
-                500, "stored scenario record is invalid", last_seq=box.last_seq
-            )
-    if event_pool is None:
-        event_pool = []
+            rubric_error = CheckinError(
+                500, "stored scenario record is invalid", last_seq=box.last_seq)
     forensics_ids = _forensics_check_ids(rubric)
-    # Rubric display titles are the only place real check wording survives
-    # a ranked build; they ride back only for results the box may already
-    # see.
-    titles = {e.check_id: e.display_title for e in rubric.entries if e.display_title}
+    titles = ({e.check_id: e.display_title for e in rubric.entries if e.display_title}
+              if rubric is not None else {})
 
-    if bundle.seq <= box.last_seq:
-        raise CheckinError(409, "replay/stale seq", last_seq=box.last_seq)
-
-    if finished:
-        wall = None
-        with store.atomic():
-            if not store.update_box_seq(bundle.box_id, bundle.seq, bundle.boot_id):
-                fresh = store.get_box(bundle.box_id)
-                last = fresh.last_seq if fresh is not None else box.last_seq
-                raise CheckinError(409, "replay/stale seq", last_seq=last)
-            try:
-                store.save_checkin(
-                    bundle.box_id, bundle.seq, now_for_run,
-                    json.dumps(dataclasses.asdict(bundle), default=str),
-                )
-            except sqlite3.IntegrityError:
-                fresh = store.get_box(bundle.box_id)
-                last = fresh.last_seq if fresh is not None else box.last_seq
-                raise CheckinError(409, "replay/stale seq", last_seq=last)
-            if (player is not None and run_status in ("finished", "ended")
-                    and player.status == "running"):
-                store.update_player(player.player_id, status="finished",
-                                    finished_at=now_for_run)
-                player = store.get_player(player.player_id)
-            if player is not None and run_status == "finished":
-                wall = _run_over_wall_directive(store, bundle.box_id, player,
-                                                now_for_run, comp=comp)
-            issued_directives = [
-                Directive(event_id=d["event_id"], action=d["action"],
-                          params=d["params"])
-                for d in store.get_issued_directives(bundle.box_id)
-            ]
-        frozen = _frozen_score(store, bundle.box_id, box.scenario_name,
-                               box.scenario_version, now_for_run,
-                               forensics_ids=forensics_ids, titles=titles)
-        rank, rank_total = competition.rank_for_player(
-            store, comp, player, now_for_run)
-        return CheckinResponse(
-            server_time=now_for_run,
-            score=frozen,
-            directives=[wall] if wall is not None else [],
-            next_checkin_s=max(1, int(next_checkin_s)),
-            last_seq=bundle.seq,
-            issued_directives=issued_directives,
-            run_status=run_status,
-            run_ends_at=run_ends_at,
-            player_name=player.display_name if player is not None else None,
-            competition_name=comp.name if comp is not None else None,
-            rank=rank,
-            rank_total=rank_total,
-            disqualified=(player is not None
-                          and player.status == "disqualified"),
-        )
-
-    # Steps 4-9 are one transaction (§14.2): a failure part-way rolls back
-    # the seq advance, audit row, SLA ledger and adversary log together, so
-    # the agent's retry of this bundle is scored instead of 409-rejected.
     with store.atomic():
         received_at = time.time()
-        if player is not None and player.started_at is not None:
-            t0_to_use = player.started_at
-            store.set_t0_if_unset(bundle.box_id, t0_to_use)
-        else:
-            t0_to_use = store.get_or_set_t0(bundle.box_id, received_at)
+        binding = store.get_player_slot_by_box(bundle.box_id)
+        slot, player = binding if binding else (None, store.get_player_by_box(bundle.box_id))
+        comp_id = box.competition_id or (player.competition_id if player else None)
+        comp = store.get_competition(comp_id) if comp_id else None
+        run_ends_at = competition.effective_run_end(comp, player)
+        finished, run_status = run_state_for(player, comp, received_at)
+        if comp_id and (comp is None or player is None):
+            finished, run_status = True, "ended"
+        released = (slot.box_released_at is not None or slot.status == "releasing"
+                    if slot else player is not None and player.box_released_at is not None)
+        if released and not finished:
+            finished, run_status = True, "ended"
+        if rubric_error is not None and not finished:
+            raise rubric_error
 
         if not store.update_box_seq(bundle.box_id, bundle.seq, bundle.boot_id):
             fresh = store.get_box(bundle.box_id)
             last = fresh.last_seq if fresh is not None else box.last_seq
             raise CheckinError(409, "replay/stale seq", last_seq=last)
-
         try:
             store.save_checkin(
-                bundle.box_id,
-                bundle.seq,
-                received_at,
+                bundle.box_id, bundle.seq, received_at,
                 json.dumps(dataclasses.asdict(bundle), default=str),
             )
         except sqlite3.IntegrityError:
             fresh = store.get_box(bundle.box_id)
             last = fresh.last_seq if fresh is not None else box.last_seq
             raise CheckinError(409, "replay/stale seq", last_seq=last)
+
+        if finished:
+            wall = None
+            if player is not None and player.status == "running" and not released:
+                store.update_player(player.player_id, status="finished",
+                                    finished_at=received_at)
+                player = store.get_player(player.player_id)
+            if player is not None and run_status == "finished":
+                wall = _run_over_wall_directive(store, bundle.box_id, player,
+                                                received_at, comp=comp)
+            directives = [
+                Directive(event_id=d["event_id"], action=d["action"], params=d["params"])
+                for d in store.get_issued_directives(bundle.box_id)
+            ]
+            frozen = _frozen_score(store, bundle.box_id, box.scenario_name,
+                                   box.scenario_version, received_at,
+                                   forensics_ids=forensics_ids, titles=titles)
+            rank, rank_total = competition.rank_for_player(store, comp, player, received_at)
+            return CheckinResponse(
+                server_time=received_at, score=frozen,
+                directives=[wall] if wall is not None else [],
+                next_checkin_s=max(1, int(next_checkin_s)), last_seq=bundle.seq,
+                issued_directives=directives, run_status=run_status,
+                run_ends_at=run_ends_at, rank=rank, rank_total=rank_total,
+                player_name=player.display_name if player is not None else None,
+                competition_name=comp.name if comp is not None else None,
+                disqualified=player is not None and player.status == "disqualified",
+            )
+
+        if player is not None and player.started_at is not None:
+            t0_to_use = player.started_at
+            store.set_t0_if_unset(bundle.box_id, t0_to_use)
+        else:
+            t0_to_use = store.get_or_set_t0(bundle.box_id, received_at)
 
         # The evaluator's total mixes hardening and forensics; separate them so
         # total = hardening + forensics + SLA (§11.4).
@@ -427,7 +396,7 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
         # Run the scheduler before the SLA ledger so a directive issued by
         # THIS check-in can dock the mapped SLA immediately (§12.1).
         directives = adversary_oracle.due_directives(
-            store, bundle.box_id, server_secret, event_pool, t0_to_use, received_at
+            store, bundle.box_id, server_secret, event_pool or [], t0_to_use, received_at
         )
 
         # The engine caused the disruption and knows the outage floor: force
@@ -508,7 +477,7 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
             service_points=sla_accrued_total,
             forensics_points=forensics_total,
             score_json=json.dumps(dataclasses.asdict(score), default=str),
-            ungraded_count=ungraded,
+            ungraded_count=ungraded, updated_at=received_at,
         )
 
     _redact_for_box(score, evidence_by_check_id,

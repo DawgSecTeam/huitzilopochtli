@@ -292,6 +292,8 @@ def test_end_competition_accepts_a_draft_so_its_pool_can_be_cleaned(store):
     ended = store.get_competition(comp.id)
     assert ended.status == "ended" and ended.ended_at is not None
     assert store.end_competition(comp.id) is False
+    assert store.delete_competition(comp.id) is False
+    store.pin_competition_pool(comp.id, comp.scenario_name, None, None)
     assert store.delete_competition(comp.id) is True
 
 

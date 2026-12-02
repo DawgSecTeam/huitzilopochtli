@@ -246,6 +246,9 @@ def test_release_box_destroys_the_run_vm_without_tombstoning(tmp_path):
             "UPDATE players SET box_id='box-gone', status='running', "
             "started_at=?, ends_at=? WHERE player_id=?",
             (now, now + 3600, pid))
+        sconn.execute(
+            "UPDATE run_slots SET box_id='box-gone', status='running', bound_at=? WHERE player_id=?",
+            (now, pid))
         sconn.commit()
         sconn.close()
 
