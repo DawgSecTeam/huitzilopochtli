@@ -57,7 +57,14 @@ keeps an existing `engine.env`, and restarts the unit.
 To upgrade a running engine: build a new tarball, extract to `/tmp`, copy
 `common/` and `engine/` into `/opt/huitzilopochtli/engine/`, copy
 `engine/deploy/` to `/opt/huitzilopochtli/engine/deploy/`, then
-`systemctl restart huitzilopochtli-engine`. The bundle carries a stamped
+`systemctl restart huitzilopochtli-engine`. **The service runs as `huitz`, not
+root, and the tree is read-only to everyone** — a file the tarball happens to
+carry as `0600`/`0400` (a brand-new module straight out of a checkout is the
+usual case) makes the unit fail with `PermissionError: [Errno 13]` on import.
+After copying, `chmod -R u+rwX,go+rX` the copied trees and then `chmod -R a-w`
+to restore the read-only posture, and confirm the new module is world-readable
+before restarting. Check `systemctl is-active` *and* `/health` afterwards: the
+unit reports `activating` while `Restart=on-failure` retries a failed import. The bundle carries a stamped
 `build_info.json` at its root — copy it to `/opt/huitzilopochtli/engine/`
 alongside `common/` so the admin dashboard (`/admin`, `GET /admin/api/build`)
 can report the exact deployed commit. A git-based deploy writes its own
