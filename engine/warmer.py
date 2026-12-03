@@ -5,7 +5,8 @@ import threading
 import time
 from typing import Optional
 
-from engine import competition, pools as _pools_mod, scenario as scenario_mod, workshop
+from engine import (competition, pools as _pools_mod, provision_queue as _pqueue,
+                    scenario as scenario_mod, workshop)
 from engine.pools import (
     DEFAULT_RUNTIME,
     _admin_password,
@@ -113,14 +114,19 @@ def autowarm_tick(store: Store, comp: CompetitionRecord, *,
             snap = workshop.pool_snapshot(base, password, pool_code)
             if snap is None:
                 continue
-            deficit = target - int(snap.get("available") or 0)
+            # Boxes already on their way count against the deficit: without
+            # this, a pre-deploy and the next autowarm tick both ask for the
+            # same boxes and the portal refuses the second call.
+            deficit = (target - int(snap.get("available") or 0)
+                       - _pqueue.DEFAULT_QUEUE.outstanding(comp.id, pool_code))
             if deficit > 0:
                 with _pools_mod.portal_operation(comp.id) as allowed:
                     fresh = store.get_competition(comp.id)
                     if (not allowed or fresh is None or fresh.status != "live"
                             or _pool_pin(store, fresh, s_name, multi)[0] != pool_code):
                         continue
-                    workshop.provision_more(base, password, pool_code, deficit)
+                    _pqueue.DEFAULT_QUEUE.grow(comp.id, base, password,
+                                               pool_code, deficit)
                 store.add_audit("system", "competition_autowarm", comp.id,
                                 details_json=json.dumps(
                                     {"deficit": deficit, "target": target,
@@ -152,12 +158,20 @@ def start_warm(store: Store, comp: CompetitionRecord, count) -> dict:
     if count < 1 or count > WARM_MAX:
         return {"status": "error",
                 "error": f"Box count must be between 1 and {WARM_MAX}."}
+    extended = None
     with _WARM_LOCK:
         _prune_warm_jobs_locked()
         existing = _WARM_JOBS.get(comp.id)
         if existing is not None and existing.get("status") in ("running",
                                                                "queued"):
-            return dict(existing)
+            extended = _extend_warm_job_locked(existing, count)
+    if extended is not None:
+        if extended.get("status") != "error":
+            store.add_audit("admin", "competition_warm_extended", comp.id,
+                            details_json=json.dumps(
+                                {"added": int(count),
+                                 "requested": extended.get("requested")}))
+        return extended
     blocker = predeploy_blocker(store, comp)
     if blocker:
         store.add_audit("system", "competition_warm_blocked", comp.id,
@@ -180,6 +194,25 @@ def start_warm(store: Store, comp: CompetitionRecord, count) -> dict:
         _WARM_JOBS[comp.id] = job
     threading.Thread(target=_warm_worker, name=f"warm-{comp.slug}",
                      args=(store, comp.id, count), daemon=True).start()
+    return dict(job)
+
+
+def _extend_warm_job_locked(job: dict, count: int) -> dict:
+    """Add ``count`` boxes to a running pre-deploy. Caller holds _WARM_LOCK.
+
+    Pressing the button again means "two more", not "cancel and start over":
+    the job's requested total grows, and every pool in the job re-derives its
+    target from it on the next poll. The queue serves the extra boxes in their
+    own right, so they arrive after anything requested in between."""
+    extra = int(job.get("extra") or 0) + int(count)
+    requested = int(job.get("count") or job.get("requested") or 0) + extra
+    if requested > WARM_MAX:
+        return {"status": "error", "requested": requested,
+                "error": f"A competition pre-deploys at most {WARM_MAX} "
+                         f"boxes at a time."}
+    job["extra"] = extra
+    job["requested"] = requested
+    job["count"] = requested
     return dict(job)
 
 
@@ -212,13 +245,28 @@ def _warm_worker(store: Store, comp_id: str, count: int) -> None:
         gate.release()
 
 
+def warm_requested(comp_id: str, base_count: int):
+    """How many boxes this competition's running job currently asks for.
+
+    A second "pre-deploy N" click while the job runs adds to the job's
+    ``extra`` instead of being refused, so the total the card shows (and the
+    target every pool of the job converges on) grows by N."""
+
+    def wanted() -> int:
+        job = _WARM_JOBS.get(comp_id) or {}
+        return int(job.get("extra") or 0) + int(base_count)
+
+    return wanted
+
+
 def warm_boxes(store: Store, comp: CompetitionRecord, count: int, *,
                wait_s: Optional[float] = None) -> dict:
     """Fill every pool of the competition with ``count`` boxes (one pool per
     lineup entry); never raises (status ``ready`` | ``timeout`` | ``error``)."""
     lineup = store.get_competition_scenarios(comp.id)
+    wanted = warm_requested(comp.id, count)
     if not lineup or len(lineup) <= 1:
-        return _warm_one(store, comp, count, wait_s=wait_s)
+        return _warm_one(store, comp, count, wait_s=wait_s, wanted=wanted)
     states: dict = {}
     lock = threading.Lock()
 
@@ -231,7 +279,7 @@ def warm_boxes(store: Store, comp: CompetitionRecord, count: int, *,
         try:
             result = _warm_one(store, comp, count, wait_s=wait_s,
                                scenario_name=name, scenario_version=version,
-                               multi=True, on_progress=progress)
+                               multi=True, on_progress=progress, wanted=wanted)
         except Exception as exc:
             result = {"status": "error", "requested": count,
                       "scenario_name": name, "error": str(exc)[:300]}
@@ -258,7 +306,7 @@ def warm_boxes(store: Store, comp: CompetitionRecord, count: int, *,
         out.update(status="timeout", requested=count,
                    error="not every lineup entry was ready before the deadline")
     else:
-        out.update(status="ready", requested=count)
+        out.update(status="ready", requested=wanted())
     _warm_job_update(comp.id, **out)
     return out
 
@@ -289,7 +337,13 @@ def _warm_one(store: Store, comp: CompetitionRecord, count: int, *,
               scenario_name: Optional[str] = None,
               scenario_version: Optional[int] = None,
               multi: bool = False,
-              on_progress=None) -> dict:
+              on_progress=None,
+              wanted=None) -> dict:
+    """Warm one pool to ``count`` boxes (or to whatever ``wanted()`` says now).
+
+    ``wanted`` is how a second "pre-deploy N" click while this job is running
+    extends the target instead of being refused: the caller bumps the job's
+    requested total and this loop re-reads it on every poll."""
     scenario_name = scenario_name or comp.scenario_name
     scenario_version = (scenario_version if scenario_version is not None
                         else comp.scenario_version)
@@ -329,10 +383,10 @@ def _warm_one(store: Store, comp: CompetitionRecord, count: int, *,
     created = known != pool_code
     started = time.time()
     deadline = started + (WARM_WAIT_S if wait_s is None else max(1.0, wait_s))
-    topup_sent = provisioned
-    next_topup_at = 0.0
     available = total = in_use = 0
     target = None
+    available0 = None
+    total0 = None
     while True:
         current = store.get_competition(comp.id)
         if current is None or current.status == 'ended':
@@ -353,19 +407,32 @@ def _warm_one(store: Store, comp: CompetitionRecord, count: int, *,
         available = int(snap.get("available") or 0)
         total = int(snap.get("total") or 0)
         in_use = int(snap.get("in_use") or 0)
-        if target is None:
-            target = count if created else available + count
+        want = int(wanted() if wanted is not None else count)
+        if available0 is None:
+            available0 = available
+        if total0 is None:
+            total0 = total
+        # A pool this run created had no boxes to start from, so its target is
+        # the requested total; an existing pool grows by the requested amount.
+        target = want if created else available0 + want
+        # Dispatching is measured against the pool's own size, not against
+        # what is currently claimable: a clone landing raises ``total`` even
+        # when a player claims it a second later, so a busy pool cannot look
+        # like it still needs boxes it already has.
+        target_total = total0 + want
         state = {"status": "running", "scenario_name": scenario_name,
                  "pool_code": pool_code, "available": available,
-                 "total": total, "in_use": in_use, "target": target}
+                 "total": total, "in_use": in_use, "target": target,
+                 "requested": want}
         if on_progress is not None:
             on_progress(state)
         else:
             _warm_job_update(comp.id, pool_code=pool_code,
                              available=available, total=total,
-                             in_use=in_use, target=target)
+                             in_use=in_use, target=target,
+                             requested=want)
         if available >= target:
-            return {"status": "ready", "requested": count,
+            return {"status": "ready", "requested": want,
                     "scenario_name": scenario_name, "pool_name": pool_name,
                     "pool_code": pool_code, "available": available,
                     "total": total, "in_use": in_use, "target": target,
@@ -378,25 +445,21 @@ def _warm_one(store: Store, comp: CompetitionRecord, count: int, *,
                     "target": target, "waited_s": round(now - started, 1),
                     "error": (f"only {available} of {target} boxes were ready "
                               f"after {int(now - started)} s")}
-        if not topup_sent and now >= next_topup_at:
-            try:
-                with _pools_mod.portal_operation(comp.id) as allowed:
-                    current = store.get_competition(comp.id)
-                    if (not allowed or current is None or current.status == "ended"
-                            or _pool_pin(store, current, scenario_name, multi)[0] != pool_code):
-                        return {"status": "error", "scenario_name": scenario_name,
-                                "error": "the competition pool is no longer active"}
-                    workshop.provision_more(base, password, pool_code, max(0, target - available))
-                topup_sent = True
-            except workshop.WorkshopError as exc:
-                if "already running" in str(exc).lower():
-                    next_topup_at = now + 15.0
-                else:
-                    return {"status": "error", "requested": count,
-                            "scenario_name": scenario_name,
-                            "pool_code": pool_code, "available": available,
-                            "total": total, "in_use": in_use,
-                            "error": str(exc)}
+        # Ask for what is missing and not already on its way. Repeating this
+        # every poll is what makes a second click additive, and asking the
+        # queue (never the portal directly) is what keeps the engine from
+        # walking into "a provision job is already running".
+        shortfall = (target_total - total
+                     - _pqueue.DEFAULT_QUEUE.outstanding(comp.id, pool_code))
+        if shortfall > 0:
+            with _pools_mod.portal_operation(comp.id) as allowed:
+                current = store.get_competition(comp.id)
+                if (not allowed or current is None or current.status == "ended"
+                        or _pool_pin(store, current, scenario_name, multi)[0] != pool_code):
+                    return {"status": "error", "scenario_name": scenario_name,
+                            "error": "the competition pool is no longer active"}
+                _pqueue.DEFAULT_QUEUE.grow(comp.id, base, password,
+                                           pool_code, shortfall)
         time.sleep(3.0)
 
 

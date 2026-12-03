@@ -9,7 +9,8 @@ import time
 import uuid
 from typing import Optional
 
-from engine import competition, scenario as scenario_mod, workshop
+from engine import (competition, provision_queue as _pqueue,
+                    scenario as scenario_mod, workshop)
 from engine.store import CompetitionRecord, Store
 
 
@@ -436,8 +437,12 @@ def _ensure_pool_locked(store: Store, comp: CompetitionRecord,
                 return None, f"workshop pool {code} clones template {template}, expected {spec.get('template_vm_id')}", False
             source = "reused"
         else:
-            result = workshop.provision_pool(base, password, comp.slug, spec, pool_name=name)
-            code, source = result["pool_code"], "provisioned"
+            # Creating a pool *is* a provisioning request: it clones the
+            # scenario's whole ``vm_count``. It goes through the queue like any
+            # other, so a fresh pool cannot jump the global VM budget.
+            code = _pqueue.DEFAULT_QUEUE.create(comp.id, base, password,
+                                                comp.slug, spec, name)
+            source = "provisioned"
         with store.atomic():
             if store.pool_pin_conflict(comp.id, scenario_name, code, name):
                 return None, f"workshop pool {code} is reserved by another lineup entry", False

@@ -390,7 +390,19 @@ does with it:
   next poll once the scenario or the engine's pools file is fixed. A pin whose
   pool the portal no longer lists is not a dead end: the next pre-deploy or
   join re-clones one from the scenario's template (audit
-  `competition_pool_stale`).
+  `competition_pool_stale`). Pressing the button again while a pre-deploy is
+  running means **more boxes**, not a restart: the card's count grows (2 then
+  2 shows 4 heating) and the extra pair is served in its own turn.
+- **One global deployment ceiling.** Whatever the number of live competitions,
+  the engine asks the portal for at most 20 boxes at a time
+  (`HUITZILOPOCHTLI_MAX_DEPLOY_VMS`) — clones requested and not yet ready,
+  summed over every pool. Everything above that waits its turn, in the order
+  the requests were made, and is invisible to admins: the card keeps counting
+  boxes that will arrive, without a queue to watch. The portal itself runs one
+  provision job at a time, so this also removes the "a provision job is
+  already running" failures from the engine's log. Nothing about the queue
+  survives a restart, and nothing needs to: a live competition's deficit is
+  re-derived from the portal's live counts on the next tick.
 - **Seat sizing.** `vm_count` is the pool's pre-provisioned size. A claim that
   finds every seat spoken waits in `invited` (retry tickets) until one frees —
   a player leaving, a run clock expiring with its post-run access window, or

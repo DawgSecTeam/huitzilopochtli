@@ -145,3 +145,23 @@ def test_portal_error_is_swallowed(store, monkeypatch):
 
     monkeypatch.setattr(claims.workshop, "pool_snapshot", _fail)
     assert claims.autowarm_tick(store, _live_comp(store)) == 0
+
+
+def test_a_second_predeploy_click_adds_to_the_running_job(store):
+    """Pressing "pre-deploy 2" twice means two more boxes, so the card shows
+    four heating -- not a refusal, and not a silent no-op. The extra pair is
+    its own request, served by the provision queue in its turn."""
+    from engine import warmer
+
+    comp = _live_comp(store)
+    warmer._WARM_JOBS[comp.id] = {"status": "running", "requested": 2,
+                                  "count": 2}
+    try:
+        out = warmer.start_warm(store, comp, 2)
+        assert out["status"] == "running"
+        assert out["requested"] == 4
+        assert warmer.warm_requested(comp.id, 2)() == 4
+        actions = [a.action for a in store.list_audit()]
+        assert "competition_warm_extended" in actions
+    finally:
+        warmer._WARM_JOBS.pop(comp.id, None)
