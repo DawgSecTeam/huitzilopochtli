@@ -124,6 +124,10 @@ transient up/down banner. Notes:
   is audible at the VM console; a VNC session (x11vnc) does **not**
   carry audio -- remote users get the visual notification + banner only.
   That is a limit of the delivery protocol, not a bug.
+- On **Windows** the agent runs as a SYSTEM task in session 0, which has no
+  audio endpoint and no shell: the chime and toast are skipped rather than
+  attempted, so there is nothing to hear or fix there. `report.html` carries
+  the same change banner either way.
 - Set `"notifications": false` in `agent_config.json` to silence the
   sound/toast (the report banner is unaffected).
 
@@ -219,7 +223,10 @@ details.
 
    (For ranked mode: `"mode": "ranked"`, `"rubric_path": null`,
    `"identity_path": "/opt/.huitzilopochtli/identity.json"`, and a real
-   `checkin_interval_s`.)
+   `checkin_interval_s`.) `boxbuilder` also writes `"engine_url"` into the
+   ranked config so the joiner has an address before the manifest is read;
+   the agent takes the **signed manifest's** `engine_url` as authoritative and
+   ignores the key silently, so its presence is not a misconfiguration.
 
    `authoring_public_key_path` is **required**: if omitted, the agent
    refuses to run (fails closed). Development fixtures may opt out with
@@ -277,6 +284,17 @@ details.
      The task script also
      needs the agent run once by hand after placement or the first grade
      waits for the next 5-minute tick.
+     A SYSTEM task discards its console, and in ranked mode the task never
+     returns from the agent call at all (the check-in loop is long-lived), so
+     the task script appends the agent's output to
+     `C:\ProgramData\huitzilopochtli\agent.log` (capped at 2 MB, one
+     `.1` rotation). That file is the record a bound-but-not-scoring box is
+     diagnosed from: `collection took Ns`, enrollment retries, the plain-HTTP
+     notice. Ranked runs also stay `Status: Running` with last result
+     `0x41301` for their whole life -- that is the instance a long-lived loop
+     leaves behind, not a stalled run. A loop that never confirms a check-in
+     within 15 minutes exits instead of sitting there, which is what lets the
+     next 5-minute trigger start a clean one.
 
 5. Export the configured VM as `.ova`/`.qcow2` for distribution (§17).
 

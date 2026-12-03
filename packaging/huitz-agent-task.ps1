@@ -1,6 +1,8 @@
 ﻿# Huitzilopochtli agent task action (Windows), §17. Run each 5-minute cycle by
 # the HuitzilopochtliAgent task: grade once, mirror the report into Public
 # Documents — the Windows analog of the service's ExecStart + sync-report.sh.
+# The agent's own output is appended to agent.log in the install dir (capped at
+# 2 MB, one rotation) because a SYSTEM task discards its console.
 
 $ErrorActionPreference = 'Continue'
 $dir = 'C:\ProgramData\huitzilopochtli'
@@ -18,9 +20,35 @@ foreach ($cand in @((Get-Command python -ErrorAction SilentlyContinue).Source,
     }
 }
 if ($pyExe) {
-    & $pyExe (Join-Path $dir 'agent.pyz') $config
+    $exe = $pyExe
+    $exeArgs = @((Join-Path $dir 'agent.pyz'), $config)
 } else {
-    & py -3 (Join-Path $dir 'agent.pyz') $config
+    $exe = 'py'
+    $exeArgs = @('-3', (Join-Path $dir 'agent.pyz'), $config)
+}
+
+# A SYSTEM task's console output goes nowhere, and in ranked mode this script
+# never gets past the agent call (the check-in loop is long-lived) -- so the
+# post-run mirror below is the honor path only. Append the agent's output to a
+# capped log instead: it is the only record of what a stalled box was doing.
+$log = Join-Path $dir 'agent.log'
+$logOk = $false
+try {
+    if ((Test-Path -LiteralPath $log) -and
+        (Get-Item -LiteralPath $log).Length -gt 2MB) {
+        Move-Item -Force -LiteralPath $log -Destination "$log.1"
+    }
+    "[$(Get-Date -Format o)] agent start" |
+        Out-File -Append -Encoding utf8 -LiteralPath $log
+    $logOk = $true
+} catch {
+    # An unwritable log must never cost us the run itself.
+}
+
+if ($logOk) {
+    & $exe @exeArgs *>> $log
+} else {
+    & $exe @exeArgs
 }
 
 $report = Join-Path $dir 'report.html'

@@ -98,7 +98,10 @@ CREATE TABLE IF NOT EXISTS competitions (
     max_team_members INTEGER NOT NULL DEFAULT 10,
     duration_s INTEGER NOT NULL,
     workshop_pool_code TEXT,
-    -- The portal pool name this competition provisioned ("huitz-ranked-<slug>").
+    -- The portal pool name this competition's entry provisioned. A pool the
+    -- engine creates is named huitz-ranked-<competition-id>-<lineup-entry-id>
+    -- (engine/pools.py:managed_pool_name); the legacy huitz-ranked-<slug>
+    -- form survives only when the engine adopts an operator-created pool.
     -- Stored rather than derived so teardown ownership survives a slug change
     -- and a sibling slug (demo vs demo-2) can never match by prefix.
     workshop_pool_name TEXT,
@@ -229,8 +232,10 @@ CREATE INDEX IF NOT EXISTS idx_run_slots_box ON run_slots(box_id);
 CREATE INDEX IF NOT EXISTS idx_run_slots_comp ON run_slots(competition_id);
 
 -- Per-scenario pool pins. The pool NAME keeps the exact full stored string
--- as its teardown anchor (one pool per competition-scenario; the legacy
--- huitz-ranked-<slug> name is unchanged whenever there is only one entry).
+-- as its teardown anchor (one pool per competition-scenario). The name is
+-- whatever the pin was created with: managed pools are named
+-- huitz-ranked-<competition-id>-<lineup-entry-id>, and the legacy
+-- huitz-ranked-<slug> form appears only on an adopted operator pool.
 CREATE TABLE IF NOT EXISTS competition_pools (
     competition_id TEXT NOT NULL,
     scenario_name TEXT NOT NULL,

@@ -217,3 +217,122 @@ details.fold.danger-fold>summary{color:var(--danger)}
 .meter{border:1px solid CanvasText}
 .meter i{background:Highlight}
 }
+
+/* Admin console */
+.admin-ui{--admin-radius:8px;--admin-pad:clamp(12px,2.2vw,24px);--control:40px}
+.admin-ui main.wrap{gap:var(--s5);padding-top:var(--s6)}
+.admin-ui .ph h1{font-size:clamp(1.65rem,4vw,2.3rem);line-height:1.15;overflow-wrap:anywhere}
+.admin-ui .ph .meta{margin-top:var(--s2);overflow-wrap:anywhere}
+.admin-ui .ph .actions{flex-shrink:1}
+.admin-ui .crumbs a{padding:0;letter-spacing:0;text-transform:none;font-size:inherit}
+.admin-ui .crumbs a:hover{text-decoration:underline}
+.admin-ui .card,.admin-ui .admin-list,.admin-ui .admin-filter,.admin-ui .danger-zone{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--admin-radius);min-width:0
+}
+.admin-ui .card,.admin-ui .danger-zone{padding:var(--admin-pad)}
+.admin-ui .card-head{flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s4)}
+.admin-ui h2,.admin-ui .card-head h2,.admin-ui legend{font-size:1.18rem}
+.admin-ui h3{font-size:1rem;margin:0;overflow-wrap:anywhere}
+.admin-ui .stack>p{margin:0}
+.admin-ui .btn,.admin-ui input,.admin-ui select,.login-page input,.login-page .btn{border-radius:4px}
+.admin-ui .btn:not(.sm):not(.xs),.login-page .btn,.login-page input{min-height:40px;height:auto}
+.admin-ui .btn{max-width:100%;text-align:center}
+.admin-ui .btn.sm{height:32px}
+.admin-ui input,.admin-ui select{min-width:0}
+.admin-ui label,.admin-ui .help{overflow-wrap:anywhere}
+.admin-ui .empty-state,.admin-ui .callout{border-radius:var(--admin-radius)}
+.admin-ui .tabs{margin:0;gap:var(--s2) var(--s3);flex-wrap:wrap;overflow:visible}
+.admin-ui .tabs a{border-radius:4px 4px 0 0;font-size:.88rem;letter-spacing:0;text-transform:none;padding:var(--s3)}
+.admin-ui .tabs a[aria-current]{background:var(--accent-fill);color:var(--accent-text);box-shadow:none}
+.admin-ui .stats{border-radius:var(--admin-radius);overflow:hidden;grid-template-columns:repeat(3,minmax(0,1fr))}
+.admin-ui .stat{flex-direction:column;align-items:flex-start;gap:var(--s1);padding:var(--s3) var(--admin-pad)}
+.admin-ui .stat-value{font-size:1.45rem;overflow-wrap:anywhere}
+.admin-ui .stat-sub{font-size:.84rem}
+.admin-stack{display:grid;gap:var(--s4);min-width:0;align-content:start}
+.admin-overview-grid,.admin-config-grid{display:grid;gap:var(--s4);align-items:start}
+.admin-overview-grid{grid-template-columns:minmax(0,1fr) minmax(0,1.85fr)}
+.admin-config-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.admin-copy-field{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);background:var(--bg);
+  border:1px solid var(--line-2);border-radius:4px;padding:var(--s1) var(--s2)}
+.admin-copy-field code{background:none;padding:0;min-width:0}
+.admin-copy-field .btn{flex:none}
+.admin-inline-form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:var(--s2)}
+.admin-inline-form form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:var(--s2);min-width:0}
+.admin-end-row{border-top:1px solid var(--line);padding-top:var(--s3)}
+.admin-ui .danger-zone{border-left:3px solid var(--danger)}
+.admin-list>.card-head{justify-content:flex-start;margin:0;padding:var(--s3) var(--admin-pad);border-bottom:1px solid var(--line)}
+.admin-list>.card-head>.btn:last-child{margin-left:auto}
+.admin-ui .admin-list-live{border-top:2px solid var(--ok)}
+.admin-ui .admin-list-draft{border-top:2px solid var(--warn)}
+.admin-count{font-size:.8rem;font-variant-numeric:tabular-nums;color:var(--muted);
+  border-radius:20px;padding:0 var(--s2);background:var(--surface-2)}
+.admin-list .table-wrap{margin:0}
+.admin-list th:first-child,.admin-list td:first-child{padding-left:var(--admin-pad)}
+.admin-list th:last-child,.admin-list td:last-child{padding-right:var(--admin-pad)}
+.admin-list td{padding-block:var(--s3);overflow-wrap:anywhere}
+.admin-list .admin-identity{min-width:10rem}
+.admin-list .admin-identity>a{font-weight:700;color:var(--ink);text-decoration:underline;text-decoration-color:var(--line-2);text-underline-offset:3px}
+.admin-list .admin-identity>a:hover{color:var(--accent-text);text-decoration-color:currentColor}
+.admin-list .fullflag,.team-claim-error{color:var(--warn);margin-top:var(--s1);font-size:.8rem;letter-spacing:0;text-transform:none}
+.admin-cell-stack{display:grid}
+.admin-list .audit-table td{vertical-align:top}
+.audit-table td:nth-child(2){white-space:nowrap}
+.audit-table th:last-child{width:32%}
+.audit-detail{font-size:.82rem;min-width:0}
+.audit-detail summary,.admin-disclosure summary{cursor:pointer;color:var(--accent-text)}
+.audit-detail pre{max-width:36rem;margin:var(--s2) 0 0;padding:var(--s2);white-space:pre-wrap}
+.admin-filter{padding:var(--s3) var(--admin-pad);gap:var(--s3)}
+.audit-filter-competition{width:min(100%,22rem);flex:0 1 auto}
+.admin-ui .new-competition-form{margin-top:var(--s5)}
+.new-competition-rules{padding:var(--admin-pad);border:1px solid var(--line);border-radius:var(--admin-radius);background:var(--surface)}
+.new-competition-form .opt-list{border-radius:4px}
+.new-competition-form .opt:has(input:checked){background:var(--accent-fill)}
+.new-competition-form .form-bar{z-index:1}
+.admin-predeploy{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--s4);flex-wrap:wrap}
+.admin-predeploy .stack{gap:var(--s2);flex:1 1 17rem}
+.admin-predeploy .warm-form{align-self:center}
+.pool-entry+.pool-entry{border-top:1px solid var(--line);padding-top:var(--s4);margin-top:var(--s4)}
+.pool-entry .facts{grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))}
+.pool-entry .fact-value{overflow-wrap:anywhere}
+.pool-config-fields{grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))}
+.admin-disclosure{min-width:0;border:1px solid var(--line);border-radius:4px;padding:var(--s2) var(--s3);background:var(--bg)}
+.admin-disclosure summary{font-weight:700;font-size:.88rem}
+.admin-disclosure[open] summary{margin-bottom:var(--s3)}
+.admin-disclosure .table-wrap{margin:0}
+.admin-ui .tag{display:inline-flex;border-radius:4px;padding:2px 6px;background:var(--surface-2);color:var(--muted);font-size:.75rem;font-weight:700}
+.admin-ui .tag.live,.admin-ui .tag.ok{background:var(--ok-bg);color:var(--ok)}
+.admin-ui .tag.warn{background:var(--warn-bg);color:var(--warn)}
+.admin-ui .tag.danger{background:var(--danger-bg);color:var(--danger)}
+.admin-ui .menu{border-radius:4px;box-shadow:0 8px 24px #0003;max-height:calc(100dvh - 16px);overflow:auto}
+.admin-ui .menu .btn{min-height:32px;flex:none}
+.admin-ui .menu form .btn{flex:1}
+.login-page{gap:var(--s5);border-radius:8px;border-top:3px solid var(--accent-text);
+  padding:clamp(20px,5vw,40px);box-shadow:0 12px 32px #0002}
+.login-page h1{margin-bottom:var(--s2)}
+.login-page .btn{margin-top:var(--s1)}
+@media(max-width:960px){
+  .admin-overview-grid{grid-template-columns:1fr}
+  .admin-overview-grid>.admin-stack:has(>section+section){grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:720px){
+  .admin-ui main.wrap{padding:var(--s4) var(--s4) var(--s6);gap:var(--s4)}
+  .admin-ui .top{position:static}
+  .admin-ui .top .wrap{position:relative;padding-block:var(--s2)}
+  .admin-ui .top nav{flex-wrap:wrap;gap:var(--s1) var(--s3);overflow:visible}
+  .admin-ui .top .icon-btn{position:absolute;top:0;right:var(--s3)}
+  .admin-ui .tabs{gap:0 var(--s2)}
+  .admin-ui .tabs a{padding:var(--s2) var(--s1);font-size:.83rem}
+  .admin-ui .stat-label{font-size:.66rem}
+  .admin-ui .stat-value{font-size:1.1rem}
+  .admin-config-grid,.admin-overview-grid>.admin-stack:has(>section+section){grid-template-columns:1fr}
+  .admin-list .table-wrap{padding:var(--s2)}
+  .admin-list tr{margin:0 0 var(--s2)}
+  .admin-list tr:last-child{margin-bottom:0}
+  .admin-list .admin-identity{display:block;padding-block:var(--s2);background:var(--surface-2)}
+  .admin-list td{align-items:flex-start;min-width:0;text-align:start}
+  .admin-list td[data-th=""] .menu-wrap{margin-left:auto}
+  .admin-list td[data-th="Detail"]{flex-wrap:wrap}
+  .audit-table td:nth-child(2){white-space:normal}
+  .audit-detail{width:100%}
+  .admin-copy-field{flex-wrap:wrap}
+}

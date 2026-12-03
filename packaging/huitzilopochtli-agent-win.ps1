@@ -18,9 +18,19 @@ $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$taskSc
 
 $action = New-ScheduledTaskAction -Execute $wrapper -Argument $arguments -WorkingDirectory $dir
 $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+# IgnoreNew is deliberate: ranked mode is a long-lived check-in loop, so this
+# task instance stays "Running" (last result 0x41301) for the whole run and a
+# fresh trigger must not stack a second loop on the same identity. The agent's
+# own run lock is the second half of that guard.
+#
+# The three-day execution limit is stated rather than inherited so nobody
+# reads it as a cap on a competition: it is a watchdog. A wedged loop is
+# stopped, and the next 5-minute trigger starts a clean one -- safe because the
+# seq counter and report live on disk, not in the process.
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -StartWhenAvailable -MultipleInstances IgnoreNew
+    -StartWhenAvailable -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit (New-TimeSpan -Days 3)
 
 $startup = New-ScheduledTaskTrigger -AtStartup
 try {

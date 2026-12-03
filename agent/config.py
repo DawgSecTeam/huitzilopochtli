@@ -35,10 +35,16 @@ def load_config(config_path: str) -> AgentConfig:
             )
 
     # Unknown keys are a silent trap: the SIGNED manifest's engine_url is
-    # authoritative, never this config.
+    # authoritative, never this config. ``engine_url`` is the one deliberate
+    # exception -- boxbuilder writes it into every ranked config so the
+    # joiner and the pre-bind path have an address before the manifest is
+    # read (boxbuilder/artifacts.py:agent_config_dict). It stays ignored, but
+    # warning about it on every single run only taught operators to skip the
+    # line that does matter.
     known = {"mode", "manifest_path", "rubric_path", "identity_path",
              "report_path", "checkin_interval_s", "authoring_public_key_path",
-             "enrollment_token", "allow_unsigned_manifest", "notifications"}
+             "enrollment_token", "allow_unsigned_manifest", "notifications",
+             "engine_url"}
     ignored = sorted(set(data) - known)
     if ignored:
         print(f"WARNING: config {config_path!r} carries keys the agent "

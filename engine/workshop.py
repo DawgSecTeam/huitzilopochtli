@@ -107,7 +107,11 @@ def list_pools(base_url: str, admin_password: str, timeout: float = 10.0) -> lis
 
 
 def competition_pool_name(slug: str) -> str:
-    """Deterministic per-competition pool name; also the reuse key."""
+    """The legacy per-competition pool name, and the reuse key for an
+    operator-created pool of that name. The engine names the pools it
+    provisions itself with engine.pools.managed_pool_name, which adds the
+    competition id and lineup-entry id so two live competitions of the same
+    scenario can never share (or steal) each other's pool."""
     return f"huitz-ranked-{slug}"
 
 
@@ -123,8 +127,10 @@ def provision_pool(base_url: str, admin_password: str, slug: str, spec: dict,
                    pool_name: Optional[str] = None) -> dict:
     """POST /api/admin/provision: a dedicated pool for one competition, with
     field names passed through to the portal. The reply carries only the job id;
-    the code is captured by re-listing pools by name. ``pool_name`` overrides the
-    derived ``huitz-ranked-<slug>`` name for a multi-box entry's own pool."""
+    the code is captured by re-listing pools by name. Callers that own the
+    name (the admin pre-deploy and claim paths) pass ``pool_name`` -- the
+    engine's managed name from ``engine.pools.managed_pool_name``; the
+    ``huitz-ranked-<slug>`` default remains for the plain one-pool case."""
     name = pool_name or competition_pool_name(slug)
     missing = [key for key in ("template_vm_id", "template_vm_access_method",
                                "template_vm_username", "template_vm_password")

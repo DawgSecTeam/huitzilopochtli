@@ -404,6 +404,9 @@ def layout(title: str, body: str, *, comp: Optional[CompetitionRecord] = None,
                    f"--accent-dk:{dk};--accent-lt:{lt};"
                    f"--accent-fill-dk:{_rgba(dk, .16)};--accent-fill-lt:{_rgba(lt, .10)}")
     theme_attr = "" if chrome else ' data-theme="dark"'
+    admin_console = admin and current in ("admin", "new", "audit", "styleguide")
+    if admin_console:
+        body_class = f"admin-ui {body_class}".strip()
     noscript = (f'<noscript><meta http-equiv="refresh" content="{int(refresh)}"></noscript>'
                 if refresh else "")
     def _cur(key):
@@ -415,11 +418,10 @@ def layout(title: str, body: str, *, comp: Optional[CompetitionRecord] = None,
     footer = ""
     if chrome:
         skip = '<a class="skip" href="#main">Skip to content</a>'
-        if admin and current in ("admin", "new", "audit"):
+        if admin_console:
             links = (f'<a href="/admin"{_cur("admin")}>Dashboard</a>'
-                     f'<a href="/admin/competitions/new"{_cur("new")}>New competition</a>'
                      f'<a href="/admin/audit"{_cur("audit")}>Audit log</a>'
-                     f'<a href="/"{_cur("home")}>Player site</a>')
+                     '<a href="/">Player site</a>')
         else:
             on_run = current == "run" and comp is not None
             home_url = f"/c/{esc(comp.slug)}/me" if on_run else "/"
@@ -432,10 +434,10 @@ def layout(title: str, body: str, *, comp: Optional[CompetitionRecord] = None,
             f'<nav aria-label="Primary">{links}{logout}{_THEME_TOGGLE}</nav>'
             '</div></header>'
         )
-        if admin and current in ("admin", "new", "audit"):
+        if admin_console:
             footer = ('<footer class="foot"><div class="wrap">'
                       f'{_build_line()}'
-                      '<a class="muted small" href="/admin/styleguide">Styleguide</a>'
+                      f'<a class="muted small" href="/admin/styleguide"{_cur("styleguide")}>Styleguide</a>'
                       '</div></footer>')
     return f"""<!doctype html>
 <html lang="en"{theme_attr}><head>

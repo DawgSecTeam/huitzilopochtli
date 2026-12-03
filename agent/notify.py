@@ -17,6 +17,31 @@ _STATE_FILENAME = "score_state.json"
 _PLAY_TIMEOUT_S = 12.0
 _NOTIFY_TIMEOUT_S = 5.0
 
+#: Cosmetic failures we have already reported in this process. A per-cycle
+#: retry must not turn one missing audio endpoint into a line per score change.
+_WARNED_ONCE: set = set()
+
+
+def _warn_once(key: str, message: str) -> None:
+    if key in _WARNED_ONCE:
+        return
+    _WARNED_ONCE.add(key)
+    print(message, file=sys.stderr)
+
+
+def _interactive_session() -> bool:
+    """False under a SYSTEM scheduled task, where cosmetics cannot work.
+
+    The agent always runs as SYSTEM on a Windows box (session 0): winsound
+    has no audio endpoint and there is no desktop to toast into. Detect that
+    rather than trying and warning three times per score change -- the player
+    reads changes in report.html either way.
+    """
+    if not _IS_WINDOWS:
+        return True
+    name = (os.environ.get("SESSIONNAME") or "").strip().lower()
+    return bool(name) and name != "services"
+
 def state_path_for(report_path: str) -> str:
     """Baseline file lives next to the cached report (same install dir)."""
     return os.path.join(
@@ -231,12 +256,18 @@ def _announce_windows(kind: str, summary: str, body: str) -> None:
     """Sound via winsound (embedded WAV bytes, no temp file), then a toast
     through the Windows Runtime notification API via PowerShell; fails
     silently where the toast stack is unavailable."""
+def _announce_windows(kind: str, summary: str, body: str) -> None:
+    """Sound via winsound (embedded WAV bytes, no temp file), then a toast
+    through the Windows Runtime notification API via PowerShell; fails
+    silently where the toast stack is unavailable."""
+    if not _interactive_session():
+        return
     try:
         import winsound
         winsound.PlaySound(agent.sounds.wave_bytes(kind),
                            winsound.SND_MEMORY | winsound.SND_NODEFAULT)
     except Exception as e:
-        print(f"WARNING: windows sound playback failed: {e}", file=sys.stderr)
+        _warn_once("sound", f"WARNING: windows sound playback failed: {e}")
 
     try:
         ps = (_WINDOWS_TOAST_TEMPLATE
@@ -245,7 +276,7 @@ def _announce_windows(kind: str, summary: str, body: str) -> None:
         _run(["powershell.exe", "-NoProfile", "-NonInteractive",
               "-ExecutionPolicy", "Bypass", "-Command", ps], _NOTIFY_TIMEOUT_S)
     except Exception as e:
-        print(f"WARNING: windows toast failed: {e}", file=sys.stderr)
+        _warn_once("toast", f"WARNING: windows toast failed: {e}")
 
 def _ps_escape(text: str) -> str:
     """Single-quote escaping for string literals inside PowerShell snippets."""

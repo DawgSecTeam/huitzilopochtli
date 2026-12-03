@@ -692,3 +692,19 @@ def test_file_regex_boolean_expect_is_an_authoring_error(tmp_path):
         "      points: 10\n"
     )
     assert validate(perm) == []
+
+
+def test_plain_http_warning_is_printed_once_per_box(tmp_path, capsys):
+    """Still worth saying once (the transport is forgeable on-path), but a
+    long-lived ranked loop restarts often enough that repeating it every run
+    buries the lines that matter."""
+    import types
+
+    from agent.__main__ import _warn_if_plain_http
+
+    marker = str(tmp_path / "identity.json.warned-plain-http")
+    manifest = types.SimpleNamespace(engine_url="http://192.0.2.5:8080")
+    _warn_if_plain_http(manifest)
+    _warn_if_plain_http(manifest, marker)
+    _warn_if_plain_http(manifest, marker)
+    assert capsys.readouterr().err.count("plain HTTP") == 2

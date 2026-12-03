@@ -8,16 +8,77 @@ class _Ok:
     returncode = 0
 
 
-def test_windows_join_enables_and_runs_the_scheduled_task(monkeypatch):
+def _windows_start(monkeypatch, config=None, wait=None):
+    """Record the schtasks calls of a Windows start (no real sleep, no poll)."""
     calls = []
     monkeypatch.setattr(join_mod, "os", types.SimpleNamespace(name="nt"))
     monkeypatch.setattr(join_mod, "subprocess",
                         types.SimpleNamespace(run=lambda args, **kw: calls.append(args) or _Ok()))
-    join_mod._start_agent()
+    monkeypatch.setattr(join_mod.time, "sleep", lambda _s: None)
+    if wait is not None:
+        monkeypatch.setattr(join_mod, "_wait_for_checkin", wait)
+    join_mod._start_agent(config)
+    return calls
+
+
+def test_windows_join_ends_a_stale_instance_then_enables_and_runs(monkeypatch):
+    """`/Run` is a silent no-op against an already-running instance, so a stale
+    one is ended first and the fresh start cannot be swallowed by IgnoreNew."""
+    calls = _windows_start(monkeypatch)
     assert calls == [
+        ["schtasks", "/End", "/TN", "HuitzilopochtliAgent"],
         ["schtasks", "/Change", "/TN", "HuitzilopochtliAgent", "/ENABLE"],
         ["schtasks", "/Run", "/TN", "HuitzilopochtliAgent"],
     ]
+
+
+def test_windows_join_does_not_restart_a_task_that_checked_in(monkeypatch):
+    """A confirmed first check-in is the whole success criterion: no retry."""
+    calls = _windows_start(monkeypatch, config=types.SimpleNamespace(),
+                           wait=lambda _config, _timeout: True)
+    assert calls == [
+        ["schtasks", "/End", "/TN", "HuitzilopochtliAgent"],
+        ["schtasks", "/Change", "/TN", "HuitzilopochtliAgent", "/ENABLE"],
+        ["schtasks", "/Run", "/TN", "HuitzilopochtliAgent"],
+    ]
+
+
+def test_windows_join_notes_a_slow_first_collection_without_restarting(
+        monkeypatch, capsys):
+    """The join runs inside the portal's 90 s guest-exec budget, so a slow
+    first collection is noted -- never waited out and never reported as a
+    failed join: the binding is recorded and the code is spent, so a failure
+    here would send the player to retry with a burnt code. Recovery from a
+    wedged loop is the agent's own first-check-in deadline."""
+    calls = _windows_start(monkeypatch, config=types.SimpleNamespace(),
+                           wait=lambda _config, _timeout: False)
+    assert calls == [
+        ["schtasks", "/End", "/TN", "HuitzilopochtliAgent"],
+        ["schtasks", "/Change", "/TN", "HuitzilopochtliAgent", "/ENABLE"],
+        ["schtasks", "/Run", "/TN", "HuitzilopochtliAgent"],
+    ]
+    err = capsys.readouterr().err
+    assert "no check-in yet" in err and "agent.log" in err
+
+
+def test_windows_join_wait_stays_inside_the_portal_exec_budget():
+    """A generous wait would overrun the portal's 90 s join and turn a good
+    join into a reported failure."""
+    assert join_mod._FIRST_CHECKIN_WAIT_S <= 30
+
+
+def test_checkin_landed_reads_the_awaiting_engine_flag(monkeypatch, tmp_path):
+    """The loop writes a placeholder before the first attempt, so file
+    existence proves nothing -- only the flag separates waiting from answered."""
+    config = types.SimpleNamespace(report_path=str(tmp_path / "report.html"))
+    monkeypatch.setattr(join_mod.agent.snapshot, "read",
+                        lambda _p: {"awaiting_engine": True})
+    assert join_mod._checkin_landed(config) is False
+    monkeypatch.setattr(join_mod.agent.snapshot, "read", lambda _p: {"mode": "ranked"})
+    assert join_mod._checkin_landed(config) is True
+    monkeypatch.setattr(join_mod.agent.snapshot, "read",
+                        lambda _p: (_ for _ in ()).throw(OSError("gone")))
+    assert join_mod._checkin_landed(config) is False
 
 
 def test_linux_join_enables_the_first_working_unit(monkeypatch):

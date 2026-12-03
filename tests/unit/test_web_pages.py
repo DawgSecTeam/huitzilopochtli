@@ -243,11 +243,16 @@ def test_time_cell_counts_down_then_goes_quiet():
     assert ">final<" not in me and '<div class="stat-clock"><span class="muted">—</span></div>' in me
 
 
-def test_settings_card_is_a_fact_grid():
-    page = _admin_page(_comp(), _payload(), [_player()], "csrf")
-    assert 'class="facts"' in page and 'class="fact-label">Status<' in page
-    assert 'class="fact-label">Players<' in page and "1 of 32 joined" in page
-    assert 'class="fact-label">Join URL<' in page
+def test_competition_actions_are_on_the_relevant_tabs():
+    comp = _comp()
+    overview = _admin_page(comp, _payload(), [_player()], "csrf", tab="overview")
+    assert 'class="fact-label">Join URL<' in overview
+    assert "Close joins" in overview and "Extend" in overview and "End competition" in overview
+    assert 'name="ends_at"' not in overview and "toggle-auto-end" not in overview
+    settings = _admin_page(comp, _payload(), [_player()], "csrf", tab="settings")
+    assert "<h2>Scheduled end</h2>" in settings and 'name="ends_at"' in settings
+    assert "<h2>Auto-end</h2>" in settings and "toggle-auto-end" in settings
+    assert "Join URL" not in settings and "Close joins" not in settings
 
 
 def test_removed_player_is_not_on_the_admin_roster():
@@ -288,8 +293,7 @@ def test_admin_pages_write_out_the_status_word():
     page = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
     assert 'class="stwdot ok"' in page and '<span class="word">Live</span>' in page
     dash = web.admin_dashboard_page([_comp(status="draft")], {"c1": 0}, "csrf")
-    assert 'class="stwdot warn"' in dash and '<span class="word">Draft</span>' in dash
-    assert ".stwdot.warn .word{color:var(--warn)}" in web.CSS
+    assert "<h2>Draft competitions</h2>" in dash
 
 
 def test_admin_console_rows_click_through_to_the_management_page():
@@ -590,10 +594,10 @@ def test_admin_roster_marks_unstarted_players():
     assert 'data-copy="ABCD2345"' not in page
 
 
-def test_admin_roster_rows_are_single_line():
+def test_admin_roster_shows_written_status_and_score_breakdown():
     invited = _player(status="invited", box_id=None)
     page = _admin_page(_comp(), {"leaderboard": []}, [invited], "csrf")
-    assert '<div class="pname"><strong>Ada</strong><span class="sdot' in page
+    assert "<strong>Ada</strong>" in page and 'class="tag muted">Invited' in page
     page = _admin_page(_comp(), _payload(), [_player()], "csrf")
     assert ('<div class="score-cell"><span class="score">120</span>'
             '<span class="muted small">hardening 100 · services 20</span></div>') in page
@@ -678,8 +682,7 @@ def test_nav_is_identical_across_pages_and_logout_is_admin_only():
              _admin_page(_comp(), {"leaderboard": []}, [], "csrf"),
              web.styleguide_page()]
     for page in admin:
-        assert nav_hrefs(page) == ["/admin", "/admin/competitions/new",
-                                   "/admin/audit", "/"]
+        assert nav_hrefs(page) == ["/admin", "/admin/audit", "/"]
         assert 'action="/admin/logout"' in page
         assert ">Log out</button>" in page
     admined = [web.index_page([_comp()], admin_view=True),
@@ -924,7 +927,7 @@ def test_admin_dashboard_shows_live_count_and_per_pool_readiness():
         [comp, second], {"c1": 1, "c2": 0}, "csrf",
         pool_counts={"P1": {"available": 2, "total": 5},
                      "P2": {"available": 0, "total": 0}})
-    assert '<div class="stat-label">Live</div>' in dash
+    assert '<h2>Live competitions</h2><span class="admin-count">1</span>' in dash
     assert "2/5" in dash and "0/0" in dash
     assert "Pool ready" in dash
 
@@ -1150,9 +1153,9 @@ def test_tables_carry_data_th_for_mobile_cards():
     assert 'data-th="Score"' in board and 'data-th="Services up"' in board
     assert 'data-th="Time"' in board
     roster = _admin_page(_comp(), _payload(), [_player()], "csrf")
-    assert 'data-th="Check-in"' in roster and 'data-th="Actions"' in roster
+    assert 'data-th="Check-in"' in roster and 'data-th="Status"' in roster
     dash = web.admin_dashboard_page([_comp()], {"c1": 0}, "csrf")
-    assert 'data-th="Pool ready"' in dash and 'data-th="Duration"' in dash
+    assert 'data-th="Pool ready"' in dash and 'data-th="Timing"' in dash
     from engine.store import AuditRecord
     arow = AuditRecord(id=1, ts=1700000000.0, actor="token", action="competition_create",
                        competition_id="c1", player_id=None, remote_addr="10.0.0.1",

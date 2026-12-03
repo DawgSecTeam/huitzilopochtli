@@ -283,3 +283,61 @@ def test_sound_file_removed_even_if_player_raises(monkeypatch):
     with pytest.raises(RuntimeError):
         notify._play_sound("penalty", None, None)
     assert seen and not os.path.exists(seen[0])
+
+
+class _FakeWinsound:
+    SND_MEMORY = 1
+    SND_NODEFAULT = 2
+
+    def __init__(self, fail=False):
+        self.calls = []
+        self.fail = fail
+
+    def PlaySound(self, data, flags):  # noqa: N802 — winsound's name
+        self.calls.append((data, flags))
+        if self.fail:
+            raise RuntimeError("no audio endpoint")
+
+
+def test_windows_announce_is_silent_in_session_zero(monkeypatch, capsys):
+    """The agent always runs as a SYSTEM task on a Windows box: session 0 has
+    no audio endpoint and no shell, so trying costs a warning per score
+    change. Staying silent is the correct outcome, not a failure."""
+    import sys
+    monkeypatch.setattr(notify, "_IS_WINDOWS", True)
+    monkeypatch.setattr(notify, "_run", lambda *a, **k: True)
+    winsound = _FakeWinsound()
+    monkeypatch.setitem(sys.modules, "winsound", winsound)
+    for session in (None, "Services"):
+        if session is None:
+            monkeypatch.delenv("SESSIONNAME", raising=False)
+        else:
+            monkeypatch.setenv("SESSIONNAME", session)
+        notify._announce_windows("gain", "summary", "body")
+    assert winsound.calls == []
+    assert capsys.readouterr().err == ""
+
+
+def test_windows_announce_plays_sound_in_an_interactive_session(monkeypatch):
+    import sys
+    monkeypatch.setattr(notify, "_IS_WINDOWS", True)
+    monkeypatch.setenv("SESSIONNAME", "Console")
+    monkeypatch.setattr(notify, "_run", lambda *a, **k: True)
+    winsound = _FakeWinsound()
+    monkeypatch.setitem(sys.modules, "winsound", winsound)
+    notify._announce_windows("gain", "summary", "body")
+    assert len(winsound.calls) == 1
+
+
+def test_repeated_cosmetic_failures_warn_once(monkeypatch, capsys):
+    """One missing endpoint must not print a line per score change; the
+    report is the player's channel either way."""
+    import sys
+    monkeypatch.setattr(notify, "_IS_WINDOWS", True)
+    monkeypatch.setenv("SESSIONNAME", "Console")
+    monkeypatch.setattr(notify, "_run", lambda *a, **k: True)
+    monkeypatch.setitem(sys.modules, "winsound", _FakeWinsound(fail=True))
+    monkeypatch.setattr(notify, "_WARNED_ONCE", set())
+    notify._announce_windows("gain", "summary", "body")
+    notify._announce_windows("gain", "summary", "body")
+    assert capsys.readouterr().err.count("sound playback failed") == 1

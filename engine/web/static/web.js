@@ -87,6 +87,7 @@ document.addEventListener('submit',function(ev){
 var openMenu=null,openMenuBtn=null;
 function positionMenu(b,m){
   var r=b.getBoundingClientRect();
+  if(r.bottom<=0||r.top>=window.innerHeight){closeMenus();return;}
   m.style.position='fixed';
   m.style.right='auto';
   m.style.bottom='auto';
@@ -97,14 +98,14 @@ function positionMenu(b,m){
     top=r.top-mh-4;
   }
   m.style.left=left+'px';
-  m.style.top=top+'px';
+  m.style.top=Math.max(8,Math.min(top,window.innerHeight-mh-8))+'px';
 }
 function closeMenus(){
-  $all('.menu').forEach(function(m){
-    m.hidden=true;
-    m.style.position='';m.style.left='';m.style.top='';m.style.right='';m.style.bottom='';
-  });
-  $all('[data-menu-btn]').forEach(function(b){b.setAttribute('aria-expanded','false');});
+  if(!openMenu)return;
+  openMenu.hidden=true;
+  openMenu.style.position='';openMenu.style.left='';openMenu.style.top='';
+  openMenu.style.right='';openMenu.style.bottom='';
+  openMenuBtn.setAttribute('aria-expanded','false');
   openMenu=null;openMenuBtn=null;
 }
 document.addEventListener('click',function(ev){
@@ -124,10 +125,16 @@ document.addEventListener('click',function(ev){
   if(!(ev.target.closest&&ev.target.closest('.menu')))closeMenus();
 });
 document.addEventListener('keydown',function(ev){
-  if(ev.key==='Escape')closeMenus();
+  if(ev.key==='Escape'&&openMenu&&!ev.defaultPrevented){
+    var trigger=openMenuBtn;
+    closeMenus();
+    trigger.focus({preventScroll:true});
+  }
 });
-window.addEventListener('resize',function(){if(openMenu)closeMenus();});
-window.addEventListener('scroll',function(){if(openMenu)closeMenus();},true);
+window.addEventListener('resize',function(){if(openMenu)positionMenu(openMenuBtn,openMenu);});
+window.addEventListener('scroll',function(ev){
+  if(openMenu&&ev.target!==openMenu)positionMenu(openMenuBtn,openMenu);
+},true);
 function flash(btn,label){
   var lbl=btn.querySelector('span');if(!lbl)return;
   var old=lbl.textContent;lbl.textContent=label||'Copied';btn.classList.add('copied');
@@ -322,7 +329,7 @@ document.addEventListener('click',function(ev){
    links and buttons inside keep their own behavior. */
 document.addEventListener('click',function(ev){
   var row=ev.target.closest?ev.target.closest('tr[data-href]'):null;
-  if(row&&!ev.target.closest('a,button,.sdot')){
+  if(row&&!ev.target.closest('a,button,.sdot,.menu')){
     location.href=row.getAttribute('data-href');
   }
 });
@@ -399,6 +406,15 @@ function refreshNode(node){
     fresh._lastRefresh=node._lastRefresh;
     fresh._renderedHTML=fresh.outerHTML;
     if(fresh._renderedHTML!==(node._renderedHTML||node.outerHTML)){
+      var detailsState=new Map();
+      $all('[data-poll-details]',node).forEach(function(el){
+        detailsState.set(el.getAttribute('data-poll-details'),el.open);
+      });
+      $all('[data-poll-details]',fresh).forEach(function(el){
+        var key=el.getAttribute('data-poll-details');
+        if(detailsState.has(key))el.open=detailsState.get(key);
+      });
+      if(openMenu&&node.contains(openMenu))closeMenus();
       var restoreFocus=boxPanel&&node.contains(active);
       node.replaceWith(fresh);
       if(restoreFocus){

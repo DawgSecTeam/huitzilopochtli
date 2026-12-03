@@ -1,6 +1,7 @@
 """Honor and ranked agent runtime orchestration (stdlib-only)."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -204,8 +205,48 @@ def _theme_title(manifest) -> str:
     return theme.get("title") or manifest.scenario_name
 
 
+def _is_reparse_point(path: str) -> bool:
+    """True when *path* is a symlink or Windows NTFS reparse point/junction."""
+    try:
+        if os.path.islink(path):
+            return True
+        st = os.lstat(path)
+        return bool(getattr(st, "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return False
+
+
+def _sync_desktop_copies_windows(config) -> None:
+    """Mirror report.html and report.json into %PUBLIC%\\Documents\\huitzilopochtli
+    on Windows (the ranked loop never exits, so huitz-agent-task.ps1's post-run
+    copy would otherwise never fire)."""
+    public = os.environ.get("PUBLIC") or r"C:\Users\Public"
+    mirror = os.path.join(public, "Documents", "huitzilopochtli")
+    try:
+        os.makedirs(mirror, exist_ok=True)
+    except OSError:
+        return
+    if _is_reparse_point(mirror):
+        return
+    src_dir = os.path.dirname(os.path.abspath(config.report_path))
+    for name in (os.path.basename(config.report_path), "report.json"):
+        src = os.path.join(src_dir, name)
+        if not os.path.isfile(src):
+            continue
+        dst = os.path.join(mirror, name)
+        if os.path.exists(dst) and _is_reparse_point(dst):
+            continue
+        try:
+            shutil.copyfile(src, dst)
+        except OSError:
+            pass
+
+
 def _sync_desktop_copies(config) -> None:
     """Mirror report files to the user-readable Desktop/Documents copies."""
+    if os.name == "nt":
+        _sync_desktop_copies_windows(config)
+        return
     script = os.path.join(
         os.path.dirname(os.path.abspath(config.report_path)), "sync-report.sh")
     if not os.path.isfile(script):
@@ -420,12 +461,25 @@ def _ensure_enrolled(config, manifest, identity) -> bool:
     return True
 
 
-def _warn_if_plain_http(manifest) -> None:
+def _warn_if_plain_http(manifest, marker_path=None) -> None:
+    """Warn once per box that a non-loopback engine_url is plain HTTP.
+
+    The warning is still worth printing -- the transport is forgeable on-path
+    -- but a long-lived ranked loop restarts often enough that repeating it
+    every run buries the lines that matter. ``marker_path`` records that this
+    box has already said its piece.
+    """
     url = urlsplit(getattr(manifest, "engine_url", None) or "")
     if url.scheme != "http":
         return
     if url.hostname in ("127.0.0.1", "localhost", "::1"):
         return
+    if marker_path:
+        try:
+            if os.path.exists(marker_path):
+                return
+        except OSError:
+            pass
     print(
         f"WARNING: engine_url {manifest.engine_url!r} uses plain HTTP over a "
         f"non-loopback network: check-ins, scores and adversary directives "
@@ -433,6 +487,12 @@ def _warn_if_plain_http(manifest) -> None:
         f"https in the manifest for anything beyond an isolated lab.",
         file=sys.stderr,
     )
+    if marker_path:
+        try:
+            with open(marker_path, "w", encoding="utf-8") as f:
+                f.write("warned\n")
+        except OSError:
+            pass
 
 
 def _cached_ranked_response(config, manifest):
@@ -488,11 +548,81 @@ def _cached_ranked_response(config, manifest):
         return None
 
 
+def _ranked_run_lock(config) -> agent.runlock.RunLock:
+    """The one-per-box guard for the ranked check-in loop.
+
+    Ranked mode is a long-lived loop, so ``schtasks /End`` + ``/Run`` (or a
+    second systemd start) can leave two loops sharing one identity and one
+    seq counter; the loser's check-ins come back as PermanentRejection. The
+    winner holds the lock for the life of the process, the loser exits.
+    """
+    return agent.runlock.RunLock(config.identity_path + ".ranked.lock")
+
+
+def _write_ranked_placeholder(config, manifest) -> None:
+    """Publish the "waiting for the engine" report before the first check-in.
+
+    The first collection plus check-in on a freshly bound box can take
+    minutes (AD warm-up, one slow check). Everything else in the loop writes
+    the report only after a check-in returns, so without this the player has
+    neither report.html nor report.json and the box looks dead."""
+    try:
+        placeholder = ScoreBreakdown(
+            scenario_name=manifest.scenario_name,
+            scenario_version=manifest.scenario_version,
+            total=0,
+            results=[],
+            sla_status=[],
+            computed_at=time.time(),
+        )
+        html = agent.reporter.render_report(
+            placeholder, Mode.RANKED, None, theme=manifest.theme, manifest=manifest
+        )
+        snap = agent.snapshot.build_snapshot(
+            placeholder, manifest, mode="ranked",
+            agent_version=AGENT_VERSION, delta=None,
+            computed_at=placeholder.computed_at,
+            awaiting_engine=True,
+        )
+        _write_text_atomic(config.report_path, html)
+        agent.snapshot.write(config.report_path, snap)
+        _sync_desktop_copies(config)
+    except Exception as e:  # noqa: BLE001 — never block the loop on the report
+        print(f"WARNING: failed to write the pre-check-in report: {e}",
+              file=sys.stderr)
+
+
 def run_ranked(config, manifest, ctx) -> None:
+    """Enter the ranked check-in loop under the box's single-run lock."""
+    lock = _ranked_run_lock(config)
+    if not lock.acquire():
+        print("another ranked check-in loop already holds this box; exiting",
+              file=sys.stderr)
+        return
+    try:
+        _ranked_loop(config, manifest, ctx)
+    finally:
+        lock.release()
+
+
+#: How long the ranked loop tolerates never having completed a check-in before
+#: it gives up and lets the platform start a clean one. A wedged first
+#: collection was observed holding the box for ~8 minutes with no report and no
+#: check-in, and the only cure was ending the process by hand; on Windows the
+#: task's 5-minute repetition does that automatically *once the process exits*,
+#: and on systemd `Restart=` does the same. Generous on purpose: one slow check
+#: behind a starting AD directory is normal, and the report placeholder is
+#: published before the first attempt either way.
+_FIRST_CHECKIN_DEADLINE_S = 900.0
+
+
+def _ranked_loop(config, manifest, ctx) -> None:
     queue_path = config.identity_path + ".queue"
     last_response = _cached_ranked_response(config, manifest)
 
-    _warn_if_plain_http(manifest)
+    _warn_if_plain_http(manifest, config.identity_path + ".warned-plain-http")
+    _write_ranked_placeholder(config, manifest)
+    first_checkin_deadline = time.monotonic() + _FIRST_CHECKIN_DEADLINE_S
     identity = agent.identity.load_or_create(config.identity_path)
     while True:
         try:
@@ -513,7 +643,15 @@ def run_ranked(config, manifest, ctx) -> None:
     run_finished = False
     finished_logged = False
     while True:
+        started = time.monotonic()
         evidence = agent.collector.run_all(manifest.checks, ctx)
+        collect_s = time.monotonic() - started
+        if collect_s > 15:
+            # A slow check delays every check-in behind it, and the report is
+            # only written once one returns; name the cost so a stalled first
+            # check-in is visible in agent.log rather than a mystery.
+            print(f"WARNING: collection took {collect_s:.1f}s for "
+                  f"{len(manifest.checks)} checks", file=sys.stderr)
         bundle = Bundle(
             box_id=identity.box_id,
             seq=identity.last_seq + 1,
@@ -547,6 +685,7 @@ def run_ranked(config, manifest, ctx) -> None:
 
         if response is not None:
             last_response = response
+            first_checkin_deadline = None
             _mark_enrolled(config.identity_path)
             _run_directives(response, config.identity_path, ctx)
             if getattr(response, "disqualified", False):
@@ -637,6 +776,16 @@ def run_ranked(config, manifest, ctx) -> None:
 
         if run_over:
             break
+
+        if first_checkin_deadline is not None and \
+                time.monotonic() > first_checkin_deadline:
+            print(
+                f"FATAL: no check-in has been confirmed in "
+                f"{_FIRST_CHECKIN_DEADLINE_S:.0f}s; exiting so the platform "
+                f"starts a clean run (see agent.log for collection timings)",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
 
         interval = config.checkin_interval_s
         if last_response is not None:

@@ -33,8 +33,18 @@ def styleguide_page() -> str:
          "history": ["UP", "UP", "DOWN", "UP", "UP", "UP", "UP", "UP", "UP", "UP"]},
         {"display": "DB", "state": "DOWN", "history": ["UP", "DOWN", "DOWN"]},
     ]
-    body = f"""{page_header("Styleguide", meta="Component system, tokens and patterns.", crumbs=crumbs(("Dashboard", "/admin"), ("Styleguide", "")))}
+    sections = [
+        ("foundations", "Foundations"),
+        ("controls", "Controls"),
+        ("feedback", "Feedback"),
+        ("data-displays", "Data displays"),
+    ]
+    section_links = "".join(f'<a href="#{key}">{label}</a>' for key, label in sections)
+    body = f"""{page_header("Styleguide", crumbs=crumbs(("Dashboard", "/admin"), ("Styleguide", "")))}
+<nav class="tabs styleguide-links" aria-label="Styleguide contents">{section_links}</nav>
 
+<section id="foundations" class="admin-stack">
+<h2>Foundations</h2>
 {card("Typography", '''<h1 class="demo-h1">Heading one (serif)</h1>
 <h2>Heading two</h2>
 <p>Body copy runs in the sans face at 16px. <a href="#">A link</a> takes the
@@ -42,7 +52,14 @@ readable accent; <span class="muted">muted text</span> and
 <span class="small">small text</span> stay chrome-quiet.</p>
 <p class="meta">.meta — the caption line under a page title</p>
 <p class="help">.help — the whisper under a form field</p>''', meta="serif display · sans labels")}
+<div class="admin-config-grid">
+{card("Palette — dark roast (:root)", swatches("dark"))}
+{card("Palette — cream (light)", swatches("light"))}
+</div></section>
 
+<section id="controls" class="admin-stack">
+<h2>Controls</h2>
+<div class="admin-config-grid">
 {card("Buttons & menus", f'''<p class="actions">
 <button class="btn" type="button">Default</button>
 <button class="btn primary" type="button">Primary</button>
@@ -61,16 +78,7 @@ readable accent; <span class="muted">muted text</span> and
 {tabs([("overview", "Overview", "#"), ("teams", "Teams (12)", "#"), ("boxes", "Boxes & pool", "#"), ("settings", "Settings", "#")], "teams")}
 {_stepper(2)}
 </div>''', meta="breadcrumbs · sub-tabs · stepper")}
-
-{stats(stat("Live", 2, "across 2 pools"), stat("Teams", "24 / 32", "joins open"), stat("Pool ready", meter(18, 24) + " 18/24"), stat("Run length", "2h"))}
-
-{card("Callouts & empty states", f'''<div class="stack">
-{callout("info", "Neutral informational note for normal states.")}
-{callout("ok", "The box is joined — the run is live.")}
-{callout("warn", "3 boxes in the folder cannot start until their pool is configured.", details="<ul><li><strong>Box A</strong>: missing template_vm_id</li></ul>", summary="Show why")}
-{callout("error", "We couldn't prepare your VM.")}
-{empty_state("No competitions yet", "Create a draft, pick its boxes, then start it when teams are ready.", button("New competition", kind="primary", href="#"))}
-</div>''')}
+</div>
 
 {card("Forms & fieldsets", '''<form class="stack"><fieldset><legend>Basics</legend>
 <div class="form-grid form-lead">
@@ -91,6 +99,19 @@ readable accent; <span class="muted">muted text</span> and
 <label class="check"><input type="checkbox" checked><span class="txt">End automatically once joins are closed<span class="help">Releases the VM pool when every run ends.</span></span></label>
 </fieldset>
 <div class="form-foot"><button class="btn primary" type="button">Submit on a hairline</button></div></form>''', meta="grouped fieldsets · checkbox lineup")}
+</section>
+
+<section id="feedback" class="admin-stack">
+<h2>Feedback</h2>
+<div class="admin-config-grid">
+{card("Callouts", f'''<div class="stack">
+{callout("info", "Scores appear after teams start their runs.")}
+{callout("ok", "Box pre-deployment completed.")}
+{callout("warn", "3 boxes need a pool configuration.", details="<ul><li><strong>Box A</strong> · Missing template VMID</li></ul>", summary="Show why")}
+{callout("error", "We couldn't prepare your VM.")}
+</div>''')}
+{card("Empty state", empty_state("No competitions yet", "Create a draft, pick its boxes, then start it when teams are ready.", button("New competition", kind="primary", href="#")))}
+</div>
 
 {card("Status & service uptime", f'''<div class="stack">
 <p class="row-actions">{comp_badge("live")}{comp_badge("draft")}{comp_badge("ended")}
@@ -102,7 +123,11 @@ readable accent; <span class="muted">muted text</span> and
 <span class="fullnote">Competition is full</span></p>
 {_service_history(history_services)}
 </div>''', meta="dots carry the word in a tooltip")}
+</section>
 
+<section id="data-displays" class="admin-stack">
+<h2>Data displays</h2>
+{stats(stat("Teams", "24 / 32", "joins open"), stat("Pool ready", meter(18, 24) + " 18/24"), stat("Run length", "2h"))}
 {card("Table & data displays", f'''<div class="stack">
 {_board_table(sample_rows)}
 <dl class="kv">
@@ -113,7 +138,5 @@ readable accent; <span class="muted">muted text</span> and
 <span class="scoresplit"><span>hardening 210</span><span>services 346</span></span></p>
 <div class="codebox"><code>H7X2-9KQA</code>{_copy_btn("H7X2-9KQA", "Copy code")}</div>
 </div>''', meta="leaderboard & key-value")}
-
-{card("Palette — dark roast (:root)", swatches("dark"))}
-{card("Palette — cream (light)", swatches("light"))}"""
-    return layout("Styleguide", body, admin=True, current="admin")
+</section>"""
+    return layout("Styleguide", body, admin=True, current="styleguide")

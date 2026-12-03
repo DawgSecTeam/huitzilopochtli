@@ -187,6 +187,15 @@ def scenario_pool_name(comp_slug: str, scenario_name: str,
 
 
 def managed_pool_name(comp: CompetitionRecord, scenario_name: str) -> str:
+    """The name of a pool the engine provisions itself.
+
+    Keyed on the competition id + a digest of the lineup entry, not the
+    scenario slug: any number of competitions may be live at once, so two
+    rounds of the same scenario must never derive the same name -- a slug
+    name would make one round's pre-deploy fill, and its teardown destroy,
+    the other's boxes. Readable enough to grep in the portal, and never
+    rendered in a player-facing UI.
+    """
     entry_id = hashlib.sha256(scenario_name.encode("utf-8")).hexdigest()[:16]
     return f"huitz-ranked-{comp.id}-{entry_id}"
 

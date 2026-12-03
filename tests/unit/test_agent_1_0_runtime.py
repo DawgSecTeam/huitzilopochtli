@@ -86,3 +86,101 @@ def test_cached_ranked_response_rejects_different_scenario(tmp_path):
     with open(snapshot_path_for(cfg.report_path), "w", encoding="utf-8") as f:
         json.dump(snap, f)
     assert agent_main._cached_ranked_response(cfg, manifest) is None
+
+
+def test_ranked_loop_holds_the_box_run_lock(tmp_path, monkeypatch):
+    """One ranked loop per box. `schtasks /End` + `/Run` (or a second systemd
+    start) can otherwise leave two loops sharing one identity and one seq
+    counter; the loser's check-ins come back as PermanentRejection."""
+    cfg = _config(tmp_path, mode="ranked",
+                  identity_path=str(tmp_path / "identity.json"),
+                  checkin_interval_s=60)
+    manifest = Manifest(
+        schema_version=1, scenario_name="sc", scenario_version=1,
+        mode=Mode.RANKED, engine_url="http://127.0.0.1:9",
+        hosts=["localhost"], checks=[],
+    )
+    looped = []
+    monkeypatch.setattr("agent.runtime._ranked_loop",
+                        lambda *a: looped.append(1))
+
+    held = runlock.RunLock(cfg.identity_path + ".ranked.lock")
+    assert held.acquire() is True
+    agent_main.run_ranked(cfg, manifest, ctx=None)
+    assert looped == []
+
+    held.release()
+    agent_main.run_ranked(cfg, manifest, ctx=None)
+    assert looped == [1]
+
+
+def test_ranked_placeholder_is_published_before_the_first_checkin(tmp_path):
+    """A freshly bound box spends minutes in its first collection; without a
+    placeholder the player has neither report.html nor report.json and the box
+    looks dead. The placeholder is flagged so it is never read as a check-in."""
+    cfg = _config(tmp_path, mode="ranked",
+                  identity_path=str(tmp_path / "identity.json"),
+                  checkin_interval_s=60)
+    manifest = Manifest(
+        schema_version=1, scenario_name="sc", scenario_version=1,
+        mode=Mode.RANKED, engine_url="http://127.0.0.1:9",
+        hosts=["localhost"], checks=[],
+    )
+    agent_main._write_ranked_placeholder(cfg, manifest)
+    assert os.path.exists(cfg.report_path)
+    with open(snapshot_path_for(cfg.report_path), encoding="utf-8") as f:
+        snap = json.load(f)
+    assert snap["awaiting_engine"] is True
+    assert agent_main._cached_ranked_response(cfg, manifest) is None
+
+
+def test_config_takes_the_engine_url_key_without_a_warning(tmp_path, capsys):
+    """boxbuilder writes engine_url into every ranked config; the manifest's
+    copy is authoritative, so the key is accepted and ignored -- warning about
+    it on every run only taught operators to skip the line that matters."""
+    cfg = _config(tmp_path, engine_url="http://10.0.0.5:8080")
+    assert capsys.readouterr().err == ""
+    assert cfg.report_path.endswith("report.html")
+
+
+def test_config_still_warns_about_genuinely_unknown_keys(tmp_path, capsys):
+    _config(tmp_path, engineurl="http://10.0.0.5:8080")
+    err = capsys.readouterr().err
+    assert "carries keys the agent ignores: engineurl" in err
+
+
+def test_ranked_loop_exits_when_the_first_checkin_never_lands(tmp_path, monkeypatch):
+    """A wedged first collection used to hold the box indefinitely, with the
+    platform unable to restart it (IgnoreNew on Windows, the loop never exits
+    elsewhere). Exiting is what makes the 5-minute trigger -- or systemd's
+    Restart= -- start a clean run."""
+    import agent.identity
+    import agent.transport
+
+    cfg = _config(tmp_path, mode="ranked",
+                  identity_path=str(tmp_path / "identity.json"),
+                  checkin_interval_s=60)
+    manifest = Manifest(
+        schema_version=1, scenario_name="sc", scenario_version=1,
+        mode=Mode.RANKED, engine_url="http://127.0.0.1:9",
+        hosts=["localhost"], checks=[],
+    )
+    identity = agent.identity.Identity(
+        box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
+
+    class _Rejecting:
+        def __init__(self, *a, **kw):
+            pass
+
+        def checkin(self, _bundle):
+            raise agent.transport.PermanentRejection("rejected", 400)
+
+    monkeypatch.setattr(agent.identity, "load_or_create", lambda _p: identity)
+    monkeypatch.setattr("agent.runtime._ensure_enrolled", lambda *a: False)
+    monkeypatch.setattr("agent.runtime._FIRST_CHECKIN_DEADLINE_S", 0.0)
+    monkeypatch.setattr("agent.runtime.agent.collector.run_all",
+                        lambda checks, ctx: [])
+    monkeypatch.setattr(agent.transport, "TransportClient", _Rejecting)
+
+    with pytest.raises(SystemExit):
+        agent_main.run_ranked(cfg, manifest, ctx=None)
