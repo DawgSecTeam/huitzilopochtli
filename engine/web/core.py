@@ -144,7 +144,7 @@ def _readable_text(accent: str, theme: str, target: float = 4.5) -> str:
 
 def _fmt_ts(ts) -> str:
     if not ts:
-        return "—"
+        return "–"
     dt = datetime.datetime.fromtimestamp(float(ts))
     return f"{dt.strftime('%Y-%m-%d %H:%M')} {dt.astimezone().tzname() or ''}".strip()
 
@@ -170,7 +170,7 @@ def _fmt_duration(seconds) -> str:
 
 def _fmt_short_ts(ts) -> str:
     if not ts:
-        return "—"
+        return "–"
     dt = datetime.datetime.fromtimestamp(float(ts))
     now = datetime.datetime.now()
     if dt.date() == now.date():
@@ -225,7 +225,7 @@ def _competition_ends_line(comp, now: Optional[float] = None) -> str:
 
 def _rel_ts(ts, now: Optional[float] = None) -> str:
     if not ts:
-        return "—"
+        return "–"
     now = time.time() if now is None else now
     age = max(0.0, now - float(ts))
     if age < 10:
@@ -279,10 +279,10 @@ def _service_dots(services: list) -> str:
     tooltip)."""
     svc = services or []
     if not svc:
-        return '<span class="muted">—</span>'
+        return '<span class="muted">–</span>'
     dots = "".join(
         f'<i class="dot {"up" if s.get("state") == "UP" else "down" if s.get("state") == "DOWN" else "pending"}"'
-        f' title="{esc(s.get("display"))} — {esc(s.get("state"))}" aria-hidden="true"></i>'
+        f' title="{esc(s.get("display"))}: {esc(s.get("state"))}" aria-hidden="true"></i>'
         for s in svc
     )
     up = sum(1 for s in svc if s.get("state") == "UP")

@@ -2,7 +2,8 @@
 --font-serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
 --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;
 --pad-card:var(--s4) var(--s5);--pad-cell:var(--s2) var(--s3);
---control:36px;--gap-stack:var(--s4);--margin-trail:var(--s7);--header-h:56px}
+--control:36px;--gap-stack:var(--s4);--margin-trail:var(--s7);--header-h:56px;--dot-radius:30%}
+@supports (corner-shape:squircle){:root{--dot-radius:50%}}
 html{scroll-padding-top:calc(var(--header-h) + var(--s4))}
 *{box-sizing:border-box}
 body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.55 var(--font-sans);
@@ -31,9 +32,8 @@ logout button skips the anonymous line-box strut that pushed it low. */
 nav a,nav button{color:var(--ink-2);font-weight:600;font-size:.76rem;letter-spacing:.09em;text-transform:uppercase;background:none;border:0;padding:0 0 4px;cursor:pointer;font-family:var(--font-sans);transition:color .12s ease;line-height:1}
 nav a:hover,nav button:hover{color:var(--ink);text-decoration:none}
 nav a[aria-current]{color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent-text)}
-/* Borderless glyph: padding:0 drops the nav underline slot (it carries no
-text), and the 2px nudge matches the text entries' optical center — their own
-4px underline padding rides the glyphs 2px above box center. */
+/* The icon drops the nav underline slot. The 2px nudge aligns it with the
+text entries, whose 4px underline padding raises their glyphs. */
 .icon-btn{display:inline-flex;align-items:center;justify-content:center;width:var(--control);height:var(--control);border:0;border-radius:0;background:transparent;color:var(--ink-2);cursor:pointer;padding:0;position:relative;top:-2px}
 .icon-btn:hover{color:var(--ink)}
 .icon-btn svg{width:1rem;height:1rem}
@@ -53,11 +53,12 @@ html[data-theme=dark] .ic-moon{display:none}html[data-theme=light] .ic-sun{displ
 .actions form{display:inline-flex;align-items:flex-end;gap:var(--s2)}
 /* Status is a colored dot beside the text it describes; the word rides in the
 hover/focus tooltip (data-tip), so color is never the only signal. */
-.sdot{display:inline-block;width:8px;height:8px;border-radius:50%;position:relative;border:0;padding:0;background:transparent;cursor:help;color:var(--muted)}
-.sdot::before{content:"";display:block;width:100%;height:100%;border-radius:50%;background:currentColor}
+.sdot,.sdot::before,.svcs .dot,.tick,.live-ind::before{border-radius:var(--dot-radius);corner-shape:squircle}
+.sdot{display:inline-block;width:8px;height:8px;position:relative;border:0;padding:0;background:transparent;cursor:help;color:var(--muted)}
+.sdot::before{content:"";display:block;box-sizing:border-box;width:100%;height:100%;background:currentColor}
 .sdot.ok{color:var(--ok)}.sdot.warn{color:var(--warn)}.sdot.danger{color:var(--danger)}
 .sdot.lg{width:10px;height:10px}
-.sdot:hover::after,.sdot:focus-visible::after,.sdot.show::after{content:attr(data-tip);position:absolute;bottom:calc(100% + 7px);left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;line-height:1;padding:5px 8px;white-space:nowrap;z-index:40;pointer-events:none;border-radius:2px}
+.sdot:hover::after,.sdot:focus-visible::after,.sdot.show::after{content:attr(data-tip);position:absolute;bottom:calc(100% + 7px);left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;line-height:1;padding:5px 8px;white-space:nowrap;z-index:40;pointer-events:none}
 /* Near the viewport top (first table rows under the sticky header) the
    tooltip flips below the dot instead of clipping; JS toggles .below. */
 .sdot.below:hover::after,.sdot.below:focus-visible::after,.sdot.below.show::after{bottom:auto;top:calc(100% + 7px)}
@@ -111,7 +112,7 @@ td.rank{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
 .score-cell{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .num{font-variant-numeric:tabular-nums}
 .svcs{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-.svcs .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.svcs .dot{width:8px;height:8px;display:inline-block}
 .svcs .dot.up{background:var(--ok)}.svcs .dot.down{background:var(--danger)}.svcs .dot.pending{background:var(--muted)}
 .svcs .lbl{color:var(--muted);font-size:.8rem;margin-left:4px;font-variant-numeric:tabular-nums}
 .muted{color:var(--muted)}.small{font-size:.82rem}
@@ -148,8 +149,8 @@ input[type=color]{padding:.15rem;width:3.2rem;height:var(--control);cursor:point
 input:focus,select:focus,textarea:focus{outline:2px solid var(--accent-text);outline-offset:1px;border-color:var(--accent-text)}
 .help{color:var(--muted);font-size:.8rem;font-weight:400}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3)}
-/* Full-page admin form: one centered column on the bare page ground — no
-   card, no tint; the terminal action sits on a hairline. */
+/* The full-page admin form sits on the page ground. A hairline separates
+   the submit actions from the fields. */
 .form-page{max-width:46rem;margin:0 auto;width:100%}
 .form-lead{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
 .form-cols{grid-template-columns:1fr 1fr 1fr;align-items:start}
@@ -208,7 +209,7 @@ body.login-body main.wrap{min-height:calc(100vh - var(--header-h) - 1px);justify
 .svc-history-row:last-child{border-bottom:0}
 .svc-history-name{flex:1 1 170px;min-width:0;font-weight:600;overflow-wrap:anywhere}
 .svc-history .ticks{display:inline-flex;gap:4px;flex:none}
-.tick{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--line-2)}
+.tick{display:inline-block;width:9px;height:9px;background:var(--line-2)}
 .tick.up{background:var(--ok)}.tick.down{background:var(--danger)}
 .tick.void{background:transparent;border:1px solid var(--line-2)}
 .svc-history-state{flex:none;font-size:.7rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);min-width:2.6rem;text-align:right}

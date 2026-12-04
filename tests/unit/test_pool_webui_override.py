@@ -181,7 +181,7 @@ def test_pool_details_redacts_password_and_lists_vms(tmp_path, monkeypatch):
     assert "Pool VMs (2)" in html
     assert "501" in html and "502" in html
     assert "Pool configuration &amp; selection" in html
-    assert "other-pool (OTHER)" in html
+    assert "OTHER &middot; 3/3 ready &middot; template 153 &middot; other-pool" in html
     assert "Clear pin" in html
     assert "secret-base-password" not in html
 

@@ -42,9 +42,9 @@ def admin_dashboard_page(comps: list, players_by_comp: dict,
         warn_line = (f'<div class="fullflag">{esc(warn)}</div>' if warn else "")
         counts = pool_counts.get(c.workshop_pool_code) \
             if c.workshop_pool_code else None
-        pool_cell = (meter(counts["available"], counts["total"]) +
-                     f' <span class="num">{esc(counts["available"])}/{esc(counts["total"])}</span>'
-                     if counts else '<span class="muted">&mdash;</span>')
+        pool_cell = (f'<span class="admin-table-meter">{meter(counts["available"], counts["total"])} '
+                     f'<span>{esc(counts["available"])}/{esc(counts["total"])}</span></span>'
+                     if counts else '<span class="muted">–</span>')
         schedule_note = ""
         if c.status in ("draft", "live") and c.scheduled_end_at:
             schedule_note = (f'<span class="muted small">Ends '
@@ -89,10 +89,10 @@ def admin_dashboard_page(comps: list, players_by_comp: dict,
 <td data-th="Timing"><div class="admin-cell-stack">{esc(_fmt_duration(c.duration_s))} per team{schedule_note}</div></td>
 <td class="r" data-th="">{more_menu}</td></tr>"""
 
-    def group(title: str, items: list, key: str) -> str:
+    def group(title: str, items: list) -> str:
         if not items:
             return ""
-        return (f'<section class="admin-list admin-list-{key}">'
+        return ('<section class="admin-list">'
                 f'<div class="card-head"><h2>{title}</h2><span class="admin-count">{len(items)}</span></div>'
                 '<div class="table-wrap"><table><thead><tr>'
                 '<th scope="col">Name</th><th class="r" scope="col">Teams</th>'
@@ -105,9 +105,9 @@ def admin_dashboard_page(comps: list, players_by_comp: dict,
     ended = [c for c in comps if c.status not in ("live", "draft")]
     new_btn = button("New competition", kind="primary", href="/admin/competitions/new")
     if comps:
-        inner = (group("Live competitions", live, "live") +
-                 group("Draft competitions", drafts, "draft") +
-                 group("Ended competitions", ended, "ended"))
+        inner = (group("Live competitions", live) +
+                 group("Draft competitions", drafts) +
+                 group("Ended competitions", ended))
     else:
         inner = empty_state("No competitions yet",
                             "Create a draft, pick its boxes, then start it when teams are ready.")
@@ -120,7 +120,7 @@ def admin_dashboard_page(comps: list, players_by_comp: dict,
 def _audit_detail_cell(details_json) -> str:
     """Keep audit rows short with the complete payload available on demand."""
     if not details_json:
-        return '<span class="muted">&mdash;</span>'
+        return '<span class="muted">–</span>'
     try:
         parsed = json.loads(details_json)
     except ValueError:
@@ -143,6 +143,10 @@ def _audit_detail_cell(details_json) -> str:
             f'<pre><code>{esc(full)}</code></pre></details>')
 
 
+def _audit_action(action: str) -> str:
+    return f'<strong><code>{esc(action).replace(".", ".<wbr>")}</code></strong>'
+
+
 def admin_audit_page(rows: list, comps: list, *, competition_id: str = "",
                      limit: int = 200, limit_max: int = 1000,
                      scan: Optional[int] = None, unknown_filter: str = "",
@@ -163,14 +167,14 @@ def admin_audit_page(rows: list, comps: list, *, competition_id: str = "",
         elif r.competition_id:
             target = f'<span class="small">{esc(r.competition_id)}</span>'
         else:
-            target = '<span class="muted">&mdash;</span>'
+            target = '<span class="muted">–</span>'
         if r.player_id:
             target += (f'<div class="muted small">player '
                        f'{esc(player_names.get(r.player_id) or r.player_id)}</div>')
         actor = esc(r.actor)
         if r.remote_addr:
             actor += f'<div class="muted small">{esc(r.remote_addr)}</div>'
-        out.append(f"""<tr><td class="admin-identity" data-th=""><strong><code>{esc(r.action)}</code></strong></td>
+        out.append(f"""<tr><td class="admin-identity" data-th="">{_audit_action(r.action)}</td>
 <td class="num" data-th="Time">{esc(_fmt_ts(r.ts))}</td><td data-th="Competition">{target}</td><td data-th="Actor">{actor}</td>
 <td data-th="Detail">{_audit_detail_cell(r.details_json)}</td></tr>""")
     empty = ("No matching audit entries." if competition_id or unknown_filter
@@ -240,7 +244,7 @@ def admin_new_competition_page(scenarios: list, csrf: str, error: str = "",
 {unusable_block}
 </fieldset>
 </div>
-<div class="admin-stack new-competition-rules">
+<div class="admin-stack">
 <fieldset><legend>Rules</legend>
 <div class="form-grid">
 <label>Max teams<input name="max_players" type="number" min="1" value="{max_players_val}"></label>
@@ -295,40 +299,39 @@ def _render_pool_overview(pool_details: Optional[dict]) -> str:
         tot = int(entry.get("total") or 0)
         in_use = int(entry.get("in_use") or 0)
 
+        code_val = '<span class="muted">Not provisioned yet</span>'
+        origin = ""
         if code:
-            own_badge = (' <span class="tag draft">Auto-provisioned</span>'
-                         if owned else
-                         ' <span class="tag live">External &mdash; kept on End</span>')
-            code_val = f'<code>{esc(code)}</code> {_copy_btn(code, "Copy")}{own_badge}'
-        else:
-            code_val = '<span class="muted">Not provisioned yet</span>'
+            code_val = f'<code>{esc(code)}</code> {_copy_btn(code, "Copy")}'
+            origin = ("Auto-provisioned" if owned else "External pool, kept on end")
 
-        name_val = f'<code>{esc(name)}</code>' if name else '<span class="muted">&mdash;</span>'
+        tpl_note = ""
         if live_tpl is not None:
-            tpl_val = f'<code>{esc(live_tpl)}</code>'
+            tpl_val = f'<span class="num">{esc(live_tpl)}</span>'
             if cfg_tpl is not None and cfg_tpl != live_tpl:
-                tpl_val += f' <span class="muted small">(config: {esc(cfg_tpl)})</span>'
+                tpl_note = f"Configured VMID {cfg_tpl}"
         elif cfg_tpl is not None:
-            tpl_val = f'<code>{esc(cfg_tpl)}</code> <span class="muted small">(configured)</span>'
+            tpl_val = f'<span class="num">{esc(cfg_tpl)}</span>'
+            tpl_note = "Configured"
         else:
             tpl_val = '<span class="muted">Not configured</span>'
         if has_override:
-            tpl_val += ' <span class="tag draft">override</span>'
+            tpl_note = f"{tpl_note} · Override active" if tpl_note else "Override active"
 
         access_shown = live_access or cfg_access
-        access_val = (f'<code>{esc(access_shown)}</code>'
-                      if access_shown else '<span class="muted">&mdash;</span>')
+        access_val = (esc(str(access_shown).upper())
+                      if access_shown else '<span class="muted">–</span>')
 
+        ready_note = ""
         if status == "ok":
-            ready_val = (f'{meter(avail, tot)} <span class="num">{avail}/{tot}</span>'
-                         + (f' <span class="muted small">({in_use} in use)</span>'
-                            if in_use else ""))
+            ready_val = f'<strong class="num">{avail}/{tot}</strong> {meter(avail, tot)}'
+            ready_note = f"{in_use} in use" if in_use else ""
         elif status == "stale":
             ready_val = '<span class="muted">Gone from portal</span>'
         elif status == "unavailable":
             ready_val = '<span class="muted">Portal unavailable</span>'
         else:
-            ready_val = '<span class="muted">&mdash;</span>'
+            ready_val = '<span class="muted">–</span>'
 
         warn_html = (callout("warn", esc(entry["template_mismatch"]))
                      if entry.get("template_mismatch") else "")
@@ -338,30 +341,37 @@ def _render_pool_overview(pool_details: Optional[dict]) -> str:
         if vms:
             vm_rows = "".join(
                 f'<tr><td class="num" data-th="VMID"><code>{esc(v.get("vmid"))}</code></td>'
-                f'<td data-th="Student ID"><code>{esc(v.get("student_id") or "—")}</code></td>'
+                f'<td data-th="Student ID"><code>{esc(v.get("student_id") or "–")}</code></td>'
                 f'<td data-th="State">{_pool_vm_state(v)}</td></tr>'
                 for v in vms
             )
             vms_html = (f'<details class="admin-disclosure" data-poll-details="{esc(s_name)}">'
                         f'<summary>Pool VMs ({len(vms)})</summary>'
-                        '<div class="table-wrap"><table><thead><tr>'
+                        '<div class="table-wrap pool-vms"><table><thead><tr>'
                         '<th scope="col">VMID</th><th scope="col">Student ID</th>'
                         '<th scope="col">State</th></tr></thead>'
                         f'<tbody>{vm_rows}</tbody></table></div></details>')
 
         heading = f'<h3>{esc(s_name)}</h3>' if multi else ""
+        name_fact = _pool_fact("Pool name", f'<code>{esc(name)}</code>', wide=True) if name else ""
         blocks.append(
             f'<section class="pool-entry stack">{heading}'
-            '<div class="facts">'
-            f'<div class="fact"><span class="fact-label">Pool ready</span><span class="fact-value">{ready_val}</span></div>'
-            f'<div class="fact"><span class="fact-label">Pool code</span><span class="fact-value">{code_val}</span></div>'
-            f'<div class="fact"><span class="fact-label">Pool name</span><span class="fact-value">{name_val}</span></div>'
-            f'<div class="fact"><span class="fact-label">Template VMID</span><span class="fact-value">{tpl_val}</span></div>'
-            f'<div class="fact"><span class="fact-label">Access method</span><span class="fact-value">{access_val}</span></div>'
-            '</div>'
+            '<dl class="facts pool-facts">'
+            f'{_pool_fact("Pool ready", ready_val, ready_note)}'
+            f'{_pool_fact("Pool code", code_val, origin)}'
+            f'{_pool_fact("Template VMID", tpl_val, tpl_note)}'
+            f'{_pool_fact("Access method", access_val)}{name_fact}'
+            '</dl>'
             f'{warn_html}{vms_html}</section>'
         )
     return card("Workshop pools", "".join(blocks))
+
+
+def _pool_fact(label: str, value: str, note: str = "", *, wide: bool = False) -> str:
+    help_text = f'<span class="fact-help muted small">{esc(note)}</span>' if note else ""
+    return (f'<div class="fact{" wide" if wide else ""}">'
+            f'<dt class="fact-label">{label}</dt>'
+            f'<dd><div class="fact-value">{value}</div>{help_text}</dd></div>')
 
 
 def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
@@ -384,7 +394,7 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
                     if comp.status == "live" else "")
 
     sections = []
-    for entry in entries:
+    for index, entry in enumerate(entries):
         s_name = entry.get("scenario_name") or ""
         cur_code = entry.get("pool_code") or ""
         eff = entry.get("effective_spec") or {}
@@ -392,7 +402,7 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
         has_pw = bool(eff.get("has_password"))
 
         # --- Pin existing pool form ---
-        opts = ['<option value="">&mdash; Pick an existing portal pool &mdash;</option>']
+        opts = ['<option value="">Select a workshop pool</option>']
         for p in portal_pools:
             pcode = p.get("code") or ""
             pname = p.get("name") or pcode
@@ -403,8 +413,8 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
             sel = " selected" if cur_code and pcode == cur_code else ""
             opts.append(
                 f'<option value="{esc(pcode)}"{sel}>'
-                f'{esc(pname)} ({esc(pcode)}) &mdash; {esc(tpl_txt)} '
-                f'&middot; {pavail}/{ptot} ready</option>'
+                f'{esc(pcode)} &middot; {pavail}/{ptot} ready &middot; {esc(tpl_txt)}'
+                f'{" &middot; " + esc(pname) if pname != pcode else ""}</option>'
             )
         select_field = (
             f'<label>Existing workshop pool<select name="pool_code">{"".join(opts)}</select></label>'
@@ -415,7 +425,7 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
             + '</p>'
         )
         manual_field = (
-            '<label>Or enter pool code<input name="pool_code_manual" '
+            f'<label>{"Or enter pool code" if portal_pools else "Pool code"}<input name="pool_code_manual" '
             'placeholder="e.g. ABCD12" autocomplete="off"></label>'
             if not portal_ok else ""
         )
@@ -431,18 +441,20 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
                 '<button class="btn danger" type="submit">Clear pin</button></form>'
             )
         pin_label = "Change or clear pool selection" if cur_code else "Use an existing workshop pool"
+        pin_id = f"pool-pin-{index}"
         pin_block = (
             f'<details class="admin-disclosure"><summary>{pin_label}</summary>'
-            f'<form method="post" action="{action_url}" class="stack"{live_confirm}>'
+            '<div>'
+            f'<form method="post" action="{action_url}" id="{pin_id}" class="stack"{live_confirm}>'
             f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
             f'<input type="hidden" name="scenario_name" value="{esc(s_name)}">'
             '<input type="hidden" name="mode" value="pin">'
             f'{select_field}{manual_field}'
             '<span class="help">Ending the competition releases its claims and keeps the external pool.</span>'
-            '<div class="row-actions"><button class="btn primary" type="submit">Use pool</button></div>'
             '</form>'
-            + (f'<div class="mt">{clear_btn}</div>' if clear_btn else "")
-            + '</details>'
+            f'<div class="form-foot">{clear_btn}'
+            f'<button class="btn primary" type="submit" form="{pin_id}">Use pool</button>'
+            '</div></div></details>'
         )
 
         # --- Provisioning config override form ---
@@ -452,8 +464,10 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
         count_val = esc(eff.get("vm_count", 2))
         ttl_val = esc(eff.get("guac_link_ttl_seconds", 7200))
         grp_val = str(eff.get("group") or "Challenge")
-        pw_placeholder = ("Leave blank to keep current password"
-                          if has_pw else "Template login password")
+        password_help_id = f"pool-password-help-{index}"
+        password_help_attr = f' aria-describedby="{password_help_id}"' if has_pw else ""
+        password_hint = (f'<span class="help pool-password-help" id="{password_help_id}">'
+                         'Leave the password blank to keep the current one.</span>' if has_pw else "")
         acc_opts = "".join(
             f'<option value="{m}"{" selected" if acc_val == m else ""}>{m.upper()}</option>'
             for m in ("ssh", "vnc", "rdp")
@@ -472,7 +486,7 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
         reset_form = ""
         if has_override:
             reset_form = (
-                f'<form method="post" action="{action_url}" class="inline mt" '
+                f'<form method="post" action="{action_url}" class="inline" '
                 'data-confirm="Reset this scenario\'s pool configuration back to '
                 'the scenario / pools.yaml defaults?">'
                 f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
@@ -485,34 +499,38 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
                          (' <span class="tag ended">not configured</span>'
                           if not eff else ""))
         open_attr = " open" if (has_override or not eff) else ""
+        override_id = f"pool-override-{index}"
         override_block = (
             f'<details class="admin-disclosure"{open_attr}>'
             f'<summary>Edit provisioning settings{summary_badge}</summary>'
-            f'<form method="post" action="{action_url}" class="stack">'
+            '<div>'
+            f'<form method="post" action="{action_url}" id="{override_id}" class="stack">'
             f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
             f'<input type="hidden" name="scenario_name" value="{esc(s_name)}">'
             '<input type="hidden" name="mode" value="override">'
-            '<div class="form-grid pool-config-fields">'
+            '<div class="pool-provision">'
+            '<fieldset><legend>VM template</legend><div class="form-grid">'
             f'<label>Template VMID<input name="template_vm_id" type="number" min="1" required value="{tpl_val}"></label>'
             f'<label>Access method<select name="template_vm_access_method">{acc_opts}</select></label>'
-            f'<label>Group<select name="group">{grp_opts}</select></label>'
             f'<label>Template username<input name="template_vm_username" required value="{user_val}" autocomplete="off"></label>'
-            f'<label>Template password<input name="template_vm_password" type="password" placeholder="{esc(pw_placeholder)}" autocomplete="new-password"></label>'
+            f'<label>Template password<input name="template_vm_password" type="password" autocomplete="new-password"{password_help_attr}></label>'
+            f'{password_hint}</div></fieldset>'
+            '<fieldset><legend>New pool</legend><div class="form-grid">'
+            f'<label class="pool-group">Group<select name="group">{grp_opts}</select></label>'
             f'<label>Initial VM count<input name="vm_count" type="number" min="0" value="{count_val}"></label>'
-            f'<label>Guacamole link TTL (s)<input name="guac_link_ttl_seconds" type="number" min="60" value="{ttl_val}"></label>'
-            '</div>'
+            f'<label>Link lifetime (s)<input name="guac_link_ttl_seconds" type="number" min="60" value="{ttl_val}"></label>'
+            '</div></fieldset></div>'
             f'{reprov_check}'
-            '<div class="row-actions"><button class="btn" type="submit">Save override</button></div>'
             '</form>'
-            f'{reset_form}</details>'
+            f'<div class="form-foot">{reset_form}'
+            f'<button class="btn primary" type="submit" form="{override_id}">Save override</button>'
+            '</div></div></details>'
         )
 
         heading = f'<h3>{esc(s_name)}</h3>' if multi else ""
         sections.append(f'<section class="pool-entry stack">{heading}{pin_block}{override_block}</section>')
 
-    return ('<section class="card"><div class="card-head">'
-            '<h2>Pool configuration &amp; selection</h2></div>'
-            f'{"".join(sections)}</section>')
+    return card("Pool configuration & selection", "".join(sections), cls="pool-manage")
 
 
 def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
@@ -542,11 +560,11 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
         elif p.status == "invited":
             score = '<span class="small muted">not started</span>'
         else:
-            score = '<span class="muted">—</span>'
+            score = '<span class="muted">–</span>'
         last = row.get("last_checkin")
         stale = (p.status == "running" and (not last or now - float(last) > 120))
         checkin = (f'<span class="{"stale" if stale else ""}">{esc(_rel_ts(last))}</span>'
-                   if (last or p.status == "running") else '<span class="muted">—</span>')
+                   if (last or p.status == "running") else '<span class="muted">–</span>')
         neutral, danger = [], []
         slots = (slots_by_player or {}).get(p.player_id) or []
         active = comp.status == "live" and p.status in ("invited", "running")
@@ -586,7 +604,7 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
                            f'<button class="btn">Release box</button></form>')
         sep = '<span class="act-sep" aria-hidden="true"></span>' if neutral and danger else ""
         actions = "".join(neutral) + sep + "".join(danger)
-        actions_cell = '<span class="muted">—</span>'
+        actions_cell = '<span class="muted">–</span>'
         if actions:
             actions_cell = (f'<div class="menu-wrap"><button type="button" class="btn sm ghost" '
                             f'data-menu-btn aria-haspopup="true" aria-expanded="false" '
@@ -632,7 +650,9 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
         header_control = f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/rerun" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn primary">Rerun competition</button></form>'
         delete_control = f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/delete" class="inline" data-confirm="Remove this competition and its player records? This cannot be undone."><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn danger">Remove competition</button></form>'
     join_path = f"/c/{comp.slug}/join"
-    join_url = f"{public_base.rstrip('/')}{join_path}" if public_base else join_path
+    join_base = (public_base or "").rstrip("/")
+    join_url = join_base + join_path
+    join_url_display = (f"{esc(join_base)}<wbr>" if join_base else "") + esc(join_path)
     csv_btn = (f'<a class="btn ghost" href="/admin/api/competitions/{esc(comp.id)}'
                f'/export.csv">Export CSV</a>'
                if comp.status in ("live", "ended") else "")
@@ -659,9 +679,11 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
         blocked = bool(predeploy_warn)
         stale_pin = (pool.get("status") == "unpinned"
                      and bool(comp.workshop_pool_code))
+        pool_entries = (pool_details or {}).get("entries") or []
+        has_ready_detail = len(pool_entries) == 1 and pool_entries[0].get("status") == "ok"
         if blocked:
             pool_line = callout("warn", esc(predeploy_warn))
-        elif pool.get("status") == "ok":
+        elif pool.get("status") == "ok" and not has_ready_detail:
             pool_line = (f"<p class=\"meta\">{int(pool.get('available') or 0)} of "
                          f"{int(pool.get('total') or 0)} boxes ready to claim</p>")
         elif stale_pin:
@@ -755,7 +777,7 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
                 pool_ready = f'{int(pool.get("available") or 0)} / {int(pool.get("total") or 0)}'
             else:
                 pool_ready = {"unpinned": "Not provisioned", "unavailable": "Unavailable"}.get(
-                    pool.get("status"), "—")
+                    pool.get("status"), "–")
             if comp.status == "ended":
                 pool_ready = "Released"
             pool_link = f'<a href="{base}/boxes">Boxes &amp; pool</a>'
@@ -778,8 +800,8 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
                     join_state = "Joins open" if comp.join_open else "Joins closed"
                 join_card = f"""<section class="card stack"><h2>Team access</h2>
 <div class="row"><p class="meta">{join_state}</p>{join_control}</div>
-<div class="fact"><span class="fact-label">Join URL</span>
-<div class="admin-copy-field"><code>{esc(join_url)}</code>{_copy_btn(join_url, "Copy link")}</div></div>
+<div class="fact"><div class="row"><span class="fact-label">Join URL</span>{_copy_btn(join_url, "Copy link")}</div>
+<div class="admin-copy-field"><code>{join_url_display}</code></div></div>
 </section>"""
                 timing_card = ""
                 if comp.status == "live":
@@ -829,7 +851,7 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
         else:  # activity
             out = []
             for r in (audit_rows or []):
-                out.append(f'<tr><td class="admin-identity" data-th=""><strong><code>{esc(r.action)}</code></strong></td>'
+                out.append(f'<tr><td class="admin-identity" data-th="">{_audit_action(r.action)}</td>'
                            f'<td class="num" data-th="Time">{esc(_fmt_ts(r.ts))}</td>'
                            f'<td data-th="Actor">{esc(r.actor)}</td>'
                            f'<td data-th="Detail">{_audit_detail_cell(r.details_json)}</td></tr>')

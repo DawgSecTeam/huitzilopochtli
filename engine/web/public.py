@@ -77,8 +77,8 @@ def _join_box(comp: dict, viewer_comp: Optional[CompetitionRecord] = None) -> st
         if viewer_comp.id == comp["id"]:
             return (callout("ok", "You're in this competition.") +
                     f'<a class="btn primary" href="{run_url}">Go to my run</a>')
-        return (f'<p class="muted small">You\'re in {esc(viewer_comp.name)} — '
-                f'one competition at a time.</p><a class="btn" href="{run_url}">Go to my run</a>')
+        return (f'<p class="muted small">You\'re already in {esc(viewer_comp.name)}.</p>'
+                f'<a class="btn" href="{run_url}">Go to my run</a>')
     if comp["status"] == "live" and comp["join_open"] and \
             (comp["max_players"] <= 0 or comp["player_count"] < comp["max_players"]):
         return f'<a class="btn primary" href="/c/{esc(comp["slug"])}/join">Join this competition</a>'
@@ -149,7 +149,7 @@ def competition_page(data: dict, *, refresh: int = 5,
     else:
         board_body = _board_table(
             rows,
-            empty=("No scored runs — reserved seats that never bound a box are not listed."
+            empty=("No scored runs. Only teams that bound a box appear here."
                    if comp["status"] == "ended" else "No players yet."))
     shot_btn = ('' if comp.get("leaderboard_hidden") else
                 ('<button type="button" class="btn" data-shot '
@@ -208,7 +208,7 @@ def join_form_page(comp: CompetitionRecord, error: str = "",
     if blocked_comp is not None:
         body = f"""{hdr}
 <section class="card narrow stack">
-{callout("warn", f"You're already in {esc(blocked_comp.name)}. A player can compete in only one competition at a time — finish or leave your current run before joining another.")}
+{callout("warn", f"You're already in {esc(blocked_comp.name)}. Finish or leave your current run before joining another competition.")}
 <div class="actions"><a class="btn primary" href="/c/{esc(blocked_comp.slug)}/me">Go to my run</a>
 <a class="btn ghost" href="/c/{esc(blocked_comp.slug)}">Its leaderboard</a></div>
 </section>"""
@@ -230,7 +230,7 @@ def join_form_page(comp: CompetitionRecord, error: str = "",
 <form method="post" action="/c/{esc(comp.slug)}/recover" class="stack">
 <label>Recovery code<input name="recovery_code" required autocomplete="off"></label>
 <label>Seat name<input name="name" maxlength="40" required value="{esc(recoverable_name)}"></label>
-<button class="btn primary" type="submit">That's me — recover my seat</button>
+<button class="btn primary" type="submit">Recover my seat</button>
 </form>
 <p class="muted small">Use the recovery code from the captain’s dashboard or ask the organizer.</p>
 </section>"""
@@ -262,7 +262,7 @@ def team_join_page(comp: CompetitionRecord, player: PlayerRecord, csrf: str,
 </section>"""
         return layout(f"Join {comp.name}", body, comp=comp, current="home")
     url = f"/c/{esc(comp.slug)}/team/{esc(player.team_token_plain or '')}"
-    body = f"""{page_header(f"Join {player.display_name}", meta=f"A team in {esc(comp.name)} invited you. You share their boxes, their score and their clock — your name joins the team roster.", crumbs=crumbs(("Competitions", "/"), (comp.name, f"/c/{comp.slug}"), ("Team invite", "")))}
+    body = f"""{page_header(f"Join {player.display_name}", meta=f"A team in {esc(comp.name)} invited you to share its boxes, score, and clock.", crumbs=crumbs(("Competitions", "/"), (comp.name, f"/c/{comp.slug}"), ("Team invite", "")))}
 <section class="card narrow stack">
 {callout("error", esc(error)) if error else ""}
 <form method="post" action="{url}" class="stack">
@@ -270,9 +270,8 @@ def team_join_page(comp: CompetitionRecord, player: PlayerRecord, csrf: str,
 <label>Your name<input name="name" maxlength="60" required autofocus placeholder="e.g. Grace H." value="{esc(submitted_name)}"></label>
 <button class="btn primary" type="submit">Join the team</button>
 </form>
-<p class="muted small">This name is listed on the team roster only — it never
-takes a competition seat, a VM or a join code. Everyone on the team shares
-one run: same boxes, same score, same clock.</p>
+<p class="muted small">Your name appears on the roster under the team’s
+existing competition seat.</p>
 </section>"""
     return layout(f"Join {comp.name}", body, comp=comp, current="home")
 

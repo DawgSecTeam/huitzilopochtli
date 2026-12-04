@@ -76,7 +76,7 @@ def test_layout_has_both_theme_token_sets_and_no_flash_script():
     assert "html[data-theme=light]" in web.CSS and "--bg:#f7f1e3" in web.CSS
     assert "Palatino,Georgia,serif" in web.CSS
     assert "--line-2:#8d7f66" in web.CSS
-    assert "border-radius:50%" in web.CSS
+    assert "border-radius:var(--dot-radius);corner-shape:squircle" in web.CSS
     assert ".card{background:var(--surface);border:1px solid var(--line);border-radius:0" in web.CSS
     head = page.split("</head>")[0]
     assert '<script src="/static/theme-init.js.' in head
@@ -240,7 +240,7 @@ def test_time_cell_counts_down_then_goes_quiet():
                 leaderboard=[_board_row(status="finished", remaining_s=0)]))):
         assert ">final<" not in page and "finished<" not in page
     me = web.home_competition_page(_comp(), _player(status="finished"), None, [])
-    assert ">final<" not in me and '<div class="stat-clock"><span class="muted">—</span></div>' in me
+    assert ">final<" not in me and '<div class="stat-clock"><span class="muted">–</span></div>' in me
 
 
 def test_competition_actions_are_on_the_relevant_tabs():
@@ -388,7 +388,7 @@ def test_status_dots_carry_the_word_in_a_tooltip():
 def test_service_dots_carry_text_not_color_alone():
     dots = web._service_dots([{"display": "Demo web", "state": "UP"},
                               {"display": "SSH", "state": "DOWN"}])
-    assert 'title="Demo web — UP"' in dots and 'title="SSH — DOWN"' in dots
+    assert 'title="Demo web: UP"' in dots and 'title="SSH: DOWN"' in dots
     assert "1/2 up" in dots
 
 
@@ -409,7 +409,7 @@ def test_relative_timestamps():
     assert web._rel_ts(now - 3, now) == "just now"
     assert web._rel_ts(now - 42, now) == "42s ago"
     assert web._rel_ts(now - 300, now) == "5m ago"
-    assert web._rel_ts(None, now) == "—"
+    assert web._rel_ts(None, now) == "–"
 
 
 def test_join_box_reasons():
@@ -611,7 +611,7 @@ def test_admin_roster_disqualified_player_offers_remove_only():
     assert 'class="btn danger">Remove</button>' in page
     assert "Disqualify" not in page
     assert "Retry VM" not in page and "Reissue code" not in page
-    assert '<span class="muted">—</span></td></tr>' not in page
+    assert '<span class="muted">–</span></td></tr>' not in page
 
 
 def test_derive_slug():
@@ -702,7 +702,7 @@ def test_styleguide_page_renders_the_component_kit():
     assert 'class="btn primary"' in page and 'class="btn danger"' in page
     assert 'class="sdot ok"' in page and 'class="sdot danger"' in page
     assert 'class="score-cell"' in page and "hardening 210 · services 346" in page
-    assert "--display-bg:#0e0e0d" in web.CSS and "Palette — cream (light)" in page
+    assert "--display-bg:#0e0e0d" in web.CSS and "Light palette" in page
     assert ">final<" not in page
     assert 'action="/admin/logout"' in page
     for other in (web.index_page([]), web.competition_page(_payload())):

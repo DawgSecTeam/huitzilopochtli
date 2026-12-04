@@ -190,7 +190,7 @@ def test_disqualified_player_keeps_the_seat_until_removed(tmp_path):
                                  headers={"Cookie": cookie})
         assert status == 200
         assert "Ada" in roster
-        assert 'data-tip="Disqualified"' in roster
+        assert '<span class="tag danger">Disqualified</span>' in roster
         assert f'action="/admin/players/{ada["player_id"]}/reinstate?tab=teams"' in roster
         assert f'action="/admin/players/{ada["player_id"]}/remove?tab=teams"' in roster
         assert f'/admin/players/{ada["player_id"]}/disqualify' not in roster

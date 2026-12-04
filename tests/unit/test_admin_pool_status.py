@@ -31,7 +31,7 @@ def test_join_url_copy_carries_the_whole_url():
     page = _admin_page(_comp(), {"leaderboard": []}, [], "csrf",
                                       public_base="http://10.0.0.160:8080")
     assert 'data-copy="http://10.0.0.160:8080/c/demo/join"' in page
-    assert "<code>http://10.0.0.160:8080/c/demo/join</code>" in page
+    assert "<code>http://10.0.0.160:8080<wbr>/c/demo/join</code>" in page
     plain = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
     assert 'data-copy="/c/demo/join"' in plain
 

@@ -50,11 +50,12 @@ def styleguide_page() -> str:
 <p>Body copy runs in the sans face at 16px. <a href="#">A link</a> takes the
 readable accent; <span class="muted">muted text</span> and
 <span class="small">small text</span> stay chrome-quiet.</p>
-<p class="meta">.meta — the caption line under a page title</p>
-<p class="help">.help — the whisper under a form field</p>''', meta="serif display · sans labels")}
+<p class="meta">A caption under a page title (.meta)</p>
+<p class="help">Help text under a form field (.help)</p>''', meta="serif display · sans labels")}
+{card("Borders", "<p>Cards, controls, menus, and notices use square corners. Use an even outline around a panel, and use text or a full-panel tint to mark a status.</p>")}
 <div class="admin-config-grid">
-{card("Palette — dark roast (:root)", swatches("dark"))}
-{card("Palette — cream (light)", swatches("light"))}
+{card("Dark palette", swatches("dark"))}
+{card("Light palette", swatches("light"))}
 </div></section>
 
 <section id="controls" class="admin-stack">
@@ -69,9 +70,9 @@ readable accent; <span class="muted">muted text</span> and
 <button class="btn copied" type="button">Copied</button>
 <button class="icon-btn" type="button" aria-label="Theme toggle demo" title="Theme toggle demo"><svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg><svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg></button></p>
 <div class="menu-wrap"><button type="button" class="btn" data-menu-btn aria-haspopup="true" aria-expanded="false">Actions <span aria-hidden="true">▾</span></button>
-<div class="menu" hidden><form class="inline" data-confirm="Styleguide demo — this form goes nowhere."><button class="btn" type="submit">Row action</button></form>
+<div class="menu" hidden><form class="inline" data-confirm="Confirm the sample action?"><button class="btn" type="submit">Row action</button></form>
 <span class="act-sep" aria-hidden="true"></span>
-<form class="inline" data-confirm="Styleguide demo — this form goes nowhere."><button class="btn danger" type="submit">Destructive</button></form></div></div>''', meta="one 32px height · fill carries importance")}
+<form class="inline" data-confirm="Confirm the sample action?"><button class="btn danger" type="submit">Destructive</button></form></div></div>''', meta="fill carries importance")}
 
 {card("Navigation & progress", f'''<div class="stack">
 {crumbs(("Dashboard", "/admin"), ("Friday Night Ranked", "/admin"), ("Teams", ""))}
@@ -84,7 +85,7 @@ readable accent; <span class="muted">muted text</span> and
 <div class="form-grid form-lead">
 <label>Name<input name="sg-name" type="text" placeholder="Friday Night Ranked"></label>
 <label>Scenario<select><option>Broadneck Post</option></select>
-<span class="help">.help — one line of context under a field.</span></label>
+<span class="help">Choose the box teams will harden.</span></label>
 </div></fieldset>
 <fieldset><legend>Lineup & rules</legend>
 <div class="opt-list">

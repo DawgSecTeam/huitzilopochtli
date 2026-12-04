@@ -162,8 +162,8 @@ document.addEventListener('click',function(ev){
 /* [data-shot] paints the closest .board section onto a canvas and puts the
    PNG on the clipboard (download fallback where ClipboardItem is missing).
    Hand-rolled renderer: the engine ships no third-party JS, so the table is
-   redrawn element by element from the live DOM — backgrounds, borders, round
-   status dots, and per-line text with its computed font and colors. */
+   redrawn element by element from the live DOM, including backgrounds,
+   borders, status dots, and text with its computed font and colors. */
 function shotOpaque(color){return !!color&&color!=='transparent'&&color!=='rgba(0, 0, 0, 0)';}
 function shotFont(cs){
   return cs.fontStyle+' '+cs.fontWeight+' '+cs.fontSize+' '+cs.fontFamily;
@@ -210,32 +210,49 @@ function shotSkip(el){
   return tag==='BUTTON'||tag==='INPUT'||tag==='SELECT'||tag==='TEXTAREA'||tag==='SVG'
     ||tag==='SCRIPT'||tag==='STYLE'||tag==='NOSCRIPT';
 }
+function shotClipDot(ctx,rect,style){
+  ctx.beginPath();
+  var shape=style.getPropertyValue('corner-top-left-shape');
+  if(shape==='squircle'||shape==='superellipse(2)'){
+    // CSS squircle follows |x|^4 + |y|^4 = 1 at a 50% corner radius.
+    var halfWidth=rect.width/2,halfHeight=rect.height/2;
+    for(var i=0;i<48;i++){
+      var angle=i*Math.PI/24;
+      var x=Math.cos(angle),y=Math.sin(angle);
+      var scale=Math.pow(x*x*x*x+y*y*y*y,-.25);
+      ctx.lineTo(rect.left+halfWidth*(1+x*scale),rect.top+halfHeight*(1+y*scale));
+    }
+  }else{
+    var radius=parseFloat(style.borderTopLeftRadius);
+    if(style.borderTopLeftRadius.endsWith('%'))radius*=rect.width/100;
+    ctx.moveTo(rect.left+radius,rect.top);
+    ctx.arcTo(rect.right,rect.top,rect.right,rect.bottom,radius);
+    ctx.arcTo(rect.right,rect.bottom,rect.left,rect.bottom,radius);
+    ctx.arcTo(rect.left,rect.bottom,rect.left,rect.top,radius);
+    ctx.arcTo(rect.left,rect.top,rect.right,rect.top,radius);
+  }
+  ctx.closePath();
+  ctx.clip();
+}
 function paintShots(el,ctx,rootRect){
   var cs=getComputedStyle(el);
   if(shotSkip(el))return;
   if(cs.visibility!=='visible'||cs.display==='none')return;
   var rect=el.getBoundingClientRect();
   if(rect.bottom<rootRect.top||rect.top>rootRect.bottom)return;
-  var small=Math.min(rect.width,rect.height);
-  var radius=parseFloat(cs.borderTopLeftRadius)||0;
+  var isDot=el.matches('.sdot,.svcs .dot');
   var bg=cs.backgroundColor;
-  if(!shotOpaque(bg)&&el.classList&&el.classList.contains('sdot')){
-    var pcs=getComputedStyle(el,'::before');
-    if(pcs&&shotOpaque(pcs.backgroundColor)){bg=pcs.backgroundColor;}
+  if(isDot){
+    if(el.classList.contains('sdot')){
+      cs=getComputedStyle(el,'::before');
+      bg=cs.backgroundColor;
+    }
+    ctx.save();
+    shotClipDot(ctx,rect,cs);
   }
   if(shotOpaque(bg)){
     ctx.fillStyle=bg;
-    if(radius>0&&radius>=small/2&&small<=14){
-      /* A status dot: fill the circle it declares, never a square. */
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(rect.left+rect.width/2,rect.top+rect.height/2,small/2,0,Math.PI*2);
-      ctx.clip();
-      ctx.fillRect(rect.left,rect.top,rect.width,rect.height);
-      ctx.restore();
-    }else{
-      ctx.fillRect(rect.left,rect.top,rect.width,rect.height);
-    }
+    ctx.fillRect(rect.left,rect.top,rect.width,rect.height);
   }
   ['Top','Bottom','Left','Right'].forEach(function(side){
     var w=parseFloat(cs['border'+side+'Width'])||0;
@@ -249,6 +266,7 @@ function paintShots(el,ctx,rootRect){
       ctx.fillRect(side==='Left'?rect.left:rect.right-w,rect.top,w,rect.height);
     }
   });
+  if(isDot)ctx.restore();
 }
 function shotWalk(el,ctx,rootRect){
   paintShots(el,ctx,rootRect);
@@ -367,7 +385,7 @@ function pollFail(){
     pollBanner=document.createElement('div');
     pollBanner.className='poll-err';
     pollBanner.setAttribute('role','status');
-    pollBanner.textContent='Connection lost — retrying…';
+    pollBanner.textContent='Connection lost. Retrying…';
     document.body.appendChild(pollBanner);
   }
   if(pollBanner)pollBanner.hidden=false;

@@ -23,7 +23,7 @@ def _run_clock(comp: CompetitionRecord, player: PlayerRecord,
     elif comp.status == "live" and player.status == "invited":
         time_block = '<span class="muted small">Starts when your first box joins</span>'
     else:
-        time_block = '<span class="muted">—</span>'
+        time_block = '<span class="muted">–</span>'
     return time_block, end_note, competition_ends, remaining
 
 
@@ -42,10 +42,9 @@ def _run_score_block(row: dict, player: PlayerRecord, big_class: str) -> str:
                 '<div class="muted small">Disqualified: the box keeps '
                 'scoring its own report; the board is closed to this run.</div>')
     if joined:
-        return (f'<div class="{big_class} muted">—</div>'
-                '<div class="muted small">Your box is joined — waiting for its '
-                'first engine check-in.</div>')
-    return f'<div class="{big_class} muted">—</div>'
+        return (f'<div class="{big_class} muted">–</div>'
+                '<div class="muted small">Your box is joined. Waiting for its first engine check-in.</div>')
+    return f'<div class="{big_class} muted">–</div>'
 
 
 JOIN_ICON_NAME = "Join Competition Box"

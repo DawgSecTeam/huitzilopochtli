@@ -120,7 +120,7 @@ class AdminRoutesMixin:
         cookie_tok = self._cookie(self.LOGIN_CSRF_COOKIE) or ""
         if not cookie_tok or not hmac.compare_digest(str(form.get("csrf", "")),
                                                       cookie_tok):
-            self._render_login_page("This form expired — reload and try again.",
+            self._render_login_page("This form expired. Reload and try again.",
                                     status=403)
             return
         username = str(form.get("username", ""))

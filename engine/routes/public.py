@@ -336,7 +336,7 @@ class PublicRoutesMixin:
                         comp,
                         error=(f"'{other.display_name}' is already competing "
                                f"in {other_comp.name}. A player can be in only "
-                               "one competition at a time — choose a different "
+                               "one competition at a time. Choose a different "
                                "name or wait for that run to end."),
                         submitted_name=name))
                     return
