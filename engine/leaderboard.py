@@ -33,14 +33,17 @@ def competitions_for_scenario(store: Store, scenario_name: str) -> list:
 
 
 def get_competition_leaderboard(store: Store, comp,
-                                *, include_ids: bool = False) -> list:
+                                *, include_ids: bool = False,
+                                include_hidden: bool = False) -> list:
     """A competition's board in the legacy ``/leaderboard`` row shape.
 
     Equal totals share a rank, matching the competition pages (standard
     competition ranking: 1, 2, 2, 4). Internal IDs (``player_id``, ``box_id``)
-    are omitted on unauthenticated public calls.
+    are omitted on unauthenticated public calls, and ``include_hidden`` lets an
+    admin read a board the player site is not showing.
     """
-    board = competition_mod.leaderboard_payload(store, comp)["leaderboard"]
+    board = competition_mod.leaderboard_payload(
+        store, comp, include_hidden=include_hidden)["leaderboard"]
     by_player = {p.player_id: p for p in store.list_players(comp.id)}
     rows = []
     for row in board:

@@ -81,6 +81,10 @@ class MigrationsMixin:
                 ("workshop_pool_name", "TEXT"),
                 ("auto_end", "INTEGER NOT NULL DEFAULT 0"),
                 ("scheduled_end_at", "REAL"),
+                ("paused_at", "REAL"),
+                ("pause_state", "TEXT NOT NULL DEFAULT 'none'"),
+                ("pause_error", "TEXT"),
+                ("pause_total_s", "REAL NOT NULL DEFAULT 0"),
             )),
             ("boxes", (("competition_id", "TEXT"), ("player_id", "TEXT"))),
             ("scores", (
@@ -109,6 +113,7 @@ class MigrationsMixin:
                 ("claim_last_attempt_at", "REAL"),
                 ("claim_last_poll_at", "REAL"),
                 ("box_released_at", "REAL"),
+                ("pause_offset_s", "REAL NOT NULL DEFAULT 0"),
             )),
             ("competitions", (("leaderboard_hidden", "INTEGER NOT NULL DEFAULT 0"),)),
         ):

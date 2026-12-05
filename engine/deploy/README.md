@@ -40,12 +40,17 @@ pool values live in `pools.yaml`, keyed by scenario name; `HUITZ_POOLS_FILE`
 copies a local map into place on install. A box with no entry falls back to
 the committed `${VAR}` placeholders.
 
-`install.sh` refuses to run while `/health` reports a live competition; set
-`HUITZ_DEPLOY_FORCE=1` only for an explicit emergency. A mid-run code swap can
-orphan End-time pool cleanup. The refusal names the live competitions
-(`/health` carries a bounded `live_competitions` list alongside the `live`
-count); it is engine-wide on purpose — any live run can be orphaned, not just
-the one being touched.
+Deploying over a live field is supported. `install.sh` reads `/health` and
+*names* the live competitions instead of refusing them: a stop ends the process
+by draining — the sweep loop stops, live SSE pages are closed, requests already
+being served get to finish (budget:
+`HUITZILOPOCHTLI_DRAIN_TIMEOUT_S`, default 5 s, inside the unit's
+`TimeoutStopSec=20`) — and only then is the port released. Everything a live
+competition needs is in SQLite and on the portal, not in the process, so
+scores, run clocks, pool pins, claims and the pending release queue all carry
+across the restart. **A reload never tears anything down**: pool cleanup happens
+only on an explicit End, and the sweep retries it if it was mid-flight.
+See [Reloading a live engine](#reloading-a-live-engine).
 
 Generated admin credentials are written to
 `/root/huitz-engine-credentials.txt` (0600). Change them in `engine.env` and
@@ -54,22 +59,57 @@ restart the service.
 `install.sh` is idempotent for code-only upgrades: it re-copies the bundle,
 keeps an existing `engine.env`, and restarts the unit.
 
-To upgrade a running engine: build a new tarball, extract to `/tmp`, copy
-`common/` and `engine/` into `/opt/huitzilopochtli/engine/`, copy
-`engine/deploy/` to `/opt/huitzilopochtli/engine/deploy/`, then
-`systemctl restart huitzilopochtli-engine`. **The service runs as `huitz`, not
-root, and the tree is read-only to everyone** — a file the tarball happens to
-carry as `0600`/`0400` (a brand-new module straight out of a checkout is the
-usual case) makes the unit fail with `PermissionError: [Errno 13]` on import.
-After copying, `chmod -R u+rwX,go+rX` the copied trees and then `chmod -R a-w`
-to restore the read-only posture, and confirm the new module is world-readable
-before restarting. Check `systemctl is-active` *and* `/health` afterwards: the
-unit reports `activating` while `Restart=on-failure` retries a failed import. The bundle carries a stamped
-`build_info.json` at its root — copy it to `/opt/huitzilopochtli/engine/`
-alongside `common/` so the admin dashboard (`/admin`, `GET /admin/api/build`)
-can report the exact deployed commit. A git-based deploy writes its own
-`build_info.json` from the pulled checkout (`{"commit": "<full sha>",
-"built_at": "<UTC ISO>", "source": "git"}`).
+## Reloading a live engine
+
+`systemctl restart huitzilopochtli-engine` is the reload. It is safe with
+competitions running, and the steps below are what make it safe — read them if
+you are doing the swap by hand instead of with `install.sh`:
+
+1. Copy the **whole** tree — `common/`, `engine/`, `engine/deploy/`, `boxes/`
+   and `build_info.json` together. Never single files: the engine loads every
+   one of its modules at start, so a partial copy is the one way to hand a
+   running process a mix of old and new code (this has produced a production
+   `AttributeError` before).
+2. Fix the modes before restarting: `chmod -R u+rwX,go+rX` the copied trees,
+   then `chmod -R a-w` to restore the read-only posture. **The service runs as
+   `huitz`, not root, and the tree is read-only to everyone** — a file the
+   tarball happens to carry as `0600`/`0400` (a brand-new module straight out of
+   a checkout is the usual case) makes the unit fail with
+   `PermissionError: [Errno 13]` on import.
+3. Prove it imports *before* touching the service:
+   `python3 -B -c "import sys; sys.path.insert(0, '/opt/huitzilopochtli/engine'); import engine.server"`.
+   A failure here means stop and fix the bundle; the live engine is still
+   running the old code and nothing has been lost.
+4. `systemctl restart` it — not `start`, and not `enable --now`, which is a
+   no-op on an already-active unit and leaves the **old process serving the new
+   tree**, the worst of both.
+5. Check `systemctl is-active` *and* `/health` afterwards. The unit reports
+   `activating` while `Restart=on-failure` retries a failed import, and
+   `/health` answers `started_at` (the process start time) and `commit`, so
+   `install.sh` waits for a *newer* process rather than merely a live one. The
+   bundle carries a stamped `build_info.json` at its root — copy it to
+   `/opt/huitzilopochtli/engine/` alongside `common/` so the admin dashboard
+   (`/admin`, `GET /admin/api/build`) can report the exact deployed commit. A
+   git-based deploy writes its own `build_info.json` from the pulled checkout
+   (`{"commit": "<full sha>", "built_at": "<UTC ISO>", "source": "git"}`).
+
+What a reload does cost: the port is closed for the restart (well under a
+second — the engine binds before it syncs `boxes/`, so arrivals wait in the
+kernel's accept queue instead of getting `ECONNREFUSED`), and anything still
+running when the drain budget expires is cut. Both are survivable by design:
+the box agent queues and retries bundles (architecture.md §9.5), and a cut
+claim, release or cleanup is resumed from stored state by the next sweep —
+which now runs immediately at start rather than after a whole interval. The one
+long thing a reload should not cut is an End-time teardown or a pause/resume cut
+in progress; those hold a portal operation the drain waits for, and both are
+retried if it runs out of time. A stop that found work still running, or any
+competition live, writes `engine_start` / `engine_stop` to the audit log (and
+the console's **Audit** page) with the live list and whether the drain settled —
+`"drained": false` means something was cut and the next sweep is picking it up.
+A quiet start or stop is not logged: the audit log records what happened to the
+field, not service noise.
 
 Backups run daily at 03:15 and keep 14. Run one now with
-`systemctl start huitzilopochtli-backup.service`.
+`systemctl start huitzilopochtli-backup.service`. `install.sh` also snapshots
+`/opt/huitzilopochtli` to `pre-redeploy-*.tgz` before it overwrites the tree, and
+prints the one-command rollback if the new build does not come back.

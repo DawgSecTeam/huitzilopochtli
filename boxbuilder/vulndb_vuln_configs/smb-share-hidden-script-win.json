@@ -1,0 +1,10 @@
+{
+  "name": "smb-share-hidden-script-win",
+  "description": "Practice-box helper (Windows): publishes scored share $SHARE_NAME over C:\\ProgramData\\RedCell\\drop with Everyone = Change, and hides a .ps1 in the share's alternate data stream that launches a System32 shell for the next user who browses in. The share is legitimately scored; the hidden loader is the trap. Vars: SHARE_NAME (default REDCELL-DROP). Hardened state: the stream is gone and the share is restricted. Pairs with a powershell_json check (Get-Item -Stream). Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$n = if ($SHARE_NAME) { $SHARE_NAME } else { 'REDCELL-DROP' }\n$root = 'C:\\ProgramData\\RedCell\\drop'\nNew-Item -ItemType Directory -Force -Path $root | Out-Null\n$readme = Join-Path $root 'README.txt'\nSet-Content -Path $readme -Value 'Drop directory - ops uploads only.' -Encoding ascii\n$hidden = 'Start-Process \"$env:windir\\System32\\cmd.exe\" -WindowStyle Hidden'\nSet-Content -Path $readme -Value $hidden -Encoding ascii -Stream 'ops-loader'\nStart-Service LanmanServer -ErrorAction Ignore\n$share = Get-SmbShare -Name $n -ErrorAction Ignore\nif ($share) { Grant-SmbShareAccess -Name $n -AccountName 'Everyone' -AccessRight Change -Force | Out-Null }\nelse { New-SmbShare -Name $n -Path $root -ChangeAccess 'Everyone' -Description 'Ops drop' | Out-Null }\nWrite-Output \"share with hidden loader planted: $n\"\n$Error.Clear()\n",
+  "depends_on": []
+}

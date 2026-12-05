@@ -5,12 +5,15 @@ import base64
 import dataclasses
 import datetime
 import hmac
+import importlib
 import json
 import math
 import os
+import pkgutil
 import queue
 import re
 import secrets
+import signal
 import ssl
 import sys
 import threading
@@ -26,7 +29,7 @@ from engine import scenario as scenario_mod
 from engine.checkin import CheckinError, handle_checkin
 from engine.enrollment import EnrollError
 from engine.events import EventBus
-from engine.sweeper import dispatch_sweep
+from engine.sweeper import dispatch_sweep, sweep_in_flight
 from engine.store import Store
 
 
@@ -45,6 +48,34 @@ def _sync_report(errors, previous: Optional[str]) -> tuple:
         return "recovered", ""
     return text, text
 
+
+#: How long a stop (or a restart, which is stop-then-start) waits for the work
+#: still in the air — a request being served, and a portal call a finished
+#: request handed to a worker thread — before it gives up and exits anyway.
+#: Cutting one of those is the only thing an engine reload actually costs,
+#: because everything durable lives in SQLite and on the portal. Keep it well
+#: under the unit's TimeoutStopSec so the drain, not SIGKILL, ends the process
+#: (env: HUITZILOPOCHTLI_DRAIN_TIMEOUT_S).
+DEFAULT_DRAIN_TIMEOUT_S = 5.0
+
+#: Advertised on /health so a deployer can tell a drain-aware engine from one it
+#: is about to interrupt; see engine/deploy/guard.py.
+GRACEFUL_STOP = True
+
+#: serve_forever's poll interval: the accept loop only notices a requested stop
+#: when it wakes, so this is dead time on the port during a reload.
+_SERVE_POLL_S = 0.2
+
+#: How often the drain re-checks whether the engine has gone quiet.
+_DRAIN_POLL_S = 0.05
+
+
+def drain_timeout_s() -> float:
+    try:
+        return max(0.0, float(os.environ.get(
+            "HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", DEFAULT_DRAIN_TIMEOUT_S)))
+    except (TypeError, ValueError):
+        return DEFAULT_DRAIN_TIMEOUT_S
 
 
 from engine.pools import ClaimsRuntime, DEFAULT_RUNTIME
@@ -511,9 +542,17 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             self._send_json(200, {
                 "ok": True, "engine": "huitzilopochtli",
                 "competitions": len(comps),
-                # Kept as an integer for engine/deploy/guard.py (a deploy is
-                # refused while any competition is live).
+                # Kept as an integer for engine/deploy/guard.py, which now
+                # reports what is live instead of refusing over it: a reload
+                # drains in-flight work and destroys nothing.
                 "live": len(live),
+                # Process identity, so a deployer can prove the process it is
+                # talking to is the one the new tree started (install.sh waits
+                # for started_at to move) and that a stop will drain rather
+                # than kill.
+                "graceful_stop": GRACEFUL_STOP,
+                "started_at": engine_build.STARTED_AT,
+                "commit": engine_build.build_info().get("commit"),
                 "live_competitions": [
                     {"id": c.id, "slug": c.slug, "name": c.name,
                      "scenario_name": c.scenario_name,
@@ -538,7 +577,8 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
                     return
                 self._send_json(200,
                                 leaderboard.get_competition_leaderboard(
-                                    self.store, comp, include_ids=is_admin))
+                                    self.store, comp, include_ids=is_admin,
+                                    include_hidden=is_admin))
                 return
             if not scenario:
                 self._send_json(400, {"error": "missing scenario query param"})
@@ -555,7 +595,8 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             if comps:
                 self._send_json(200,
                                 leaderboard.get_competition_leaderboard(
-                                    self.store, comps[0], include_ids=is_admin))
+                                    self.store, comps[0], include_ids=is_admin,
+                                    include_hidden=is_admin))
                 return
             self._send_json(200, leaderboard.get_leaderboard(self.store, scenario))
             return
@@ -678,7 +719,10 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             if path.endswith("/pool"):
                 self._send_json(200, claims.pool_details(self.store, comp))
                 return
-            include_hidden = parse_qs(parts.query).get("include_hidden") == ["1"]
+            # Same rule as the dashboard and the CSV export: an admin sees the
+            # whole board. ?include_hidden=0 mirrors the player-site view.
+            include_hidden = parse_qs(parts.query).get(
+                "include_hidden", ["1"])[0] != "0"
             payload = self._admin_competition_payload(comp, include_hidden=include_hidden)
             self._send_json(200, payload)
             return
@@ -921,11 +965,51 @@ class _EngineHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, addr, handler, ssl_ctx=None, max_conns=64, ctx=None):
         self._ssl_ctx = ssl_ctx
+        self.max_conns = max_conns
         self._slots = threading.BoundedSemaphore(max_conns)
         self.event_slots = threading.BoundedSemaphore(
             min(max_conns - 1, max(1, max_conns // 4)))
         self.ctx = ctx
         super().__init__(addr, handler)
+
+    def _slots_idle(self) -> bool:
+        """Try to take every connection slot, then put them straight back.
+
+        A request holds its slot from the moment it is accepted until its handler
+        thread finishes, so holding them all is the same thing as nothing being
+        served. Meaningful only once the accept loop has stopped, because
+        otherwise a new connection could take a slot back between the two
+        halves."""
+        held = 0
+        for _ in range(self.max_conns):
+            if not self._slots.acquire(blocking=False):
+                break
+            held += 1
+        for _ in range(held):
+            self._slots.release()
+        return held >= self.max_conns
+
+    def drain_inflight(self, timeout: float, also_idle=None) -> bool:
+        """Wait until nothing is being served, then give up.
+
+        ``also_idle`` adds a second condition to the same wait — a reload uses it
+        for portal work running in threads that already answered their request
+        (a claim started from the join page keeps going after the browser is
+        redirected). Waiting on both in one loop matters: a request that has
+        finished can leave a portal call in the air, and slots alone would look
+        idle while it was still running.
+
+        Returns True when both went quiet within ``timeout``. False means the
+        engine exits anyway: whatever that work had not yet written is picked up
+        again from stored state by the next sweep.
+        """
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            if self._slots_idle() and (also_idle is None or also_idle()):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_DRAIN_POLL_S)
 
     def server_close(self):
         ctx = getattr(self, "ctx", None)
@@ -935,6 +1019,17 @@ class _EngineHTTPServer(ThreadingHTTPServer):
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
+            # Answer the client instead of dropping the socket silently: a bare
+            # close surfaces as RemoteDisconnected on the other end and looks
+            # like a crash. Plain HTTP only -- a TLS handshake has not happened
+            # yet, so writing an HTTP response there would corrupt the stream.
+            if self._ssl_ctx is None:
+                try:
+                    request.sendall(
+                        b"HTTP/1.1 503 Service Unavailable\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                except OSError:
+                    pass
             self.shutdown_request(request)
             return
         try:
@@ -978,29 +1073,172 @@ def _resolve_server_secret(store: Store) -> bytes:
     return secret
 
 
+#: Not engine code: operator scripts under ``engine/deploy/``, and this module
+#: itself — started as ``python -m engine.server`` it is already loaded as
+#: ``__main__``, and importing it again would build a second copy of the
+#: handler classes and the stop event beside the ones actually serving.
+_PRELOAD_SKIP = {"engine.deploy", "engine.server"}
+
+
+def preload_engine_modules() -> list:
+    """Import every engine module once, before the port opens.
+
+    Several paths import lazily inside functions to dodge import cycles
+    (``engine/sweeper.py``, ``engine/pools.py``, ``engine/competition.py``,
+    ``engine/warmer.py``). A code tree copied over a *running* engine therefore
+    drops a new module into a process still holding the old ones — the
+    mixed-tree ``AttributeError`` that has taken a live field down. Loading the
+    whole package at start closes that window structurally: after this, the
+    process already owns every module it can reach, and new code arrives only
+    with the restart that reloads them.
+
+    ``engine/deploy/`` is operator scripts, never imported by the server, so it
+    is skipped. Returns ``"module: error"`` strings; a module that cannot be
+    imported is reported, not fatal — the tree it lives in may be mid-swap, and
+    refusing to start would take live competitions down with it."""
+    failures: list = []
+    pending = ["engine"]
+    while pending:
+        pkg_name = pending.pop()
+        try:
+            pkg = importlib.import_module(pkg_name)
+            paths = list(pkg.__path__)
+        except Exception as exc:  # noqa: BLE001 — reported, never fatal
+            failures.append(f"{pkg_name}: {exc}")
+            continue
+        for info in pkgutil.iter_modules(paths):
+            name = f"{pkg_name}.{info.name}"
+            if name in _PRELOAD_SKIP or info.name.startswith("__"):
+                continue
+            if info.ispkg:
+                pending.append(name)
+                continue
+            try:
+                importlib.import_module(name)
+            except Exception as exc:  # noqa: BLE001
+                failures.append(f"{name}: {exc}")
+    return failures
+
+
+_STOP_EVENT = threading.Event()
+
+
+def _request_stop(signum, _frame) -> None:
+    """Signal handlers do nothing but set a flag: sqlite writes, portal calls
+    and socket teardown must not run inside one."""
+    _STOP_EVENT.set()
+
+
+def install_stop_handlers() -> bool:
+    """Handle SIGTERM/SIGINT as "finish what you are serving, then exit".
+
+    systemd sends SIGTERM on ``stop`` *and* on ``restart``, and the default
+    disposition ends the process immediately — mid-request, with daemon threads
+    killed where they stood. That is the whole disruption a code reload costs a
+    live competition, and it is fixable here. Returns False when no handler
+    could be installed (a non-main thread, or a platform without SIGTERM), in
+    which case the caller keeps the old KeyboardInterrupt-only behaviour."""
+    installed = 0
+    for name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _request_stop)
+        except (ImportError, OSError, RuntimeError, ValueError):
+            continue
+        installed += 1
+    return bool(installed)
+
+
+def _stopper(stop_event, httpd) -> None:
+    """Break ``serve_forever`` out of its poll when a stop is requested.
+
+    ``shutdown()`` has to be called from a thread other than the one serving,
+    so the main thread stays inside ``serve_forever`` and keeps the
+    KeyboardInterrupt behaviour it has always had."""
+    stop_event.wait()
+    try:
+        httpd.shutdown()
+    except Exception as exc:  # noqa: BLE001 — the exit path still drains
+        print(f"stop: accept loop did not close cleanly: {exc}", file=sys.stderr)
+
+
+def _portal_busy() -> dict:
+    """Portal work outstanding in threads that are not serving a request:
+    claims and releases held open by ``portal_operation``, competitions being
+    torn down, and the sweep workers driving them. Anything that cannot be
+    counted is treated as idle — this gates how long a stop waits, and a broken
+    counter must never be the reason the engine fails to exit."""
+    busy = {"operations": 0, "cleaning": 0, "sweeps": 0}
+    try:
+        busy.update(DEFAULT_RUNTIME.portal_busy())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        busy["sweeps"] = sweep_in_flight()
+    except Exception:  # noqa: BLE001
+        pass
+    return busy
+
+
+def _work_idle() -> bool:
+    busy = _portal_busy()
+    return not (busy["operations"] or busy["cleaning"] or busy["sweeps"])
+
+
+def _drain(httpd, store, *, timeout: float, on_report=None) -> dict:
+    """Finish the process's work in the order that loses least, then release
+    the port and the database. Never raises: this runs on the way out, and a
+    failure here must not be what stops the engine from exiting.
+
+    ``on_report`` is called with the report while the database is still open —
+    that is the last moment the engine can write anything down."""
+    started = time.monotonic()
+    if httpd is not None:
+        ctx = getattr(httpd, "ctx", None)
+        bus = getattr(ctx, "event_bus", None) if ctx is not None else None
+        if bus is not None:
+            # An SSE stream holds a connection slot for as long as the browser
+            # keeps it open; without this the drain would wait out its budget
+            # on an open admin tab.
+            try:
+                bus.close()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            drained = httpd.drain_inflight(timeout, also_idle=_work_idle)
+        except Exception:  # noqa: BLE001
+            drained = False
+        try:
+            httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        drained = True
+    report = {"drained": drained, "busy": _portal_busy(),
+              "seconds": round(time.monotonic() - started, 3)}
+    if on_report is not None:
+        try:
+            on_report(report)
+        except Exception as exc:  # noqa: BLE001
+            print(f"stop: audit write failed: {exc}", file=sys.stderr)
+    if store is not None:
+        try:
+            store.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return report
+
+
 def main() -> None:
+    # A previous engine in this process may have drained already; the stop flag
+    # is module state, not per-call state.
+    _STOP_EVENT.clear()
     db_path = os.environ.get("HUITZILOPOCHTLI_DB_PATH", "huitzilopochtli.db")
     store = Store(db_path)
 
     server_secret = _resolve_server_secret(store)
-
-    engine_record_path = os.environ.get("HUITZILOPOCHTLI_ENGINE_RECORD_PATH")
-    if engine_record_path:
-        record = _load_engine_record(engine_record_path)
-        rubric = record.get("rubric")
-        adversary = record.get("adversary", {})
-        errors = scenario_mod.validate_scenario_record(rubric, adversary)
-        if errors:
-            raise SystemExit(
-                f"{engine_record_path} is not a valid engine record:\n  "
-                + "\n  ".join(errors)
-            )
-        scenario_mod.save_scenario_record(store, rubric, adversary,
-                                          record.get("services", []))
-        print(f"loaded scenario record from {engine_record_path}")
-
-    for sync_error in scenario_mod.sync_box_scenarios(store):
-        print(f"scenario sync: {sync_error}", file=sys.stderr)
 
     Handler.store = store
     Handler.server_secret = server_secret
@@ -1045,10 +1283,15 @@ def main() -> None:
     except ValueError:
         sweep_interval = 15
 
+    drain_timeout = drain_timeout_s()
+
     def _sweep_loop() -> None:
         previous_sync: Optional[str] = None
-        while True:
-            time.sleep(sweep_interval)
+        # Work first, then wait: a restarted engine used to sit idle for a whole
+        # interval before its first tick, which stalled every live
+        # competition's claims and tickets for that long. wait() instead of
+        # sleep() so a stop is noticed immediately.
+        while not _STOP_EVENT.is_set():
             try:
                 message, previous_sync = _sync_report(
                     scenario_mod.sync_box_scenarios(store), previous_sync)
@@ -1072,30 +1315,118 @@ def main() -> None:
                 claims.evict_stale_caches()
             except Exception as exc:
                 print(f"housekeeping error: {exc}", file=sys.stderr)
+            _STOP_EVENT.wait(sweep_interval)
 
-    threading.Thread(target=_sweep_loop, name="huitz-sweep",
-                     daemon=True).start()
+    def _live_slugs() -> list:
+        try:
+            return [c.slug for c in store.list_competitions()
+                    if c.status == "live"][:50]
+        except Exception:  # noqa: BLE001 — the log line is not worth a crash
+            return []
 
-    ctx = EngineContext(
-        store=store,
-        server_secret=Handler.server_secret,
-        admin_token=Handler.admin_token,
-        next_checkin_s=Handler.next_checkin_s,
-        rate_limiter=Handler.rate_limiter,
-        flash_store=Handler.flash_store,
-        claims_runtime=DEFAULT_RUNTIME,
-    )
-    httpd = _EngineHTTPServer((bind_host, port), Handler, ssl_ctx=context,
-                              max_conns=max_conns, ctx=ctx)
+    def _note_stop(report: dict) -> None:
+        """Record a reload that happened over a live field, while the database
+        is still open. A stop with nothing running is not an event worth
+        reading about, so the quiet ones (boot, crash-restart) stay out of the
+        log the console shows."""
+        slugs = _live_slugs()
+        if not slugs and report.get("drained"):
+            return
+        store.add_audit("system", "engine_stop", None, details_json=json.dumps({
+            "commit": engine_build.build_info().get("commit"),
+            "drained": bool(report.get("drained")),
+            "drain_s": report.get("seconds"),
+            "busy": report.get("busy") or {},
+            "live": len(slugs),
+            "live_competitions": slugs,
+        }))
 
-    print(f"huitzilopochtli engine listening on {scheme}://{bind_host}:{port} (db={db_path})")
+    httpd = None
+    sweep_thread = threading.Thread(target=_sweep_loop, name="huitz-sweep",
+                                    daemon=True)
     try:
+        for failure in preload_engine_modules():
+            print(f"engine module preload: {failure}", file=sys.stderr)
+
+        # Bound first, then do the slow part of starting. Until serve_forever
+        # returns nothing is accepted, so the kernel's accept queue carries
+        # whoever arrived while the scenario folder was being synced: a box
+        # check-in sees a slow connection instead of a refused one, and the
+        # agent's queue-and-retry never engages.
+        ctx = EngineContext(
+            store=store,
+            server_secret=Handler.server_secret,
+            admin_token=Handler.admin_token,
+            next_checkin_s=Handler.next_checkin_s,
+            rate_limiter=Handler.rate_limiter,
+            flash_store=Handler.flash_store,
+            claims_runtime=DEFAULT_RUNTIME,
+        )
+        httpd = _EngineHTTPServer((bind_host, port), Handler, ssl_ctx=context,
+                                  max_conns=max_conns, ctx=ctx)
+        print(f"huitzilopochtli engine bound to {scheme}://{bind_host}:{port}, "
+              f"syncing scenarios (db={db_path})")
+
+        engine_record_path = os.environ.get("HUITZILOPOCHTLI_ENGINE_RECORD_PATH")
+        if engine_record_path:
+            record = _load_engine_record(engine_record_path)
+            rubric = record.get("rubric")
+            adversary = record.get("adversary", {})
+            errors = scenario_mod.validate_scenario_record(rubric, adversary)
+            if errors:
+                raise SystemExit(
+                    f"{engine_record_path} is not a valid engine record:\n  "
+                    + "\n  ".join(errors)
+                )
+            scenario_mod.save_scenario_record(store, rubric, adversary,
+                                              record.get("services", []))
+            print(f"loaded scenario record from {engine_record_path}")
+
+        for sync_error in scenario_mod.sync_box_scenarios(store):
+            print(f"scenario sync: {sync_error}", file=sys.stderr)
+
         store.interrupt_admin_deployments()
-        httpd.serve_forever()
+        slugs = _live_slugs()
+        if slugs:
+            # Only a start that is picking live runs back up is worth the audit
+            # row: a unit booting on a quiet engine, or crash-restarting, must
+            # not push service noise into a log that records what happened to
+            # the field.
+            store.add_audit("system", "engine_start", None,
+                            details_json=json.dumps({
+                                "commit": engine_build.build_info().get("commit"),
+                                "pid": os.getpid(),
+                                "live": len(slugs),
+                                "live_competitions": slugs,
+                            }))
+            print(f"resuming {len(slugs)} live competition(s): "
+                  f"{', '.join(slugs[:8])}"
+                  f"{' …' if len(slugs) > 8 else ''}")
+
+        sweep_thread.start()
+        if install_stop_handlers():
+            threading.Thread(target=_stopper, args=(_STOP_EVENT, httpd),
+                             name="huitz-stop", daemon=True).start()
+
+        print(f"huitzilopochtli engine listening on {scheme}://{bind_host}:{port} (db={db_path})")
+        httpd.serve_forever(poll_interval=_SERVE_POLL_S)
     except KeyboardInterrupt:
         pass
     finally:
-        httpd.server_close()
+        _STOP_EVENT.set()
+        try:
+            sweep_thread.join(timeout=2.0)
+        except RuntimeError:
+            pass  # never started: startup failed before the sweep began
+        report = _drain(httpd, store, timeout=drain_timeout,
+                        on_report=_note_stop)
+        if not report["drained"]:
+            busy = report.get("busy") or {}
+            print(f"stop: {drain_timeout:g}s was not enough to settle "
+                  f"({busy.get('operations', 0)} portal call(s), "
+                  f"{busy.get('sweeps', 0)} sweep(s) still running); exiting — "
+                  "the work resumes from the database on the next sweep",
+                  file=sys.stderr)
 
 
 if __name__ == "__main__":

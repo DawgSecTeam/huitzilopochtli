@@ -54,6 +54,11 @@ class _FakeProxmoxClient:
     def get_vm(self, vmid):
         return next((v for v in self.vms if int(v["vmid"]) == int(vmid)), None)
 
+    def request(self, method, path, params=None, **kw):
+        # the seal step stamps the template description through the REST client
+        self.calls.append(("request", method, path, params))
+        return {}
+
     def next_vmid(self):
         self.calls.append(("next_vmid",))
         return self.next_id
@@ -175,13 +180,18 @@ def test_build_proxmox_template_end_to_end_install_only(tmp_path, monkeypatch):
     monkeypatch.setattr(proxmox_build, "wait_tcp", lambda *a, **k: None)
 
     class _FakeProv:
-        def connect(self):
+        # Mirrors the real provider contract used by pipeline._resolve_provider:
+        # the registry returns (provider, handle) and the caller closes it with
+        # provider.stop(handle).  The old fake exposed connect()/disconnect(),
+        # which no provider implements -- the mismatch hid a live TypeError.
+        def start(self, cfg):
             return "handle"
 
-        def disconnect(self, h):
+        def stop(self, handle):
             pass
 
-    monkeypatch.setattr(proxmox_build, "_resolve_provider", lambda s: _FakeProv())
+    monkeypatch.setattr(proxmox_build, "_resolve_provider",
+                        lambda cfg, factory, log: (_FakeProv(), "handle"))
     monkeypatch.setattr(proxmox_build, "prepare_seal",
                         lambda *a, **k: (steps.append("seal-prepare"), {"ok": True})[1])
 

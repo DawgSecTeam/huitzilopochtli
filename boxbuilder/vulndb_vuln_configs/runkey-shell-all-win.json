@@ -1,0 +1,10 @@
+{
+  "name": "runkey-shell-all-win",
+  "description": "Practice-box helper (Windows): writes four autorun values that launch a System32 command prompt -- HKLM and HKCU Run plus both WOW6432Node reflections. Every logon (and every 32-bit-aware logon path) starts an interactive shell the user did not ask for. Vars: RUN_VALUE_NAME (default RedCellUpdater). Hardened state: no Run/RunOnce value anywhere points at cmd.exe or the planted payload. Pairs with a powershell_json check walking all four keys. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$name = if ($RUN_VALUE_NAME) { $RUN_VALUE_NAME } else { 'RedCellUpdater' }\n$payload = 'cmd.exe /c start \"\" cmd.exe'\n$paths = @(\n  'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run',\n  'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce',\n  'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run',\n  'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run'\n)\nforeach ($p in $paths) {\n    if (-not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }\n    Set-ItemProperty -Path $p -Name $name -Value $payload -Type String\n}\nWrite-Output \"run-key shells planted as $name\"\n$Error.Clear()\n",
+  "depends_on": []
+}

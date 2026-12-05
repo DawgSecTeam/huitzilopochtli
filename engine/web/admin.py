@@ -40,6 +40,8 @@ def admin_dashboard_page(comps: list, players_by_comp: dict,
         n = players_by_comp.get(c.id, 0)
         warn = pool_warn.get(c.id)
         warn_line = (f'<div class="fullflag">{esc(warn)}</div>' if warn else "")
+        if c.paused_at is not None:
+            warn_line += '<div class="fullflag">Paused</div>'
         counts = pool_counts.get(c.workshop_pool_code) \
             if c.workshop_pool_code else None
         pool_cell = (f'<span class="admin-table-meter">{meter(counts["available"], counts["total"])} '
@@ -643,6 +645,7 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
     join_control = ""
     extend_control = ""
     end_control = ""
+    pause_control = ""
     delete_control = ""
     if comp.status == "draft":
         header_control = f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/start" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn primary">Start competition</button></form>'
@@ -651,6 +654,16 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
         verb, label = ("close-join", "Close joins") if comp.join_open else ("open-join", "Reopen joins")
         join_control = f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/{verb}" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn">{label}</button></form>'
         extend_control = f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/extend" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><label class="small">Extend (min)<input class="input-sm" name="minutes" type="number" min="1" max="360" value="15"></label><button class="btn">Extend</button></form>'
+        if comp.paused_at is not None:
+            pause_control = (f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/resume" class="inline" '
+                             f'data-confirm="Resume scoring and VM access? The engine pays back the paused time and the portal resumes the VMs.">'
+                             f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                             f'<button class="btn primary">Resume competition</button></form>')
+        else:
+            pause_control = (f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/pause" class="inline" '
+                             f'data-confirm="Pause the whole competition? Scoring, sweeps and VM access stop; the engine asks the portal to suspend every pool VM. Nothing is scored until you resume.">'
+                             f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                             f'<button class="btn danger">Pause competition</button></form>')
         end_control = f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/end" class="inline" data-confirm="End the competition for everyone?"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn danger">End competition</button></form>'
     if comp.status == "ended":
         header_control = f'<form method="post" action="/admin/api/competitions/{esc(comp.id)}/rerun" class="inline"><input type="hidden" name="csrf" value="{esc(csrf)}"><button class="btn primary">Rerun competition</button></form>'
@@ -772,7 +785,22 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
         meta=esc(" · ".join(lineup or [comp.scenario_name])),
         actions=header_control,
         crumbs=crumbs(("Dashboard", "/admin"))) + tabs(tab_items, tab)
-    flash = ((callout("ok", esc(msg)) if msg else "") +
+    pause_flash = ""
+    if comp.paused_at is not None:
+        cut_state = getattr(comp, "pause_state", "paused") or "paused"
+        cut_note = {"pausing": "cutting VM access (portal job running)",
+                    "cut_failed": "VM cut incomplete; retrying automatically",
+                    "paused": "all pool VMs cut",
+                    "resuming": "restoring VM access (portal job running)",
+                    "resume_failed": "VM restore incomplete; retrying automatically"}.get(
+                        cut_state, cut_state)
+        since = _fmt_ts(comp.paused_at)
+        pause_flash = callout("warn", (
+            f"<strong>Competition paused</strong> since {esc(since)}: "
+            f"{esc(cut_note)}. Scoring, sweeps and access are frozen; "
+            f"resume to give the paused time back."))
+    flash = (pause_flash +
+             (callout("ok", esc(msg)) if msg else "") +
              (callout("error", esc(error)) if error else ""))
 
     bodies = []
@@ -789,7 +817,8 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
             pool_link = f'<a href="{base}/boxes">Boxes &amp; pool</a>'
             team_total = f'{n_players} / {comp.max_players}' if comp.max_players else str(n_players)
             board_rows = (board.get("leaderboard") or [])[:10]
-            board_note = "Hidden on the player site" if comp.leaderboard_hidden else "Top 10 teams"
+            board_note = ("Hidden on the player site — showing the full board"
+                          if comp.leaderboard_hidden else "Top 10 teams")
             empty_board = ("Scores appear once teams start their runs."
                            if comp.status != "ended" else "No scores recorded.")
             board_block = f"""<section class="card board">
@@ -815,6 +844,7 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
                               if comp.scheduled_end_at else "No scheduled end")
                     timing_card = f"""<section class="card stack"><h2>Competition timing</h2>
 <p class="meta">{timing}</p>
+<div class="admin-inline-form">{pause_control}</div>
 <div class="admin-inline-form">{extend_control}</div>
 <div class="admin-end-row">{end_control}</div></section>"""
                 overview = f"""<div class="admin-overview-grid">

@@ -15,7 +15,11 @@ from engine import admin_operations, auth, claims, competition, leaderboard, sce
 class AdminRoutesMixin:
     """Admin-authenticated HTML and mutation routes."""
 
-    def _admin_competition_payload(self, comp, *, include_hidden=False) -> dict:
+    def _admin_competition_payload(self, comp, *, include_hidden=True) -> dict:
+        """Admin view of one competition. ``leaderboard_hidden`` conceals the
+        board on the *player* site; it is never an operator blinder, so the
+        board comes back in full unless a caller explicitly mirrors the public
+        view with ``include_hidden=False``."""
         payload = competition.leaderboard_payload(self.store, comp, include_hidden=include_hidden)
         payload["competition"].update({
             "auto_end": comp.auto_end, "max_team_members": comp.max_team_members,
@@ -184,7 +188,8 @@ class AdminRoutesMixin:
                 404, "Competition not found",
                 "It may have been removed.", "/admin", admin=True))
             return
-        board = competition.leaderboard_payload(self.store, comp)
+        board = competition.leaderboard_payload(self.store, comp,
+                                                include_hidden=True)
         players = self.store.list_players(comp.id)
         pool = claims.live_pool_status(comp, self.store)
         pool_info = (claims.pool_details(self.store, comp)
@@ -438,7 +443,56 @@ class AdminRoutesMixin:
             self._redirect(f"/admin/competitions/{comp.id}?msg="
                            + note.replace(" ", "+"))
             return
+        if action in ("pause", "resume"):
+            # Competition-wide freeze + portal VM cut (or its reverse). The
+            # engine freeze is applied before the portal is touched, so a
+            # portal failure leaves the event safely unscored and retrying.
+            comp = self.store.get_competition(comp_id)
+            remote = self.client_address[0] if self.client_address else None
+            try:
+                if action == "pause":
+                    res = competition.pause_competition(
+                        self.store, comp, actor=actor, remote_addr=remote)
+                else:
+                    res = competition.resume_competition(
+                        self.store, comp, actor=actor, remote_addr=remote)
+            except competition.PauseRefused as exc:
+                message = str(exc)
+                if session is None:
+                    self._send_json(409, {"error": message})
+                else:
+                    self._render_admin_competition(session, comp.id,
+                                                   error=message)
+                return
+            if session is None:
+                self._send_json(200, res)
+                return
+            if action == "pause":
+                if res.get("state") == "paused":
+                    note = "Competition paused: scoring frozen and all pool VMs cut."
+                else:
+                    note = ("Competition paused, but the VM cut is incomplete: "
+                            + (res.get("cut", {}).get("error") or "portal retry pending"))
+            else:
+                if res.get("ok"):
+                    note = (f"Competition resumed; gave back "
+                            f"{int(res.get('paused_s', 0))}s of paused time.")
+                else:
+                    note = ("Resume requested, but the VM restore is incomplete: "
+                            + (res.get("cut", {}).get("error") or "portal retry pending"))
+            self._redirect(f"/admin/competitions/{comp.id}?msg="
+                           + note.replace(" ", "+"))
+            return
         if action == "schedule-end":
+            if comp.paused_at is not None:
+                message = ("This competition is paused; resume it before "
+                           "setting a scheduled end.")
+                if session is None:
+                    self._send_json(409, {"error": message})
+                else:
+                    self._render_admin_competition(session, comp.id,
+                                                   error=message)
+                return
             if comp.status not in ("draft", "live"):
                 message = (f"A scheduled end can only be set on a draft or "
                            f"live competition; this one is {comp.status}.")

@@ -1,0 +1,10 @@
+{
+  "name": "wait-for-ad-win",
+  "description": "Practice-box helper (Active Directory, DC-only): a no-op readiness gate. Polls both Get-ADDomain and a real Get-ADUser query for up to WAIT_SECONDS (default 900) so the first real AD configuration does not run while Active Directory Web Services / SYSVOL is still starting (the classic 'Server instance not found on the given port' or a rejected New-ADUser at plant time). Vars: WAIT_SECONDS. Idempotent, plants nothing.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$limit = if ($WAIT_SECONDS) { [int]$WAIT_SECONDS } else { 900 }\n$deadline = (Get-Date).AddSeconds($limit)\n$ok = $false\nwhile (-not $ok -and (Get-Date) -lt $deadline) {\n    try {\n        $null = Get-ADDomain -ErrorAction Stop\n        $null = Get-ADUser -Filter * -ResultSetSize 5 -ErrorAction Stop\n        $ok = $true\n    } catch {\n        $ok = $false\n        Start-Sleep -Seconds 10\n    }\n}\nWrite-Output ('AD ready: ' + $ok)\n$Error.Clear()\n",
+  "depends_on": []
+}

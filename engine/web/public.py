@@ -143,6 +143,8 @@ def competition_page(data: dict, *, refresh: int = 5,
             f'{_scheduled_end_line(comp)}')
     note = (callout("info", esc(comp.get("join_instructions") or ""))
             if comp.get("join_instructions") else "")
+    paused_note = (callout("warn", "<strong>Competition paused.</strong> Scoring and VM access are stopped; scores and clocks are preserved.")
+                   if comp.get("paused") else "")
     hdr = page_header(
         comp["name"],
         badge=comp_badge(comp["status"]),
@@ -164,6 +166,7 @@ def competition_page(data: dict, *, refresh: int = 5,
                  '<span>Screenshot</span></button>'))
     comp_key = comp.get("id") or comp.get("slug") or ""
     body = f"""{hdr}
+{paused_note}
 {note}
 <div id="board" data-poll="{refresh * 1000}" data-live="score" data-comp="{esc(comp_key)}">
 <section class="board"><div class="board-head"><h2>Leaderboard</h2>
@@ -197,7 +200,7 @@ def display_page(data: dict) -> str:
     body = f"""<div id="board" data-poll="5000" data-live="score" data-comp="{esc(comp_key)}">
 <section class="display-head">
 <div class="title-line"><h1>{esc(comp['name'])}</h1>{comp_badge(comp['status'])}</div>
-<div class="display-clock">{esc(len(rows))} on the board{end_line}</div>
+<div class="display-clock">{esc(len(rows))} on the board{end_line}{' · PAUSED' if comp.get('paused') else ''}</div>
 </section>
 <section class="display-board{' no-services' if not show_services else ''}">{board}</section>
 </div>"""

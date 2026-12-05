@@ -137,6 +137,13 @@ class _Workshop(BaseHTTPRequestHandler):
                 return
             self._reply(200, list(type(self).vms))
             return
+        if self.path.startswith("/api/admin/job/"):
+            if not self._admin():
+                self._reply(403, {"detail": "admin auth required"})
+                return
+            self._reply(200, {"id": self.path.rsplit("/", 1)[1],
+                              "status": "done", "log": []})
+            return
         self._reply(404, {"detail": "not found"})
 
     def do_POST(self):
@@ -174,6 +181,15 @@ class _Workshop(BaseHTTPRequestHandler):
                 self._reply(403, {"detail": "admin auth required"})
                 return
             self._reply(200, {"extended": body.get("vmid")})
+            return
+        if (self.path.startswith("/api/admin/pools/")
+                and self.path.endswith(("/pause", "/resume"))):
+            if not self._admin():
+                self._reply(403, {"detail": "admin auth required"})
+                return
+            self._reply(200, {"job_id": "pause-job",
+                              "paused_at": body.get("paused_at"),
+                              "status": "running"})
             return
         if self.path == "/api/release":
             self._reply(200, {"released": True})

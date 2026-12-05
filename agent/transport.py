@@ -13,6 +13,7 @@ import urllib.request
 
 from common.canon import canonicalize
 from common.crypto import signing
+from common.version import AGENT_VERSION
 from common.schema import (
     Bundle,
     Category,
@@ -329,6 +330,8 @@ class TransportClient:
         sig = signing.sign(self.identity.private_key, canonical_bytes)
         headers = {
             "Content-Type": "application/json",
+            # Cloudflare's managed WAF rejects an empty/urllib default UA.
+            "User-Agent": f"huitzilopochtli-agent/{AGENT_VERSION}",
             "X-HUITZILOPOCHTLI-Sig": base64.b64encode(sig).decode("ascii"),
             "X-HUITZILOPOCHTLI-Box": self.identity.box_id,
         }

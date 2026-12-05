@@ -268,7 +268,12 @@ def test_connections_beyond_cap_are_closed(store):
         time.sleep(0.2)
         second = socket.create_connection(("127.0.0.1", port), timeout=5)
         second.sendall(b"GET /health HTTP/1.0\r\n\r\n")
-        assert second.recv(100) == b""
+        # Over-cap connections are refused. The server now answers 503 instead
+        # of dropping the socket silently (a bare close looked like a crash to
+        # the client); either way the request must never be served.
+        data = second.recv(200)
+        assert data == b"" or data.startswith(b"HTTP/1.1 503")
+        assert b'"ok"' not in data
         second.close()
     finally:
         hog.close()

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from common.crypto import signing
 from common.canon import canonicalize
+from common.version import AGENT_VERSION
 
 _TIMEOUT_S = 10  # matches agent/transport.py
 
@@ -121,6 +122,8 @@ def enroll(engine_url: str, enrollment_token: str, identity: Identity,
         method="POST",
         headers={
             "Content-Type": "application/json",
+            # Cloudflare's managed WAF rejects an empty/urllib default UA.
+            "User-Agent": f"huitzilopochtli-agent/{AGENT_VERSION}",
             "X-HUITZILOPOCHTLI-Sig": base64.b64encode(signature).decode("ascii"),
             "X-HUITZILOPOCHTLI-Box": identity.box_id,
         },

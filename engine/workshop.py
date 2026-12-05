@@ -265,6 +265,79 @@ def extend_vms(base_url: str, admin_password: str, vmids, hours: int,
     return outcomes
 
 
+def _wait_job(base_url: str, admin_password: str, job_id: str, *,
+              timeout: float, wait_s: float) -> dict:
+    """Poll one portal admin job until it finishes or ``wait_s`` elapses.
+    Returns the last snapshot; ``status`` is "done"/"error" when finished and
+    still "running" on timeout (the caller keeps its freeze and retries)."""
+    deadline = time.monotonic() + max(0.0, wait_s)
+    job: dict = {}
+    while True:
+        job = _call(base_url, "GET", f"/api/admin/job/{job_id}", timeout,
+                    headers=_admin_headers(admin_password))
+        if not isinstance(job, dict):
+            raise WorkshopError("workshop returned an invalid job")
+        if job.get("status") in ("done", "error"):
+            break
+        if time.monotonic() >= deadline:
+            job = dict(job)
+            job["timed_out"] = True
+            break
+        time.sleep(1.0)
+    return job
+
+
+def pause_pool(base_url: str, admin_password: str, pool_code: str, *,
+               mode: str = "suspend", todisk: bool = True,
+               paused_at: Optional[float] = None,
+               timeout: float = 30.0, wait_s: float = 180.0) -> dict:
+    """POST /api/admin/pools/<code>/pause and wait for the cut job.
+
+    The portal marks the pool paused immediately (claims/opens refused), then
+    suspends/stops every VM and freezes claim expiry. ``mode`` is "suspend"
+    (default; state preserved) or "stop"; ``todisk`` asks Proxmox to save the
+    guest state to storage (a true cut that frees RAM)."""
+    body = {"mode": mode, "todisk": bool(todisk)}
+    if paused_at is not None:
+        body["paused_at"] = float(paused_at)
+    from urllib.parse import quote
+    result = _call(base_url, "POST",
+                   f"/api/admin/pools/{quote(pool_code, safe='')}/pause",
+                   body, timeout, headers=_admin_headers(admin_password))
+    job_id = result.get("job_id") if isinstance(result, dict) else None
+    if not job_id:
+        return result if isinstance(result, dict) else {}
+    job = _wait_job(base_url, admin_password, str(job_id),
+                    timeout=timeout, wait_s=wait_s)
+    job["pool_code"] = pool_code
+    job["paused_at"] = result.get("paused_at")
+    return job
+
+
+def resume_pool(base_url: str, admin_password: str, pool_code: str, *,
+                paused_s: Optional[float] = None,
+                timeout: float = 30.0, wait_s: float = 180.0) -> dict:
+    """POST /api/admin/pools/<code>/resume and wait for the resume job.
+
+    The portal resumes/starts every paused VM, extends claim expiry by the
+    pause, clears its paused flag, and returns the job. The engine applies its
+    own deadline/SLA accounting only after this reports done."""
+    body: dict = {}
+    if paused_s is not None:
+        body["paused_s"] = float(paused_s)
+    from urllib.parse import quote
+    result = _call(base_url, "POST",
+                   f"/api/admin/pools/{quote(pool_code, safe='')}/resume",
+                   body, timeout, headers=_admin_headers(admin_password))
+    job_id = result.get("job_id") if isinstance(result, dict) else None
+    if not job_id:
+        return result if isinstance(result, dict) else {}
+    job = _wait_job(base_url, admin_password, str(job_id),
+                    timeout=timeout, wait_s=wait_s)
+    job["pool_code"] = pool_code
+    return job
+
+
 def destroy_vms(base_url: str, admin_password: str, vmids,
                 timeout: float = 10.0, wait_s: float = 60.0) -> dict:
     """POST /api/admin/destroy (specific VMIDs) and wait for the teardown job:

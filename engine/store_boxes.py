@@ -301,6 +301,24 @@ class BoxesMixin:
         return out
 
 
+    def shift_sla_credit_clocks(self, box_ids, seconds: float) -> int:
+        """Move every SLA credit clock forward by ``seconds`` (competition
+        pause resume). No history/observation change: the paused interval is
+        neither credited nor penalized."""
+        ids = list(dict.fromkeys(b for b in box_ids if b))
+        if not ids or not seconds:
+            return 0
+        with self.atomic():
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                placeholders = ",".join("?" * len(chunk))
+                self._conn.execute(
+                    "UPDATE sla_state SET last_credited_at = last_credited_at + ? "
+                    f"WHERE box_id IN ({placeholders})",
+                    (float(seconds), *chunk),
+                )
+        return len(ids)
+
     def get_sla_state(self, box_id: str, check_id: str) -> Optional[SlaStateRecord]:
         with self._lock:
             cur = self._conn.execute(

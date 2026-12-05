@@ -9,17 +9,26 @@ def _run_clock(comp: CompetitionRecord, player: PlayerRecord,
                now: Optional[float] = None):
     """Count down to the seat's deadline or an earlier competition end."""
     now = time.time() if now is None else now
+    is_paused = competition.paused(comp)
     running = comp.status == "live" and player.status in ("running", "disqualified")
-    effective_end = competition.effective_run_end(comp, player) if running else None
+    effective_end = (competition.projected_run_end(comp, player, now)
+                     if running else None)
     remaining = max(0, int((effective_end or 0) - now)) if (running and effective_end) else 0
     end_note = ""
-    if effective_end:
+    if is_paused:
+        end_note = "Paused by the organizers; your clock and access are frozen."
+    elif effective_end:
         end_note = f"ends {esc(_fmt_ts(effective_end))}"
         if player.ends_at is not None and effective_end != player.ends_at:
             end_note += " (competition end)"
-    competition_ends = _competition_ends_line(comp, now)
+    competition_ends = "" if is_paused else _competition_ends_line(comp, now)
     if running:
-        time_block = _countdown_span(remaining, title=end_note)
+        if is_paused:
+            # Static: the remaining time is measured at the pause, not now.
+            time_block = (f'<span class="tag muted">Paused</span> '
+                          f'<span class="muted small">{esc(_fmt_countdown(remaining))} left</span>')
+        else:
+            time_block = _countdown_span(remaining, title=end_note)
     elif comp.status == "live" and player.status == "invited":
         time_block = '<span class="muted small">Starts when your first box joins</span>'
     else:
@@ -76,7 +85,9 @@ def player_boxes_panel(comp: CompetitionRecord, player: PlayerRecord, csrf: str,
             "released_at": player.box_released_at,
         }]
     joined = sum(b["bound"] for b in boxes)
-    claimable = joined < len(boxes) and claims._claim_open(comp, player)
+    paused = competition.paused(comp)
+    claimable = (not paused and joined < len(boxes)
+                 and claims._claim_open(comp, player))
     has_access = any(b["claim_url"] and not b["released_at"] for b in boxes)
     update = (' data-poll="5000"' if claimable else ' data-poll="15000"'
               if has_access else "")
@@ -92,7 +103,9 @@ def player_boxes_panel(comp: CompetitionRecord, player: PlayerRecord, csrf: str,
         )
         heading = f'<h3>{esc(scenario)}</h3>' if multi else ""
         actions = []
-        if box["released_at"]:
+        if paused and not box["bound"] and not box["released_at"]:
+            note = "Access paused by the organizers."
+        elif box["released_at"]:
             note = "VM released."
         elif releasing:
             note = "Releasing VM."
@@ -106,7 +119,8 @@ def player_boxes_panel(comp: CompetitionRecord, player: PlayerRecord, csrf: str,
             note = "Preparing your VM. This usually takes a few minutes."
         else:
             note = "VM setup hit a problem. It will retry automatically."
-        if comp.status == "live" and url and not box["released_at"] and not releasing:
+        if (comp.status == "live" and not paused and url
+                and not box["released_at"] and not releasing):
             label = "Open VM" if multi else "Open my VM"
             actions.extend((
                 f'<a id="box-open-{index}" class="btn primary" href="{esc(url)}" '
@@ -118,7 +132,12 @@ def player_boxes_panel(comp: CompetitionRecord, player: PlayerRecord, csrf: str,
         act = f'<div class="home-actions">{"".join(actions)}</div>' if actions else ""
         cards.append(f'<div class="box-entry">{heading}<p class="muted small">{note}</p>{act}</div>')
     help_block = ""
-    if claimable:
+    if paused:
+        help_block = ('<p class="muted small box-help">The organizers paused '
+                      'this competition. Scoring is stopped and your VM, '
+                      'clock and score are preserved; access returns when '
+                      'they resume.</p>')
+    elif claimable:
         code = player.join_code_plain
         code_block = (f'<div class="join-code"><code>{esc(code)}</code>'
                       f'{_copy_btn(code, "Copy code", control_id="box-code-copy")}</div>'
@@ -199,13 +218,15 @@ def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
 <button class="btn danger sm" type="submit">Leave competition</button>
 </form></details>''' if competition.is_active_player(player, comp) else "")
     end_line = f'<div class="muted small">{end_note}</div>' if end_note else ""
+    paused_banner = (callout("warn", "<strong>Competition paused.</strong> Scoring is stopped and your VM access is cut. Your clock, box and score are preserved; the organizers will resume.")
+                     if competition.paused(comp) else "")
     disqualified = (callout("warn", "<strong>Disqualified.</strong> You keep your box and your clock. Your score will not appear on the leaderboard.")
                     if player.status == "disqualified" else "")
     body = f"""{page_header("", title_html=f"You're in {esc(comp.name)}", badge=comp_badge(comp.status),
                            meta=f'{esc(player.display_name)} · <a href="/c/{esc(comp.slug)}">leaderboard</a> · <a href="/c/{esc(comp.slug)}/display">big screen</a> · <span class="live-ind" data-live-ind>live</span>')}
 <div aria-live="polite">{boxes_block}<p id="claim-feedback" class="error" hidden></p></div>
 <div id="run" data-poll="15000" data-live="score" data-comp="{esc(comp.id)}" data-fragment-url="/c/{esc(comp.slug)}/me">
-{disqualified}
+{paused_banner}{disqualified}
 <section class="run-strip{' no-services' if not services else ''}" aria-label="Your run">
 <div class="rs-score"><div class="rs-label">Your score <span class="muted">{esc(rank_line)}</span></div>{score_block}</div>
 <div class="rs-clock"><div class="rs-label">Run clock {player_badge(player.status)}</div><div class="stat-clock">{time_block}</div>{end_line}</div>

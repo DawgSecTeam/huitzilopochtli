@@ -1,0 +1,10 @@
+{
+  "name": "ccleaner-installed-win",
+  "description": "Practice-box helper (Windows): installs CCleaner silently (the classic 'unsanctioned cleanup tool' finding -- third-party software with its own updater, telemetry and local service surface). Vars: INSTALLER_URL (optional override). Hardened state: CCleaner is uninstalled and its program directory is gone. Pairs with a permission check on the install directory and a powershell_json check over the uninstall registry key. Idempotent (no-op if already installed).",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$exe = 'C:\\Windows\\Temp\\ccsetup.exe'\n$product = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction Ignore | Where-Object { $_.DisplayName -like 'CCleaner*' }\nif (-not $product) {\n    if (-not (Test-Path $exe)) {\n        $url = if ($INSTALLER_URL) { $INSTALLER_URL } else { 'https://download.ccleaner.com/ccsetup633.exe' }\n        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n        Invoke-WebRequest -Uri $url -OutFile $exe -UseBasicParsing -TimeoutSec 900\n    }\n    Start-Process -FilePath $exe -ArgumentList '/S' -Wait\n    Write-Output 'CCleaner installer run'\n} else {\n    Write-Output ('CCleaner already installed: ' + $product[0].DisplayName)\n}\n",
+  "depends_on": []
+}

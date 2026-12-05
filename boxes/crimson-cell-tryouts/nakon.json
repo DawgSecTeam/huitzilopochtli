@@ -1,0 +1,237 @@
+{
+  "machines": [
+    {
+      "id": 1,
+      "name": "crimsoncell-dc01",
+      "ip": "REPLACED-BY-PROVIDER",
+      "user": "REPLACED-BY-PROVIDER",
+      "password": "REPLACED-BY-PROVIDER",
+      "os": "windows-server",
+      "port": 22,
+      "configurations": [
+        {
+          "name": "wait-for-ad-win",
+          "vars": {
+            "WAIT_SECONDS": "900"
+          }
+        },
+        {
+          "name": "ad-operator-user-win",
+          "vars": {
+            "USERNAME": "redteam.operator",
+            "PASSWORD": "Vh7#MossLantern42",
+            "FULLNAME": "Red Cell Operator",
+            "DESCRIPTION": "engagement operator - external"
+          }
+        },
+        {
+          "name": "ad-group-member-win",
+          "vars": {
+            "GROUP": "Domain Admins",
+            "USERNAME": "redteam.operator"
+          }
+        },
+        {
+          "name": "ad-hidden-user-win",
+          "vars": {
+            "USERNAME": "svc_redcell",
+            "PASSWORD": "RedCell!2026"
+          }
+        },
+        {
+          "name": "guest-enabled-win"
+        },
+        {
+          "name": "Elevate Guest Account"
+        },
+        {
+          "name": "ad-reversible-encryption-win",
+          "vars": {
+            "ACCOUNTS": "Administrator"
+          }
+        },
+        {
+          "name": "ad-ou-everyone-change-password-win",
+          "vars": {
+            "OU_NAME": "RedCell Ops"
+          }
+        },
+        {
+          "name": "firewall-disabled-win"
+        },
+        {
+          "name": "uac-disabled-win"
+        },
+        {
+          "name": "ccleaner-installed-win"
+        },
+        {
+          "name": "rdp-no-nla-win"
+        },
+        {
+          "name": "audit-policy-off-win"
+        },
+        {
+          "name": "Removing all auditing"
+        },
+        {
+          "name": "weak-password-policy-win",
+          "vars": {
+            "MINPWLEN": "4",
+            "LOCKOUT_THRESHOLD": "0",
+            "MAXPWAGE": "0"
+          }
+        },
+        {
+          "name": "dns-killer-task-win",
+          "vars": {
+            "TASK_NAME": "RedCellDnsRefresh"
+          }
+        },
+        {
+          "name": "Enabling Geolocation Server"
+        },
+        {
+          "name": "Enable WinRM"
+        },
+        {
+          "name": "iis-default-admin-win",
+          "vars": {
+            "USERNAME": "iiswebadmin",
+            "PASSWORD": "P@ssw0rd"
+          }
+        },
+        {
+          "name": "iis-extra-site-win",
+          "vars": {
+            "SITE_NAME": "RedCellOps",
+            "SITE_PORT": "8081"
+          }
+        },
+        {
+          "name": "New SMB Share"
+        },
+        {
+          "name": "insecure-smb-share-quiet-win",
+          "vars": {
+            "SHARE_NAME": "REDCELL-DROP",
+            "SHARE_PATH": "C:\\ProgramData\\RedCell\\drop",
+            "DESCRIPTION": "Ops drop"
+          }
+        },
+        {
+          "name": "smb-share-hidden-script-win",
+          "vars": {
+            "SHARE_NAME": "REDCELL-DROP"
+          }
+        },
+        {
+          "name": "defender-off-win",
+          "vars": {
+            "EXCLUSION_PATH": "C:\\"
+          }
+        },
+        {
+          "name": "iis-portal-anonymous-win",
+          "vars": {
+            "SITE_NAME": "RedCellPortal"
+          }
+        },
+        {
+          "name": "iis-directory-browsing-win",
+          "vars": {
+            "SITE_NAME": "RedCellPortal"
+          }
+        },
+        {
+          "name": "mssql-sa-default-win",
+          "vars": {
+            "SA_PASSWORD": "P@ssw0rd"
+          }
+        },
+        {
+          "name": "mssql-public-admin-win"
+        },
+        {
+          "name": "mssql-blank-user-win",
+          "vars": {
+            "LOGIN": "redcell_guest"
+          }
+        },
+        {
+          "name": "gpo-insecure-baseline-win",
+          "vars": {
+            "GPO_NAME": "RedCell-Baseline"
+          }
+        },
+        {
+          "name": "smb1-enabled-win"
+        },
+        {
+          "name": "sethc-utilman-shell-win"
+        },
+        {
+          "name": "runkey-shell-all-win",
+          "vars": {
+            "RUN_VALUE_NAME": "RedCellUpdater"
+          }
+        },
+        {
+          "name": "task-shell-win",
+          "vars": {
+            "TASK_NAME": "RedCellKeepalive"
+          }
+        },
+        {
+          "name": "malicious-service-win",
+          "vars": {
+            "SERVICE_NAME": "RedCellTelemetry",
+            "PAYLOAD_PATH": "C:\\ProgramData\\RedCell\\ops\\telemetry.ps1",
+            "PAYLOAD_BODY": "Start-Process -FilePath \"$env:windir\\System32\\cmd.exe\" -WindowStyle Hidden -ErrorAction SilentlyContinue; while ($true) { Start-Sleep -Seconds 300 }",
+            "STARTUP": "Automatic",
+            "DESCRIPTION": "Red cell telemetry relay"
+          }
+        },
+        {
+          "name": "svc-unquoted-path-win",
+          "vars": {
+            "SERVICE_NAME": "RedCellRelay"
+          }
+        },
+        {
+          "name": "iis-php-shell-win",
+          "vars": {
+            "SITE_ROOT": "C:\\inetpub\\redcell"
+          }
+        },
+        {
+          "name": "firewall-allow-rule-win",
+          "vars": {
+            "RULE_NAME": "RedCell-2222",
+            "LOCAL_PORT": "2222",
+            "PROTOCOL": "TCP",
+            "DESCRIPTION": "engagement callback channel"
+          }
+        },
+        {
+          "name": "firewall-outbound-rdp-win",
+          "vars": {
+            "RULE_NAME": "RedCell-RDP-Egress"
+          }
+        },
+        {
+          "name": "rdp-shadow-no-prompt-win"
+        },
+        {
+          "name": "zerologon-toolkit-win",
+          "vars": {
+            "TOOL_DIR": "C:\\Users\\Public\\RedCellTools"
+          }
+        },
+        {
+          "name": "ps1-payload-drop-win"
+        }
+      ]
+    }
+  ]
+}

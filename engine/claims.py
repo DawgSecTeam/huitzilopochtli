@@ -172,6 +172,10 @@ def _claim_slot(store: Store, comp: CompetitionRecord, player: PlayerRecord, slo
 
 
 def _claim_open(comp, player, now=None) -> bool:
+    # A paused competition accepts no new claims or re-claims: the seat is
+    # frozen with the rest of the competition.
+    if competition.paused(comp):
+        return False
     if not competition.is_active_player(player, comp):
         return False
     deadline = competition.effective_run_end(comp, player)
@@ -324,6 +328,8 @@ def _start_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
                   *, back_url: str = "", slot=None) -> dict:
     player = store.get_player(player.player_id)
     comp = store.get_competition(comp.id)
+    if competition.paused(comp):
+        return {"ok": False, "error": "VM access is paused for this competition"}
     if not _claim_open(comp, player):
         return {"ok": False, "error": "player no longer active"}
     slot = _claim_slot(store, comp, player, slot)
@@ -573,6 +579,8 @@ def _reclaim_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
         return {"ok": False, "error": "player no longer active"}
     player = fresh_p
     comp = store.get_competition(player.competition_id)
+    if competition.paused(comp):
+        return {"ok": False, "error": "VM access is paused for this competition"}
     if not _claim_open(comp, player):
         message = ("this competition is no longer live"
                    if comp is None or comp.status != "live" else "this seat is no longer active")

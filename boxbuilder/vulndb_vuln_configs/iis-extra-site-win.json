@@ -1,0 +1,10 @@
+{
+  "name": "iis-extra-site-win",
+  "description": "Practice-box helper (Windows, IIS): stands up an undocumented second site, $SITE_NAME on port $SITE_PORT rooted at C:\\inetpub\\redcell-ops, with its own app pool and an inbound firewall rule for the port. An extra listener is attack surface nobody is watching. Vars: SITE_NAME (default RedCellOps), SITE_PORT (default 8081). Hardened state: the extra site and its firewall rule are gone. Pairs with powershell_json checks. Depends on IIS HTTP being present. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$site = if ($SITE_NAME) { $SITE_NAME } else { 'RedCellOps' }\n$port = if ($SITE_PORT) { $SITE_PORT } else { '8081' }\n$root = 'C:\\inetpub\\redcell-ops'\nNew-Item -ItemType Directory -Force -Path $root -ErrorAction Ignore | Out-Null\nSet-Content -Path \"$root\\index.html\" -Value '<html><body><h1>Ops console</h1></body></html>' -Encoding ascii -ErrorAction Ignore\nImport-Module WebAdministration -ErrorAction Ignore\nif (-not (Test-Path \"IIS:\\AppPools\\$site\")) { New-WebAppPool -Name $site -ErrorAction Ignore | Out-Null }\nif (-not (Get-Website -Name $site -ErrorAction Ignore)) {\n    New-Website -Name $site -PhysicalPath $root -Port $port -ApplicationPool $site -ErrorAction Ignore | Out-Null\n}\nif (-not (Get-NetFirewallRule -Name $site -ErrorAction Ignore)) {\n    New-NetFirewallRule -Name $site -DisplayName $site -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -ErrorAction Ignore | Out-Null\n}\nWrite-Output \"extra site up: $site on $port\"\n$Error.Clear()\n",
+  "depends_on": []
+}

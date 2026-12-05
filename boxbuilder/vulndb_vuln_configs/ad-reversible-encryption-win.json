@@ -1,0 +1,10 @@
+{
+  "name": "ad-reversible-encryption-win",
+  "description": "Practice-box helper (Active Directory, DC-only): flips the 'store password with reversible encryption' flag on the built-in Administrator and on every account named by ACCOUNTS. The flag makes AD keep the cleartext-equivalent password, so any directory read (or a DCSync) yields usable credentials. Vars: ACCOUNTS (comma list, default Administrator). Hardened state: AllowReversiblePasswordEncryption is False on every account. Pairs with a powershell_json check over Get-ADUser -Properties AllowReversiblePasswordEncryption. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$list = if ($ACCOUNTS) { $ACCOUNTS -split ',' } else { @('Administrator') }\nImport-Module ActiveDirectory -ErrorAction Ignore\nforeach ($a in $list) {\n    $a = $a.Trim()\n    if (-not $a) { continue }\n    $u = Get-ADUser -Identity $a -ErrorAction Ignore\n    if ($u) {\n        Set-ADAccountControl -Identity $a -AllowReversiblePasswordEncryption $true -ErrorAction Ignore\n        Write-Output \"reversible encryption ON for $a\"\n    }\n}\n",
+  "depends_on": []
+}

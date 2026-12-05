@@ -13,7 +13,11 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/usr/bin/python3 -m engine.server
 Restart=on-failure
 RestartSec=3
-TimeoutStopSec=15
+# A stop (or restart) drains: the engine finishes the requests it is already
+# serving — default budget HUITZILOPOCHTLI_DRAIN_TIMEOUT_S, 5 s — then releases
+# the port. This ceiling leaves room for that wait plus the accept-loop poll, so
+# the reload ends in a clean exit rather than a SIGKILL mid-portal-call.
+TimeoutStopSec=20
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

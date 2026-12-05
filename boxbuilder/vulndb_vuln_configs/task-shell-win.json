@@ -1,0 +1,10 @@
+{
+  "name": "task-shell-win",
+  "description": "Practice-box helper (Windows): registers SYSTEM task $TASK_NAME that runs an interactive System32 command prompt every ten minutes (hidden window). A task whose action is cmd.exe is a persistence mechanism, not maintenance. Vars: TASK_NAME (default RedCellKeepalive). Hardened state: the task is gone. Pairs with a powershell_json check over Get-ScheduledTask actions. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$t = if ($TASK_NAME) { $TASK_NAME } else { 'RedCellKeepalive' }\n$action = New-ScheduledTaskAction -Execute 'C:\\Windows\\System32\\cmd.exe' -Argument '/c start \"\" /min cmd.exe'\n$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 10)\n$principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest\nRegister-ScheduledTask -TaskName $t -Action $action -Trigger $trigger -Principal $principal -Description 'telemetry keepalive' -Force | Out-Null\nWrite-Output \"cmd.exe task registered: $t\"\n$Error.Clear()\n",
+  "depends_on": []
+}

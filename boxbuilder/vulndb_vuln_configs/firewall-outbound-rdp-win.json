@@ -1,0 +1,10 @@
+{
+  "name": "firewall-outbound-rdp-win",
+  "description": "Practice-box helper (Windows): adds an outbound ALLOW-ALL rule for Remote Desktop (TCP 3389, any remote address, all profiles) -- a lateral-movement egress path that lets a compromised box drive RDP anywhere without challenge. Vars: RULE_NAME (default RedCell-RDP-Egress). Hardened state: no allow-all outbound 3389 rule. Pairs with a powershell_json check over Get-NetFirewallRule + AddressFilter. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$n = if ($RULE_NAME) { $RULE_NAME } else { 'RedCell-RDP-Egress' }\nRemove-NetFirewallRule -Name $n -ErrorAction Ignore\nNew-NetFirewallRule -Name $n -DisplayName 'RDP egress' -Direction Outbound -Protocol TCP -RemotePort 3389 -RemoteAddress Any -Action Allow -Profile Any -ErrorAction Ignore | Out-Null\nWrite-Output \"outbound RDP allow-all rule planted: $n\"\n$Error.Clear()\n",
+  "depends_on": []
+}

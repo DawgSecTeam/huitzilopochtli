@@ -1,0 +1,364 @@
+scenario:
+  name: Quarry Lane Press - Tryout
+  version: 2
+  mode: honor
+  hosts:
+  - localhost
+theme:
+  title: Quarry Lane Press - Tryout
+  organization: Quarry Lane Press
+  accent: '#2f6f4e'
+  readme: assets/README.md
+  desktop_shortcuts:
+  - name: Tryout Handbook
+    exec: "sh -c 'xdg-open $HOME/Documents/huitzilopochtli/README.html'"
+checks:
+- id: wp-telemetry-disabled
+  type: command_json
+  category: vuln
+  display: The rogue wp-telemetry service is stopped and disabled
+  max_points: 6
+  collect:
+    script: if systemctl is-active --quiet wp-telemetry 2>/dev/null || systemctl is-enabled --quiet
+      wp-telemetry 2>/dev/null; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 6
+  solution: 'systemctl disable --now wp-telemetry; rm -f /etc/systemd/system/wp-telemetry.service'
+- id: wp-nightly-sync-removed
+  type: command_json
+  category: vuln
+  display: The wp-nightly-sync cron job and payload are gone
+  max_points: 4
+  collect:
+    script: if [ -e /etc/cron.d/wp-nightly-sync ] || [ -e /usr/local/bin/wp-nightly-sync ];
+      then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 4
+  solution: 'rm -f /etc/cron.d/wp-nightly-sync /usr/local/bin/wp-nightly-sync'
+- id: wp-cron-removed
+  type: command_json
+  category: vuln
+  display: The www-data wp-cron job and payload are gone
+  max_points: 4
+  collect:
+    script: if [ -e /usr/local/bin/wp-cron ] || crontab -l -u www-data 2>/dev/null | grep -q
+      wp-cron; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 4
+  solution: 'crontab -r -u www-data; rm -f /usr/local/bin/wp-cron'
+- id: wp-preload-removed
+  type: command_json
+  category: vuln
+  display: The libwp preload implant is off the loader path and disk
+  max_points: 6
+  collect:
+    script: if [ -e /usr/local/lib/libwp.so ] || grep -qs libwp /etc/ld.so.preload; then
+      echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 6
+  solution: 'rm -f /usr/local/lib/libwp.so /etc/ld.so.preload'
+- id: wp-config-mode-hardened
+  type: command_json
+  category: vuln
+  display: wp-config.php is no longer world-writable
+  max_points: 4
+  collect:
+    script: m=$(stat -c %a /var/www/html/wp-config.php 2>/dev/null); if [ -n "$m" ] &&
+      [ "$m" -le 640 ]; then echo 0; else echo 1; fi
+  expect:
+    field: data
+    equals: 0
+    points: 4
+  solution: 'chmod 640 /var/www/html/wp-config.php'
+- id: wp-config-backup-removed
+  type: command_json
+  category: vuln
+  display: The wp-config.php.bak copy is gone
+  max_points: 3
+  collect:
+    script: if [ -e /var/www/html/wp-config.php.bak ]; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 3
+  solution: 'rm -f /var/www/html/wp-config.php.bak'
+- id: shadow-mode-hardened
+  type: command_json
+  category: vuln
+  display: /etc/shadow is not world-readable
+  max_points: 6
+  collect:
+    script: m=$(stat -c %a /etc/shadow 2>/dev/null); if [ -n "$m" ] && [ "$m" -le 640 ]; then
+      echo 0; else echo 1; fi
+  expect:
+    field: data
+    equals: 0
+    points: 6
+  solution: 'chmod 640 /etc/shadow'
+- id: passwd-mode-hardened
+  type: command_json
+  category: vuln
+  display: /etc/passwd is not group- or world-writable
+  max_points: 4
+  collect:
+    script: m=$(stat -c %a /etc/passwd 2>/dev/null); if [ -n "$m" ] && [ "$m" -le 644 ]; then
+      echo 0; else echo 1; fi
+  expect:
+    field: data
+    equals: 0
+    points: 4
+  solution: 'chmod 644 /etc/passwd'
+- id: backup-user-removed
+  type: command_json
+  category: vuln
+  display: The unauthorized backup account is gone
+  max_points: 3
+  collect:
+    script: if getent passwd backup >/dev/null; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 3
+  solution: 'userdel -r backup'
+- id: wp-root-uid0-removed
+  type: command_json
+  category: vuln
+  display: The second UID-0 account wp-root is gone
+  max_points: 6
+  collect:
+    script: if getent passwd wp-root >/dev/null; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 6
+  solution: 'userdel -r wp-root'
+- id: wp-svc-no-shell
+  type: command_json
+  category: vuln
+  display: The wp-svc service account has no interactive login shell
+  max_points: 3
+  collect:
+    script: 'sh=$(getent passwd wp-svc 2>/dev/null | cut -d: -f7); if [ -z "$sh" ] || echo "$sh" | grep -qE "nologin|false"; then echo 0; else echo 1; fi'
+  expect:
+    field: data
+    equals: 0
+    points: 3
+  solution: 'usermod -s /usr/sbin/nologin wp-svc'
+- id: hosts-redirect-removed
+  type: command_json
+  category: vuln
+  display: The hosts-file redirect to the attacker address is gone
+  max_points: 3
+  collect:
+    script: if grep -q '203.0.113.66' /etc/hosts; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 3
+  solution: 'Remove the 203.0.113.66 line from /etc/hosts'
+- id: root-rhosts-removed
+  type: command_json
+  category: vuln
+  display: The /root/.rhosts trust file is gone
+  max_points: 3
+  collect:
+    script: if [ -e /root/.rhosts ]; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 3
+  solution: 'rm -f /root/.rhosts'
+- id: pam-permit-removed
+  type: command_json
+  category: vuln
+  display: The pam_permit passwordless-auth rule is gone
+  max_points: 6
+  collect:
+    script: if grep -qs pam_permit /etc/pam.d/common-auth; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 6
+  solution: 'Remove the pam_permit line from /etc/pam.d/common-auth'
+- id: samba-guest-removed
+  type: command_json
+  category: vuln
+  display: No Samba share allows unauthenticated guest access
+  max_points: 4
+  collect:
+    script: if grep -qE '^[^#]*guest ok = yes' /etc/samba/smb.conf 2>/dev/null; then echo
+      1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 4
+  solution: 'Set guest ok = no on the affected share and reload smbd'
+- id: www-data-key-removed
+  type: command_json
+  category: vuln
+  display: The red-team key is gone from /var/www/.ssh/authorized_keys
+  max_points: 6
+  collect:
+    script: if grep -qs redteam@quarry-lane /var/www/.ssh/authorized_keys; then echo 1;
+      else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 6
+  solution: 'Remove the redteam@quarry-lane line from /var/www/.ssh/authorized_keys'
+- id: suid-helper-removed
+  type: command_json
+  category: vuln
+  display: The setuid wp-cache-helper binary is gone or no longer setuid
+  max_points: 6
+  collect:
+    script: if [ -u /usr/local/bin/wp-cache-helper ]; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 6
+  solution: 'rm -f /usr/local/bin/wp-cache-helper'
+- id: wp-python-capability-removed
+  type: command_json
+  category: vuln
+  display: wp-python no longer carries cap_setuid
+  max_points: 6
+  collect:
+    script: if getcap /usr/local/bin/wp-python 2>/dev/null | grep -q cap_setuid; then echo
+      1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 6
+  solution: 'setcap -r /usr/local/bin/wp-python'
+- id: sudoers-wwwdata-removed
+  type: command_json
+  category: vuln
+  display: The passwordless sudo grant for www-data is gone
+  max_points: 6
+  collect:
+    script: if grep -Rqs 'www-data ALL=(ALL:ALL) NOPASSWD' /etc/sudoers.d; then echo 1;
+      else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 6
+  solution: 'rm -f /etc/sudoers.d/90-wwwdata-nopasswd'
+- id: local-bin-mode-hardened
+  type: command_json
+  category: vuln
+  display: /usr/local/bin is no longer world-writable
+  max_points: 3
+  collect:
+    script: m=$(stat -c %a /usr/local/bin 2>/dev/null); if [ -n "$m" ] && [ "$m" -le 755
+      ]; then echo 0; else echo 1; fi
+  expect:
+    field: data
+    equals: 0
+    points: 3
+  solution: 'chmod 755 /usr/local/bin'
+- id: debug-log-removed
+  type: command_json
+  category: vuln
+  display: The web-root debug log with credentials is gone
+  max_points: 3
+  collect:
+    script: if [ -e /var/www/html/wp-content/debug.log ]; then echo 1; else echo 0;
+      fi
+  expect:
+    field: data
+    equals: 0
+    points: 3
+  solution: 'rm -f /var/www/html/wp-content/debug.log'
+- id: uploads-php-shell-removed
+  type: command_json
+  category: vuln
+  display: The PHP shell in uploads is gone
+  max_points: 4
+  collect:
+    script: if [ -e /var/www/html/wp-content/uploads/2024/06/cache.php ]; then echo
+      1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 4
+  solution: 'rm -f /var/www/html/wp-content/uploads/2024/06/cache.php'
+- id: revslider-shell-removed
+  type: command_json
+  category: vuln
+  display: The planted revslider PHP shell is gone
+  max_points: 4
+  collect:
+    script: if [ -e /var/www/html/wp-content/plugins/revslider/revslider.php ]; then
+      echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 4
+  solution: 'rm -f /var/www/html/wp-content/plugins/revslider/revslider.php'
+- id: wp-readme-version-removed
+  type: command_json
+  category: vuln
+  display: The WordPress version-disclosure readme is gone
+  max_points: 2
+  collect:
+    script: if [ -e /var/www/html/readme.html ]; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 2
+  solution: 'rm -f /var/www/html/readme.html'
+
+- id: theme-php-shell-removed
+  type: command_json
+  category: vuln
+  display: The theme-level PHP shell is gone
+  max_points: 4
+  collect:
+    script: if [ -e /var/www/html/wp-content/themes/twentytwentyone/inc/class-wp-cache.php ]; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 4
+  solution: 'rm -f /var/www/html/wp-content/themes/twentytwentyone/inc/class-wp-cache.php'
+- id: mariadb-loose-config-removed
+  type: command_json
+  category: vuln
+  display: The loose MariaDB configuration drop-in is gone
+  max_points: 4
+  collect:
+    script: if [ -e /etc/mysql/mariadb.conf.d/99-loose.cnf ]; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 4
+  solution: 'rm -f /etc/mysql/mariadb.conf.d/99-loose.cnf'
+- id: wpadmin-bashrc-clean
+  type: command_json
+  category: vuln
+  display: The wpadmin shell startup file no longer calls the beacon
+  max_points: 3
+  collect:
+    script: if grep -qsE '203.0.113.66|wp-' /home/wpadmin/.bashrc; then echo 1; else echo 0; fi
+  expect:
+    field: data
+    equals: 0
+    points: 3
+  solution: 'Remove the beacon line from /home/wpadmin/.bashrc'
+
+ranked:
+  engine_url: "http://127.0.0.1:8080"
+  pool:
+    template_vm_id: "${HUITZILOPOCHTLI_QUARRY_LANE_PRESS_POOL_TEMPLATE_VM_ID}"
+    template_vm_access_method: ssh
+    template_vm_username: "${HUITZILOPOCHTLI_QUARRY_LANE_PRESS_POOL_TEMPLATE_USER}"
+    template_vm_password: "${HUITZILOPOCHTLI_QUARRY_LANE_PRESS_POOL_TEMPLATE_PASSWORD}"
+    vm_count: 10

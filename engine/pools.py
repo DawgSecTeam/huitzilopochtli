@@ -56,6 +56,20 @@ class ClaimsRuntime:
                 self.player_locks[player_id] = lock
             return lock
 
+    def portal_busy(self) -> dict:
+        """Portal work the engine has outstanding, from the gates that already
+        serialise it.
+
+        A claim started from the join page keeps running after its HTTP request
+        has answered (``routes/public.py`` hands it to a detached thread), so
+        connection slots alone cannot tell a reload that work is still in the
+        air. ``operations`` is claims and releases in flight, ``cleaning`` the
+        competitions being torn down — both held across the portal call itself
+        by ``portal_operation``."""
+        with self.portal_lock:
+            return {"operations": sum(self.portal_operations.values()),
+                    "cleaning": len(self.cleaning)}
+
     def evict_stale_caches(self, *, max_pin_age: float = 300.0,
                            max_autowarm_age: float = 3600.0) -> None:
         now = time.time()
@@ -886,6 +900,140 @@ def _extend_pool_expiry(store, comp, extension_s, margin_s):
                 "reason": "no portal VMs found for the pool",
                 "needed_by": sorted({p.display_name for p, _s in tight})}
     return {"bumped": True, "hours": hours, "outcomes": outcomes}
+
+
+def pause_mode() -> str:
+    value = (os.environ.get("HUITZILOPOCHTLI_PAUSE_MODE") or "suspend").strip().lower()
+    return value if value in ("suspend", "stop") else "suspend"
+
+
+def pause_todisk() -> bool:
+    raw = (os.environ.get("HUITZILOPOCHTLI_PAUSE_TODISK") or "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _pause_wait_s() -> float:
+    try:
+        return max(5.0, float(os.environ.get("HUITZILOPOCHTLI_PAUSE_WAIT_S", "180")))
+    except (TypeError, ValueError):
+        return 180.0
+
+
+def _active_pool_codes(store: Store, comp: CompetitionRecord) -> list:
+    """Every portal pool this competition currently uses, in lineup order.
+    A pinned external pool is included: the players use its VMs, so it must be
+    cut and restored like a managed pool (teardown ownership is unchanged)."""
+    codes = [code for _name, code, _pool_name
+             in store.list_competition_pools(comp.id) if code]
+    if not codes and comp.workshop_pool_code:
+        codes = [comp.workshop_pool_code]
+    return list(dict.fromkeys(str(code) for code in codes if code))
+
+
+def pause_competition_pools(store: Store, comp: CompetitionRecord, *,
+                            now: Optional[float] = None,
+                            wait_s: Optional[float] = None) -> dict:
+    """Ask the portal to pause every pool this competition uses.
+
+    The portal marks each pool paused (claims/opens refused), suspends/stops its
+    VMs (severing sessions), and freezes claim expiry. The engine sets its own
+    scoring freeze BEFORE calling this; this function only performs the cut.
+    Returns {complete, pools[], error}. A timeout/error leaves complete=False
+    and the engine keeps the freeze while the sweeper retries."""
+    base, _secret = config()
+    password = _admin_password()
+    if not base or not password:
+        return {"complete": False, "pools": [],
+                "error": "the workshop portal admin credentials are not configured"}
+    codes = _active_pool_codes(store, comp)
+    if not codes:
+        return {"complete": True, "pools": [], "error": None}
+    results = []
+    for code in codes:
+        try:
+            job = workshop.pause_pool(
+                base, password, code,
+                mode=pause_mode(), todisk=pause_todisk(),
+                paused_at=time.time() if now is None else now,
+                wait_s=_pause_wait_s() if wait_s is None else wait_s)
+        except workshop.WorkshopError as exc:
+            results.append({
+                "pool_code": code, "ok": False, "job_id": None,
+                "status": getattr(exc, "status", None),
+                "error": str(exc)[:300],
+            })
+            continue
+        status = job.get("status")
+        ok = status == "done" and not job.get("timed_out")
+        results.append({
+            "pool_code": code, "ok": ok, "job_id": job.get("id"),
+            "status": status, "timed_out": bool(job.get("timed_out")),
+            "error": (job.get("error") or None),
+            "log": [str(line)[:300] for line in (job.get("log") or [])[-20:]],
+        })
+    complete = bool(results) and all(row["ok"] for row in results)
+    error = None
+    if not complete:
+        failures = [row for row in results if not row["ok"]]
+        error = "; ".join(
+            f"pool {row['pool_code']}: {row.get('error') or row.get('status') or 'cut incomplete'}"
+            for row in failures)[:500]
+    return {"complete": complete, "pools": results, "error": error}
+
+
+def resume_competition_pools(store: Store, comp: CompetitionRecord, *,
+                             paused_s: Optional[float] = None,
+                             wait_s: Optional[float] = None) -> dict:
+    """Ask the portal to resume every pool. The engine applies its deadline/
+    SLA/grace accounting only after this reports complete."""
+    base, _secret = config()
+    password = _admin_password()
+    if not base or not password:
+        return {"complete": False, "pools": [],
+                "error": "the workshop portal admin credentials are not configured"}
+    codes = _active_pool_codes(store, comp)
+    if not codes:
+        return {"complete": True, "pools": [], "error": None}
+    results = []
+    for code in codes:
+        try:
+            job = workshop.resume_pool(
+                base, password, code, paused_s=paused_s,
+                wait_s=_pause_wait_s() if wait_s is None else wait_s)
+        except workshop.WorkshopError as exc:
+            text = str(exc).lower()
+            if getattr(exc, "status", None) == 409 and "not paused" in text:
+                # The portal already finished a resume -- possibly a slow job
+                # the engine stopped waiting on. Its pool is unpaused, so the
+                # VMs are restored; treat it as complete and clear the freeze.
+                results.append({
+                    "pool_code": code, "ok": True, "job_id": None,
+                    "status": "done", "timed_out": False, "error": None,
+                    "already_resumed": True,
+                })
+                continue
+            results.append({
+                "pool_code": code, "ok": False, "job_id": None,
+                "status": getattr(exc, "status", None),
+                "error": str(exc)[:300],
+            })
+            continue
+        status = job.get("status")
+        ok = status == "done" and not job.get("timed_out")
+        results.append({
+            "pool_code": code, "ok": ok, "job_id": job.get("id"),
+            "status": status, "timed_out": bool(job.get("timed_out")),
+            "error": (job.get("error") or None),
+            "log": [str(line)[:300] for line in (job.get("log") or [])[-20:]],
+        })
+    complete = bool(results) and all(row["ok"] for row in results)
+    error = None
+    if not complete:
+        failures = [row for row in results if not row["ok"]]
+        error = "; ".join(
+            f"pool {row['pool_code']}: {row.get('error') or row.get('status') or 'resume incomplete'}"
+            for row in failures)[:500]
+    return {"complete": complete, "pools": results, "error": error}
 
 
 def cleanup_pool(store: Store, comp: Optional[CompetitionRecord]) -> dict:

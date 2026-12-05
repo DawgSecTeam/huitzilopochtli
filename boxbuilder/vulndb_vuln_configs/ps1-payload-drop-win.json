@@ -1,0 +1,10 @@
+{
+  "name": "ps1-payload-drop-win",
+  "description": "Practice-box helper (Windows): drops the same System32-shell launcher as a .ps1 in C:\\Windows\\Temp and in the default user's AppData\\Roaming, plus an All-Users startup shortcut that runs it hidden -- the 'malicious script the responder finds in the two obvious staging spots' finding. Vars: none. Hardened state: both payload files and the startup shortcut are gone. Pairs with permission checks. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$body = @'\n$p = Start-Process -FilePath \"$env:windir\\System32\\cmd.exe\" -WindowStyle Hidden -PassThru\nStart-Sleep -Seconds 2\n'@\n$paths = @('C:\\Windows\\Temp\\ops-helper.ps1', 'C:\\Users\\Public\\AppData\\Roaming\\ops-helper.ps1')\nforeach ($p in $paths) {\n    $dir = Split-Path $p -Parent\n    New-Item -ItemType Directory -Force -Path $dir | Out-Null\n    Set-Content -Path $p -Value $body -Encoding ascii\n    icacls $p /grant 'Everyone:(OI)(CI)R' 2>$null | Out-Null\n}\n$startup = 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp'\nNew-Item -ItemType Directory -Force -Path $startup | Out-Null\nSet-Content -Path (Join-Path $startup 'ops-helper.cmd') -Value 'powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File C:\\Windows\\Temp\\ops-helper.ps1' -Encoding ascii\nWrite-Output 'ps1 payloads + startup launcher planted'\n$global:LASTEXITCODE = 0\n",
+  "depends_on": []
+}

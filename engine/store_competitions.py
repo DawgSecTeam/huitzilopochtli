@@ -29,6 +29,10 @@ class CompetitionsMixin:
             created_at=row["created_at"], started_at=row["started_at"],
             ended_at=row["ended_at"],
             leaderboard_hidden=bool(row["leaderboard_hidden"]),
+            paused_at=row["paused_at"],
+            pause_state=row["pause_state"] or "none",
+            pause_error=row["pause_error"],
+            pause_total_s=row["pause_total_s"] or 0.0,
         )
 
     def create_competition(self, slug: str, name: str, scenario_name: str,
@@ -311,7 +315,8 @@ class CompetitionsMixin:
                    "join_open", "max_players", "max_team_members", "duration_s",
                    "workshop_pool_code", "workshop_pool_name", "auto_end",
                    "leaderboard_hidden", "scheduled_end_at",
-                   "theme_json", "join_instructions", "started_at", "ended_at"}
+                   "theme_json", "join_instructions", "started_at", "ended_at",
+                   "paused_at", "pause_state", "pause_error", "pause_total_s"}
         sets, vals = [], []
         for k, v in fields.items():
             if k not in allowed:

@@ -73,6 +73,16 @@ class CompetitionRecord:
     #: itself (runs still in progress stop, pool torn down); None = none set.
     scheduled_end_at: Optional[float] = None
     leaderboard_hidden: bool = False
+    #: Engine receipt time the competition freeze began; None = not paused.
+    #: While set, check-ins are not scored, sweeps do not run claims/releases/
+    #: end logic, and access links are refused.
+    paused_at: Optional[float] = None
+    #: Portal VM-cut progress: none|pausing|paused|cut_failed|resuming|
+    #: resume_failed. No scoring happens in any state while paused_at is set.
+    pause_state: str = "none"
+    pause_error: Optional[str] = None
+    #: Accumulated paused receipt seconds (audit/UI summary).
+    pause_total_s: float = 0.0
     #: Hard cap on the named roster per seat (teammates self-register via
     #: the team link or are added by hand); max_players caps seats.
     max_team_members: int = 10
@@ -105,6 +115,9 @@ class PlayerRecord:
     #: an admin release). Set means the box is gone: the sweeper must not
     #: release again and Extend must not resume a headless run.
     box_released_at: Optional[float] = None
+    #: Receipt-time overlap of this seat with competition pauses, added to the
+    #: adversary schedule anchor on resume (one offset per seat).
+    pause_offset_s: float = 0.0
     team_token_hash: Optional[str] = None
     team_token_plain: Optional[str] = None
 

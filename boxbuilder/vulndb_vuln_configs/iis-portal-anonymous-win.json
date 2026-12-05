@@ -1,0 +1,10 @@
+{
+  "name": "iis-portal-anonymous-win",
+  "description": "Practice-box helper (Windows, IIS): turns anonymous authentication ON for the portal site and Windows authentication OFF, and grants IUSR read access to the content root -- anyone who can reach port 80 is inside the app. Vars: SITE_NAME (default RedCellPortal). Hardened state: anonymous disabled, Windows auth enabled. Pairs with a powershell_json check over Get-WebConfiguration. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$site = if ($SITE_NAME) { $SITE_NAME } else { 'RedCellPortal' }\nImport-Module WebAdministration -ErrorAction Ignore\nSet-WebConfigurationProperty -PSPath \"IIS:\\Sites\\$site\" -Filter 'system.webServer/security/authentication/anonymousAuthentication' -Name enabled -Value $true\nSet-WebConfigurationProperty -PSPath \"IIS:\\Sites\\$site\" -Filter 'system.webServer/security/authentication/windowsAuthentication' -Name enabled -Value $false\nif (Test-Path 'C:\\inetpub\\redcell') {\n    icacls 'C:\\inetpub\\redcell' /grant 'IUSR:(OI)(CI)RX' 2>$null | Out-Null\n}\nWrite-Output 'anonymous authentication on'\n$global:LASTEXITCODE = 0\n$Error.Clear()\n",
+  "depends_on": []
+}

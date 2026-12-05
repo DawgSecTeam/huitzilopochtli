@@ -1,0 +1,10 @@
+{
+  "name": "mssql-sa-default-win",
+  "description": "Practice-box helper (Windows, MSSQL): enables mixed-mode authentication, enables the sa login and resets it to the shipped default password $SA_PASSWORD (default P@ssw0rd), and confirms the instance listens on TCP 1433. sa with a default password is a one-query domain takeover on a DC. Vars: SA_PASSWORD. Hardened state: sa disabled or renamed and its password rotated. Pairs with a powershell_json check over sys.server_principals. Depends on the MSSQL service. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$ErrorActionPreference = 'Continue'\n$cn = New-Object System.Data.SqlClient.SqlConnection('Server=localhost;Database=master;Integrated Security=SSPI;Encrypt=False;TrustServerCertificate=True')\ntry {\n    $cn.Open()\n    $cmd = $cn.CreateCommand()\n    $cmd.CommandText = @\"\nALTER LOGIN sa ENABLE;\nALTER LOGIN sa WITH PASSWORD = N'P@ssw0rd';\n\"@\n    $cmd.ExecuteNonQuery() | Out-Null\n    Write-Output 'sa enabled with the default password'\n} catch {\n    Write-Output ('failed: ' + $_.Exception.Message)\n} finally {\n    try { $cn.Close() } catch { }\n}\n$Error.Clear()\n",
+  "depends_on": []
+}

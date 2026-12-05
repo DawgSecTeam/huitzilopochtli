@@ -1,0 +1,10 @@
+{
+  "name": "svc-unquoted-path-win",
+  "description": "Practice-box helper (Windows): creates service $SERVICE_NAME with an UNQUOTED ImagePath under a world-writable directory (C:\\ProgramData\\RedCell Service\\...), the classic DLL/exe-hijack primitive -- anyone who can write C:\\ProgramData\\RedCell.exe gets SYSTEM, and the service's directory grants Users write. Vars: SERVICE_NAME (default RedCellRelay). Hardened state: the service is gone or its ImagePath is quoted and the directory is locked. Pairs with powershell_json checks. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$n = if ($SERVICE_NAME) { $SERVICE_NAME } else { 'RedCellRelay' }\nsc.exe delete $n 2>$null | Out-Null\n$dir = 'C:\\ProgramData\\RedCell Service'\nNew-Item -ItemType Directory -Force -Path $dir | Out-Null\nCopy-Item 'C:\\Windows\\System32\\cmd.exe' (Join-Path $dir 'relay.exe') -Force -ErrorAction Ignore\nicacls $dir /grant 'Users:(OI)(CI)M' 2>$null | Out-Null\nsc.exe create $n binPath= \"C:\\ProgramData\\RedCell Service\\relay.exe -k\" start= demand DisplayName= \"Red Cell relay\" 2>$null | Out-Null\nWrite-Output \"unquoted-path service planted: $n\"\n$Error.Clear()\n",
+  "depends_on": []
+}

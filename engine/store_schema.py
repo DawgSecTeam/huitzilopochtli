@@ -112,6 +112,14 @@ CREATE TABLE IF NOT EXISTS competitions (
     -- itself: every run still in progress stops and the pool is torn down,
     -- exactly as if an admin had pressed End. NULL = not scheduled.
     scheduled_end_at REAL,
+    -- Competition-wide pause (engine freeze + portal VM cut). Non-NULL while
+    -- scoring, sweeps and access are frozen; resume shifts every deadline and
+    -- schedule by the paused receipt-time interval. pause_state tracks the
+    -- portal cut: none|pausing|paused|cut_failed|resuming|resume_failed.
+    paused_at REAL,
+    pause_state TEXT NOT NULL DEFAULT 'none',
+    pause_error TEXT,
+    pause_total_s REAL NOT NULL DEFAULT 0,
     theme_json TEXT,
     join_instructions TEXT,
     leaderboard_hidden INTEGER NOT NULL DEFAULT 0,
@@ -146,6 +154,10 @@ CREATE TABLE IF NOT EXISTS players (
     -- When this run's VM was released (post-run access window expired or an
     -- admin release). NULL while the box is still out.
     box_released_at REAL,
+    -- Receipt-time overlap of this seat with competition pauses: added to the
+    -- seat's adversary schedule anchor (t0) on resume so suspended windows
+    -- do not fire as a burst.
+    pause_offset_s REAL NOT NULL DEFAULT 0,
     -- v1.2 teams: long-lived per-seat link token so any member's browser can
     -- reach the run (the one-time join code binds the box, not the people).
     team_token_hash TEXT,

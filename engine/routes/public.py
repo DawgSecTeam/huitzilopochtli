@@ -181,6 +181,12 @@ class PublicRoutesMixin:
             self._send_html(404, web.error_page(404, "VM unavailable", "", "/"))
             return
         back = f"/c/{comp.slug}/me"
+        if competition.paused(comp) and not is_admin:
+            self._send_html(410, web.error_page(
+                410, "Access paused",
+                "The organizers have paused this competition. Your VM and "
+                "score are safe; access returns when they resume.", back))
+            return
         params = parse_qs(query)
         scenario_name = (params.get("scenario") or [comp.scenario_name])[0]
         slot = self.store.get_run_slot(player_id, scenario_name)

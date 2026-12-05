@@ -34,6 +34,7 @@ class PlayersMixin:
             claim_last_attempt_at=row["claim_last_attempt_at"],
             claim_last_poll_at=row["claim_last_poll_at"],
             box_released_at=row["box_released_at"],
+            pause_offset_s=row["pause_offset_s"] or 0.0,
             team_token_hash=row["team_token_hash"],
             team_token_plain=row["team_token_plain"],
         )
@@ -401,6 +402,7 @@ class PlayersMixin:
                    "claim_ticket", "claim_expires_at", "claim_error",
                    "claim_attempts", "claim_last_attempt_at",
                    "claim_last_poll_at", "box_released_at",
+                   "pause_offset_s",
                    "display_name", "display_name_norm",
                    "team_token_hash", "team_token_plain"}
         sets, vals = [], []

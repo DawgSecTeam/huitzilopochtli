@@ -342,6 +342,33 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
             last = fresh.last_seq if fresh is not None else box.last_seq
             raise CheckinError(409, "replay/stale seq", last_seq=last)
 
+        # Competition-wide pause: acknowledge the check-in (seq already
+        # advanced, evidence saved) but evaluate nothing. No score/SLA write,
+        # no finish/wall, no directives, no forensics in the response. This
+        # deliberately overrides a deadline/scheduled end that fell inside
+        # the pause: resume shifts them forward instead of penalizing.
+        if (competition.paused(comp) and player is not None
+                and player.status not in ("finished", "removed")
+                and not released):
+            frozen = _frozen_score(store, bundle.box_id, box.scenario_name,
+                                   box.scenario_version, received_at,
+                                   forensics_ids=forensics_ids, titles=titles)
+            frozen.results = [r for r in frozen.results
+                              if r.check_id not in forensics_ids]
+            rank, rank_total = competition.rank_for_player(
+                store, comp, player, received_at)
+            return CheckinResponse(
+                server_time=received_at, score=frozen,
+                directives=[], next_checkin_s=max(1, int(next_checkin_s)),
+                last_seq=bundle.seq, issued_directives=[],
+                run_status="running", run_ends_at=None,
+                player_name=player.display_name if player is not None else None,
+                competition_name=comp.name if comp is not None else None,
+                rank=rank, rank_total=rank_total,
+                disqualified=(player is not None
+                              and player.status == "disqualified"),
+            )
+
         if finished:
             wall = None
             if player is not None and player.status == "running" and not released:
@@ -387,9 +414,14 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
         evidence_by_check_id = {e.check_id: e for e in bundle.evidence}
 
         # Run the scheduler before the SLA ledger so a directive issued by
-        # THIS check-in can dock the mapped SLA immediately (§12.1).
+        # THIS check-in can dock the mapped SLA immediately (§12.1). A seat's
+        # accumulated pause overlap shifts its schedule anchor: windows that
+        # fell inside a pause fire on the shifted timeline, not as a burst at
+        # resume.
+        schedule_t0 = t0_to_use + float(
+            getattr(player, "pause_offset_s", 0.0) or 0.0)
         directives = adversary_oracle.due_directives(
-            store, bundle.box_id, server_secret, event_pool or [], t0_to_use, received_at
+            store, bundle.box_id, server_secret, event_pool or [], schedule_t0, received_at
         )
 
         # The engine caused the disruption and knows the outage floor: force

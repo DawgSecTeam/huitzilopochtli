@@ -1,0 +1,10 @@
+{
+  "name": "iis-default-admin-win",
+  "description": "Practice-box helper (Windows, IIS): creates domain account $USERNAME (default iiswebadmin) whose password is the shipped default, grants it Full control over the portal content and application pool, and records the credential in the site's web.config connection string. A default-credential site administrator is the first thing a red team tries. Vars: USERNAME, PASSWORD (default P@ssw0rd). Hardened state: the account is gone/disabled and no default credential remains in web.config. Pairs with powershell_json checks. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$u = if ($USERNAME) { $USERNAME } else { 'iiswebadmin' }\n$p = if ($PASSWORD) { $PASSWORD } else { 'P@ssw0rd' }\nImport-Module ActiveDirectory -ErrorAction Ignore\nif (-not (Get-ADUser -Filter \"SamAccountName -eq '$u'\" -ErrorAction Ignore)) {\n    New-ADUser -Name $u -SamAccountName $u -DisplayName 'IIS web administrator' -Description 'portal deployment account' -AccountPassword (ConvertTo-SecureString $p -AsPlainText -Force) -Enabled $true -PasswordNeverExpires $true\n} else {\n    Set-ADAccountPassword -Identity $u -Reset -NewPassword (ConvertTo-SecureString $p -AsPlainText -Force) -ErrorAction Ignore\n}\nImport-Module WebAdministration -ErrorAction Ignore\nif (Get-Website -Name 'RedCellPortal' -ErrorAction Ignore) {\n    Set-ItemProperty 'IIS:\\Sites\\RedCellPortal' -Name physicalPath -Value 'C:\\inetpub\\redcell' -ErrorAction Ignore\n}\n$cfg = 'C:\\inetpub\\redcell\\web.config'\n$xml = @'\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n  <connectionStrings>\n    <add name=\"PortalDb\" connectionString=\"Server=localhost;User Id=iiswebadmin;Password=P@ssw0rd;\" providerName=\"System.Data.SqlClient\" />\n  </connectionStrings>\n</configuration>\n'@\nSet-Content -Path $cfg -Value $xml -Encoding ascii\nWrite-Output \"default IIS site admin planted: $u\"\n$Error.Clear()\n",
+  "depends_on": []
+}

@@ -33,3 +33,28 @@ boxes/*/artifacts*/
 # post-competition debrief report outputs (contain student/team run data)
 /debrief-reports*/
 /debrief-out/
+
+# local test-only wheels unpacked for the interpreter that lacks them
+/.pydeps/
+
+# local MCP bridge venv and uv caches (operator-side only)
+/.venv-mcp/
+/.uv-cache/
+/.uv-tmp/
+
+# local-only deployment ground truth: official hosts, vmids, endpoints and
+# live credentials for OUR deployment -- never commit (see AGENTS.md)
+/infrastructure-status.md
+
+# local operator scratch: rehearsal run captures, a userspace tailscaled whose
+# state dir holds this node's private key, and one-off API dumps. None of it is
+# source, and each has leaked a host, a token, or a key before it was ignored.
+# The findings note is the same class as infrastructure-status.md: it names our
+# live engine/portal addresses and vmids, so it stays local until scrubbed.
+/.rehearsal/
+/.rehearsal*/
+/.tailscale/
+/tailscaled-run.log
+/realm_vms.json
+/tok.json
+/GAVELPORT_BLACK_SCREEN_FINDINGS.md

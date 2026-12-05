@@ -486,6 +486,12 @@ def public_competition_payload(store: Store, comp: CompetitionRecord,
         "started_at": comp.started_at,
         "ended_at": comp.ended_at,
         "scheduled_end_at": getattr(comp, "scheduled_end_at", None),
+        # Competition-wide pause: while paused, check-ins are not scored,
+        # sweeps are frozen and access is refused. paused_at is the receipt
+        # time the freeze began; the UI projects deadlines through it.
+        "paused": paused(comp),
+        "paused_at": getattr(comp, "paused_at", None),
+        "pause_state": getattr(comp, "pause_state", "none") or "none",
         "theme": theme,
         "join_instructions": comp.join_instructions,
         "can_join": (comp.status == "live" and comp.join_open
@@ -609,7 +615,7 @@ def sweep_scheduled_ends(store: Store, *, now: Optional[float] = None,
     now = time.time() if now is None else now
     ended = []
     for comp in store.list_competitions():
-        if comp.status != "live":
+        if comp.status != "live" or paused(comp):
             continue
         scheduled = getattr(comp, "scheduled_end_at", None)
         if not scheduled or now < scheduled:
@@ -903,3 +909,229 @@ def extend_competition_with_pool(
         "vm_bump": bump,
         "scheduled_moved_to": scheduled_moved_to,
     }
+
+
+class PauseRefused(Exception):
+    """The competition is not in a state that accepts pause/resume."""
+
+
+PAUSE_STATES = frozenset({
+    "none", "pausing", "paused", "cut_failed", "resuming", "resume_failed",
+})
+
+
+def paused(comp: Optional[CompetitionRecord]) -> bool:
+    """True while the competition-wide freeze is active (any cut state)."""
+    return comp is not None and getattr(comp, "paused_at", None) is not None
+
+
+def projected_run_end(comp: Optional[CompetitionRecord],
+                      player: PlayerRecord,
+                      now: Optional[float] = None) -> Optional[float]:
+    """The run end the UI should show while paused: the stored deadline plus
+    the receipt time already spent paused, so the countdown does not drain."""
+    end = effective_run_end(comp, player)
+    if end is None or not paused(comp):
+        return end
+    now = time.time() if now is None else now
+    return end + max(0.0, now - comp.paused_at)
+
+
+def _competition_box_ids(store: Store, comp: CompetitionRecord) -> list:
+    ids = []
+    for p in store.list_players(comp.id):
+        for slot in store.list_run_slots(p.player_id):
+            if slot.box_id:
+                ids.append(slot.box_id)
+        if p.box_id:
+            ids.append(p.box_id)
+    return list(dict.fromkeys(ids))
+
+
+def pause_competition(store: Store, comp: CompetitionRecord, *,
+                      actor: str, remote_addr: Optional[str] = None,
+                      now: Optional[float] = None, retry: bool = False,
+                      wait_s: Optional[float] = None) -> dict:
+    """Freeze scoring/sweeps, then ask the portal to cut every pool's VMs.
+
+    The freeze is persisted before the portal is touched so no check-in can be
+    scored during the cut. A portal failure leaves the freeze in place with
+    ``cut_failed``; the sweeper retries. The portal always ends up owning the
+    VM state; the engine never touches the hypervisor."""
+    from engine import pools as _pools
+    now = time.time() if now is None else now
+    with _pools._pool_lock(comp.id):
+        with store.atomic():
+            fresh = store.get_competition(comp.id)
+            if fresh is None or fresh.status != "live":
+                raise PauseRefused("only a live competition can be paused")
+            if fresh.paused_at is not None and not retry:
+                raise PauseRefused("this competition is already paused")
+            if retry:
+                store.update_competition(
+                    fresh.id, pause_state="pausing", pause_error=None)
+            else:
+                store.update_competition(
+                    fresh.id, paused_at=float(now), pause_state="pausing",
+                    pause_error=None)
+                store.add_audit(
+                    actor, "competition_pause", fresh.id,
+                    details_json=json.dumps({"paused_at": now}),
+                    remote_addr=remote_addr)
+            freeze_at = float(fresh.paused_at) if retry else float(now)
+        try:
+            cut = _pools.pause_competition_pools(
+                store, fresh, now=freeze_at, wait_s=wait_s)
+        except Exception as exc:  # a bug must not strand the freeze unlabelled
+            cut = {"complete": False, "pools": [], "error": str(exc)[:300]}
+        with store.atomic():
+            fresh = store.get_competition(comp.id)
+            if fresh is None or fresh.paused_at is None:
+                return {"ok": False, "paused_at": None, "state": "none",
+                        "cut": cut}
+            if retry and fresh.pause_state not in ("pausing", "cut_failed"):
+                return {"ok": fresh.pause_state == "paused",
+                        "paused_at": fresh.paused_at,
+                        "state": fresh.pause_state, "cut": cut}
+            state = "paused" if cut.get("complete") else "cut_failed"
+            store.update_competition(
+                fresh.id, pause_state=state,
+                pause_error=None if state == "paused" else (cut.get("error") or "VM cut incomplete")[:500])
+            store.add_audit(
+                actor, "competition_pause_cut", fresh.id,
+                details_json=json.dumps({
+                    "state": state,
+                    "complete": bool(cut.get("complete")),
+                    "pools": cut.get("pools") or [],
+                    "error": cut.get("error"),
+                })[:4000],
+                remote_addr=remote_addr)
+    return {"ok": state == "paused", "paused_at": freeze_at, "state": state,
+            "cut": cut}
+
+
+def _apply_resume_locked(store: Store, comp: CompetitionRecord,
+                         paused_at: float, now: float,
+                         elapsed: float) -> dict:
+    """Grant back the paused receipt interval. Called inside store.atomic()
+    after the portal has restored the VMs, and before the freeze clears."""
+    seats = 0
+    graces = 0
+    for p in store.list_players(comp.id):
+        if p.status == "removed":
+            continue
+        slots = store.list_run_slots(p.player_id)
+        fields = {}
+        if (p.started_at is not None and p.ends_at is not None
+                and p.finished_at is None
+                and p.status in ("running", "disqualified")):
+            overlap = max(0.0, now - max(paused_at, p.started_at))
+            if overlap > 0:
+                fields["ends_at"] = p.ends_at + overlap
+                fields["pause_offset_s"] = (
+                    float(p.pause_offset_s or 0.0) + overlap)
+                seats += 1
+        elif p.status == "finished" and p.finished_at is not None:
+            has_box = bool(p.box_id) or any(s.box_id for s in slots)
+            if has_box and p.box_released_at is None:
+                overlap = max(0.0, now - max(paused_at, p.finished_at))
+                if overlap > 0:
+                    fields["finished_at"] = p.finished_at + overlap
+                    graces += 1
+        if p.claim_expires_at is not None:
+            fields["claim_expires_at"] = p.claim_expires_at + elapsed
+        if fields:
+            store.update_player(p.player_id, **fields)
+        for slot in slots:
+            if slot.claim_expires_at is not None:
+                store.update_run_slot(
+                    slot.slot_id,
+                    claim_expires_at=slot.claim_expires_at + elapsed)
+
+    moved_to = None
+    fresh = store.get_competition(comp.id)
+    if fresh is not None and fresh.scheduled_end_at is not None:
+        moved_to = fresh.scheduled_end_at + elapsed
+        store.update_competition(comp.id, scheduled_end_at=moved_to)
+
+    box_ids = _competition_box_ids(store, comp)
+    sla_boxes = store.shift_sla_credit_clocks(box_ids, elapsed)
+    return {"seats": seats, "graces": graces,
+            "sla_boxes": sla_boxes, "scheduled_moved_to": moved_to}
+
+
+def resume_competition(store: Store, comp: CompetitionRecord, *,
+                       actor: str, remote_addr: Optional[str] = None,
+                       now: Optional[float] = None,
+                       wait_s: Optional[float] = None) -> dict:
+    """Ask the portal to restore every pool, then clear the freeze and grant
+    the paused interval back exactly. Portal-first: if the portal cannot
+    restore, the engine stays frozen and retries (no scoring gap)."""
+    from engine import pools as _pools
+    now = time.time() if now is None else now
+    with _pools._pool_lock(comp.id):
+        fresh = store.get_competition(comp.id)
+        if fresh is None or fresh.status != "live":
+            raise PauseRefused("only a live competition can be resumed")
+        if fresh.paused_at is None:
+            raise PauseRefused("this competition is not paused")
+        paused_at = float(fresh.paused_at)
+        elapsed = max(0.0, now - paused_at)
+        store.update_competition(
+            fresh.id, pause_state="resuming", pause_error=None)
+        try:
+            cut = _pools.resume_competition_pools(
+                store, fresh, paused_s=elapsed, wait_s=wait_s)
+        except Exception as exc:
+            cut = {"complete": False, "pools": [], "error": str(exc)[:300]}
+        if not cut.get("complete"):
+            with store.atomic():
+                current = store.get_competition(comp.id)
+                if current is not None and current.paused_at is not None:
+                    store.update_competition(
+                        current.id, pause_state="resume_failed",
+                        pause_error=(cut.get("error") or "VM resume incomplete")[:500])
+                    store.add_audit(
+                        actor, "competition_resume_cut", current.id,
+                        details_json=json.dumps({
+                            "state": "resume_failed",
+                            "pools": cut.get("pools") or [],
+                            "error": cut.get("error"),
+                        })[:4000],
+                        remote_addr=remote_addr)
+            return {"ok": False, "state": "resume_failed", "cut": cut,
+                    "paused_s": elapsed}
+
+        with store.atomic():
+            current = store.get_competition(comp.id)
+            if current is None or current.paused_at is None:
+                return {"ok": False, "state": "none", "cut": cut,
+                        "paused_s": elapsed}
+            if current.status != "live":
+                # End won the race; the freeze is moot and teardown owns it.
+                store.update_competition(
+                    current.id, paused_at=None, pause_state="none",
+                    pause_error=None)
+                return {"ok": False, "state": "ended", "cut": cut,
+                        "paused_s": elapsed}
+            paused_at = float(current.paused_at)
+            elapsed = max(0.0, now - paused_at)
+            applied = _apply_resume_locked(
+                store, current, paused_at, now, elapsed)
+            store.update_competition(
+                current.id, paused_at=None, pause_state="none",
+                pause_error=None,
+                pause_total_s=float(current.pause_total_s or 0.0) + elapsed)
+            store.add_audit(
+                actor, "competition_resume", current.id,
+                details_json=json.dumps({
+                    "paused_s": elapsed,
+                    "seats": applied["seats"],
+                    "graces": applied["graces"],
+                    "sla_boxes": applied["sla_boxes"],
+                    "scheduled_end_moved_to": applied["scheduled_moved_to"],
+                    "pools": cut.get("pools") or [],
+                })[:4000],
+                remote_addr=remote_addr)
+    return {"ok": True, "state": "none", "cut": cut,
+            "paused_s": elapsed, "applied": applied}

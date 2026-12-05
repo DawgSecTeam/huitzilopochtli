@@ -159,6 +159,59 @@ curl -sS -X POST "$HUITZILOPOCHTLI_ENGINE_URL/admin/api/competitions/<id>/schedu
   -d 'ends_at=2026-11-14T17:00:00'
 ```
 
+**Pause the competition** (live competitions only) freezes the whole event and
+cuts VM access, then gives the paused interval back when you resume. It is the
+one operator action for a between-period break; it is not an End and it is not a
+clock pause:
+
+- The engine freezes **scoring, SLA, adversary scheduling, claim/release work,
+  auto-end and scheduled-end** for that competition. Check-ins are still
+  acknowledged (seq/evidence recorded) but return the last stored score with
+  forensics hidden; no score/SLA row is written, no run is finished or walled,
+  and no VM is released. `/api/public/join/<id>/open` returns 410 and claims are
+  refused while paused.
+- The engine asks the **workshop portal** to cut every pool this competition
+  uses: the portal marks the pool paused (new claims/opens/reconnects refused),
+  **suspends** each VM (state preserved; `suspend` to disk by default, or
+  `stop` if configured), and freezes the portal's claim expiry/reaper so no box
+  is reclaimed during the break. The portal must be a release that has the
+  pool pause endpoint; an older portal reports unsupported and the engine keeps
+  the freeze with a `cut_failed` warning (the cut is then manual).
+- **Resume** calls the portal first (VMs resumed/started, expiry extended by the
+  pause), then the engine applies the exact paused interval on the engine
+  receipt clock: every active seat's `ends_at` moves by its pause overlap,
+  finished-but-bound seats keep their post-run investigation window, the
+  scheduled end moves, and every SLA credit clock is shifted by the pause so
+  service uptime is neither credited nor penalized during it. Adversary windows
+  use a per-seat schedule offset, so overdue events do not fire as a burst.
+- States are visible in the admin page and audit: `pausing` (portal cut
+  running), `paused`, `cut_failed` / `resume_failed` (portal unreachable; the
+  freeze stays and the sweeper retries every tick), `resuming`. Pause/resume
+  are idempotent; a second pause is refused, a second resume is refused once
+  the freeze is gone, and **End** still wins (it tears the pool down).
+- Because the pause pays back the interval as an overtime extension at resume,
+  the run clock remains the engine's fixed-duration receipt clock — the box
+  clock is never read and the interval is not a "clock pause". Slots that never
+  bound a box have no clock to move; runs already finished/released/removed
+  before the pause are not resurrected. A run whose deadline falls inside a
+  pause is neither finished nor released. A browser that already holds a
+  Guacamole session is cut by the VM suspend, not the engine link; its client
+  may linger until its own timeout. `stop` cuts cleanly but can lose
+  in-memory state and leave a service down, so `suspend` is the default.
+- Scheduling a new end while paused is refused (it would be double-shifted);
+  resume first. Set the portal's Guacamole link TTL ahead of the event if you
+  want old console links to go stale quickly after resume.
+
+```bash
+curl -sS -X POST "$HUITZILOPOCHTLI_ENGINE_URL/admin/api/competitions/<id>/pause" \
+  -H "X-HUITZILOPOCHTLI-Admin-Token: $HUITZILOPOCHTLI_ADMIN_TOKEN"
+curl -sS -X POST "$HUITZILOPOCHTLI_ENGINE_URL/admin/api/competitions/<id>/resume" \
+  -H "X-HUITZILOPOCHTLI-Admin-Token: $HUITZILOPOCHTLI_ADMIN_TOKEN"
+```
+
+The pause action blocks until the portal cut job finishes or the bounded
+timeout expires; on timeout the freeze stays and the sweeper retries.
+
 **When a run's clock ends, the box gets a wall and a 30-minute window.** The
 first check-in past the run's `ends_at` freezes the score and issues an
 engine-issued `wall_message` directive (agent-reserved action; a scenario
@@ -279,9 +332,20 @@ bridge can only check in if that bridge's gateway allows the engine's port
 If either side is missing, `huitz join` times out and the box never checks in;
 no engine-side fix can compensate.
 
-**Do not deploy under a live field.** `install.sh` reads `/health` and refuses
-when a competition is live unless `HUITZ_DEPLOY_FORCE=1` is set. A mid-run
-code swap can orphan End-time cleanup even though scores persist.
+**A reload is safe under a live field; a restart is the only swap you need.**
+`systemctl restart huitzilopochtli-engine` drains rather than kills: the sweep
+loop stops, live pages are closed, requests already being served — including a
+claim the join page handed to a background thread — get to finish before the
+process lets go of the port
+(`HUITZILOPOCHTLI_DRAIN_TIMEOUT_S`, default 5 s). Nothing a live competition
+depends on lives in the process: scores, per-seat run clocks, pool pins, claims
+and pending releases are engine-DB state, and the first sweep after the restart
+runs immediately, so a scheduled End or a claim retry that came due while the
+engine was down fires the moment it is back. A reload therefore never destroys
+anything — pool cleanup stays an explicit End action, and an interrupted one is
+retried until the portal confirms it. `install.sh` reports which competitions
+are live instead of refusing over them; the deploy steps and the tree-swap rules
+are in `engine/deploy/README.md`.
 
 ```bash
 python3 -m boxbuilder lint --all    # plant/check cross-check, every box
@@ -571,7 +635,7 @@ in (told via the box report banner and their pages), and their score is
 simply absent from the board; only Remove releases the box and frees the
 seat, and Reinstate walks a disqualified run back onto the board.
 Console `/admin` (competitions, counts, audit), `/admin/competitions/<id>`
-(start/end/close joins/rerun, roster, reissue, disqualify/reinstate/remove, CSV; ended
+(start/end/pause/resume/close joins/rerun, roster, reissue, disqualify/reinstate/remove, CSV; ended
 competitions add **Remove**), `/admin/audit` (every admin and system action,
 newest first: engine-local time, actor plus the address it came from, action,
 the competition/player it touched, and the logged detail; query strings

@@ -1,0 +1,10 @@
+{
+  "name": "mssql-blank-user-win",
+  "description": "Practice-box helper (Windows, MSSQL): creates SQL login $LOGIN (default redcell_guest) with a blank password and no password policy, then adds it to the sysadmin server role. A no-password login that is also an admin is the fastest possible path in. Vars: LOGIN. Hardened state: the login is gone, or it is not a sysadmin and cannot log in with a blank password. Pairs with a powershell_json check over sys.server_principals / sys.server_role_members. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$ErrorActionPreference = 'Continue'\n$cn = New-Object System.Data.SqlClient.SqlConnection('Server=localhost;Database=master;Integrated Security=SSPI;Encrypt=False;TrustServerCertificate=True')\ntry {\n    $cn.Open()\n    $cmd = $cn.CreateCommand()\n    $cmd.CommandText = @\"\nIF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'redcell_guest')\n    CREATE LOGIN [redcell_guest] WITH PASSWORD = N'', CHECK_POLICY = OFF;\nELSE\n    ALTER LOGIN [redcell_guest] WITH PASSWORD = N'', CHECK_POLICY = OFF;\nALTER SERVER ROLE sysadmin ADD MEMBER [redcell_guest];\n\"@\n    $cmd.ExecuteNonQuery() | Out-Null\n    Write-Output 'blank-password sysadmin login planted'\n} catch {\n    Write-Output ('failed: ' + $_.Exception.Message)\n} finally {\n    try { $cn.Close() } catch { }\n}\n$Error.Clear()\n",
+  "depends_on": []
+}

@@ -97,7 +97,9 @@ def _maybe_auto_end(store: Store, comp: CompetitionRecord, now: float,
     from engine import claims as _claims_mod
     with store.atomic():
         comp = store.get_competition(comp.id)
-        if comp is None or comp.status != "live" or not comp.auto_end or comp.join_open:
+        if comp is None or comp.status != "live" or competition.paused(comp):
+            return
+        if not comp.auto_end or comp.join_open:
             return
         players = store.list_players(comp.id)
         terminal = all(
@@ -120,6 +122,25 @@ def _maybe_auto_end(store: Store, comp: CompetitionRecord, now: float,
     stats["auto_ended"] = stats.get("auto_ended", 0) + 1
 
 
+def _retry_pause_work(store: Store, comp: CompetitionRecord, now: float) -> None:
+    """Advance a pending portal VM cut/resume. The engine freeze stays active
+    in every state; a failed/slow portal call is retried on the next sweep."""
+    from engine import pools as _pools
+    state = getattr(comp, "pause_state", "none")
+    # The pool lock is an RLock on the live engine; it has no locked() probe.
+    # pause/resume acquire it themselves, so an admin action already driving
+    # the portal serializes with this retry instead.
+    try:
+        if state in ("pausing", "cut_failed"):
+            competition.pause_competition(
+                store, comp, actor="system", now=now, retry=True, wait_s=10.0)
+        elif state in ("resuming", "resume_failed"):
+            competition.resume_competition(
+                store, comp, actor="system", now=now, wait_s=10.0)
+    except competition.PauseRefused:
+        pass
+
+
 def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
                now: float, stats: dict) -> None:
     from engine import claims as _claims_mod
@@ -131,6 +152,9 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
             stats["cleaned"] += 1
         return
     if comp.status != "live":
+        return
+    if competition.paused(comp):
+        _retry_pause_work(store, comp, now)
         return
     back = _back_url(comp)
     for p in _sweep_players(comp.id, store.list_players(comp.id)):
@@ -265,6 +289,16 @@ def dispatch_sweep(store: Store, server_secret: bytes, now=None) -> None:
 
 _IN_FLIGHT: set = set()
 _IN_FLIGHT_LOCK = threading.Lock()
+
+
+def sweep_in_flight() -> int:
+    """Competitions whose portal sweep is running right now.
+
+    One per live competition, started by ``dispatch_sweep``; a reload waits for
+    these to land so a release or a claim retry is not cut between the decision
+    it persisted and the portal call it was making."""
+    with _IN_FLIGHT_LOCK:
+        return len(_IN_FLIGHT)
 
 
 def _dispatch_one(store, comp, server_secret, now) -> None:

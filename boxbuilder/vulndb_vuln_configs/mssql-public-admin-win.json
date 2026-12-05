@@ -1,0 +1,10 @@
+{
+  "name": "mssql-public-admin-win",
+  "description": "Practice-box helper (Windows, MSSQL): grants CONTROL SERVER to the public server role, so every login that can authenticate -- including application logins meant to be read-only -- has instance-wide administrative rights. Vars: none. Hardened state: public has no CONTROL SERVER and no sysadmin membership. Pairs with a powershell_json check over fn_my_permissions / sys.server_permissions. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$ErrorActionPreference = 'Continue'\n$cn = New-Object System.Data.SqlClient.SqlConnection('Server=localhost;Database=master;Integrated Security=SSPI;Encrypt=False;TrustServerCertificate=True')\ntry {\n    $cn.Open()\n    $cmd = $cn.CreateCommand()\n    $cmd.CommandText = @\"\nGRANT CONTROL SERVER TO public;\n\"@\n    $cmd.ExecuteNonQuery() | Out-Null\n    Write-Output 'CONTROL SERVER granted to public'\n} catch {\n    Write-Output ('failed: ' + $_.Exception.Message)\n} finally {\n    try { $cn.Close() } catch { }\n}\n",
+  "depends_on": []
+}

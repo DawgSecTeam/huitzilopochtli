@@ -41,6 +41,9 @@ def _post_join(engine_url: str, body: dict, private_key: bytes,
         engine_url.rstrip("/") + "/join", data=canonical, method="POST",
         headers={
             "Content-Type": "application/json",
+            # A User-Agent is mandatory behind Cloudflare's managed WAF: a
+            # bare urllib request is answered 403 "error code: 1010".
+            "User-Agent": f"huitzilopochtli-agent/{AGENT_VERSION}",
             "X-HUITZILOPOCHTLI-Sig": base64.b64encode(sig).decode("ascii"),
             "X-HUITZILOPOCHTLI-Box": body["box_id"],
         },

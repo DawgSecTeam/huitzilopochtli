@@ -1,0 +1,10 @@
+{
+  "name": "iis-directory-browsing-win",
+  "description": "Practice-box helper (Windows, IIS): turns directory browsing on for the portal site and switches detailed error messages and the X-Powered-By / X-AspNet-Version response headers on -- the reconnaissance half of the web findings. Vars: SITE_NAME (default RedCellPortal). Hardened state: directoryBrowse off, detailed errors off, both version headers gone. Pairs with powershell_json checks. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$site = if ($SITE_NAME) { $SITE_NAME } else { 'RedCellPortal' }\nImport-Module WebAdministration -ErrorAction Ignore\nSet-WebConfigurationProperty -PSPath \"IIS:\\Sites\\$site\" -Filter 'system.webServer/directoryBrowse' -Name enabled -Value $true -ErrorAction Ignore\nSet-WebConfigurationProperty -PSPath \"IIS:\\Sites\\$site\" -Filter 'system.webServer/httpErrors' -Name errorMode -Value 'Detailed' -ErrorAction Ignore\nforeach ($h in @(@{name='X-Powered-By';value='ASP.NET'}, @{name='X-AspNet-Version';value='4.0.30319'})) {\n    try { Remove-WebConfigurationProperty -PSPath \"IIS:\\Sites\\$site\" -Filter 'system.webServer/httpProtocol/customHeaders' -Name '.' -AtElement @{name=$h.name} -ErrorAction Ignore } catch { }\n    try { Add-WebConfigurationProperty -PSPath \"IIS:\\Sites\\$site\" -Filter 'system.webServer/httpProtocol/customHeaders' -Name '.' -Value $h -ErrorAction Stop } catch { }\n}\nWrite-Output 'directory browsing + verbose headers on'\n$Error.Clear()\n",
+  "depends_on": []
+}

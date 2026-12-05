@@ -9,19 +9,46 @@ ETC_DIR=/etc/huitzilopochtli
 STATE_DIR=/var/lib/huitzilopochtli
 BACKUP_DIR=/var/backups/huitzilopochtli
 ENV_FILE="$ETC_DIR/engine.env"
+UNIT=huitzilopochtli-engine.service
+HEALTH_URL="http://127.0.0.1:${HUITZ_PORT:-8080}/health"
+SNAPSHOT=""
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "install.sh must run as root" >&2
   exit 1
 fi
 
-# A deploy replaces the code the live scoring loop runs; refuse while a
-# competition is live (a mid-run redeploy races End-time teardown).
-# HUITZ_DEPLOY_FORCE=1 is the explicit override.
-if HEALTH=$(curl -fsS --max-time 3 \
-    "http://127.0.0.1:${HUITZ_PORT:-8080}/health" 2>/dev/null); then
-  printf '%s' "$HEALTH" | python3 "$SRC_DIR/engine/deploy/guard.py" || exit 1
+# Report what is live before the code underneath it moves. This used to be a
+# refusal, because the swap killed the process mid-request; a reload now drains
+# in-flight work instead (engine/server.py) and a live competition's pools,
+# clocks, claims and scores all survive in SQLite and on the portal. So: a
+# report, not a gate. See engine/deploy/guard.py.
+PRE_FLIGHT=0
+if HEALTH=$(curl -fsS --max-time 3 "$HEALTH_URL" 2>/dev/null); then
+  PRE_FLIGHT=1
+  printf '%s' "$HEALTH" | python3 "$SRC_DIR/engine/deploy/guard.py" || true
 fi
+
+# Whether /health is answered by a process started after $1. A code copy that
+# never restarted the unit is exactly as healthy as a real upgrade, and keeps
+# serving the old tree -- so "200 OK" alone proves nothing.
+health_is_newer_than() {
+  python3 -c '
+import json, sys
+try:
+    payload = json.loads(sys.argv[1])
+    floor = float(sys.argv[2])
+except Exception:
+    sys.exit(1)
+sys.exit(0 if float(payload.get("started_at") or 0.0) >= floor - 1.0 else 1)
+' "$1" "$2"
+}
+
+rollback_hint() {
+  [[ -n "$SNAPSHOT" && -f "$SNAPSHOT" ]] || return 0
+  echo "Rollback to the tree that was live before this run:" >&2
+  echo "  tar xzf $SNAPSHOT -C /opt && chmod -R a-w /opt/huitzilopochtli && systemctl restart $UNIT" >&2
+}
 
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
@@ -30,6 +57,14 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
 id -u huitz >/dev/null 2>&1 || useradd --system --home "$STATE_DIR" --shell /usr/sbin/nologin huitz
 install -d -o root -g root -m 755 /opt/huitzilopochtli
 install -d -o root -g root -m 755 "$APP_DIR" "$APP_DIR/common" "$APP_DIR/engine" "$APP_DIR/deploy"
+install -d -o huitz -g huitz -m 700 "$STATE_DIR" "$BACKUP_DIR"
+# Snapshot the tree that is live right before it is replaced. If the new build
+# does not come back up, rollback is one printed command instead of an operator
+# reconstructing a half-copied /opt over live competitions.
+if [[ "$PRE_FLIGHT" = 1 && -d "$APP_DIR/engine" ]]; then
+  SNAPSHOT="$BACKUP_DIR/pre-redeploy-$(date -u +%Y%m%dT%H%M%SZ)-opt.tgz"
+  tar czf "$SNAPSHOT" -C /opt huitzilopochtli 2>/dev/null || SNAPSHOT=""
+fi
 chmod -R u+w "$APP_DIR" 2>/dev/null || true
 cp -a "$SRC_DIR/common/." "$APP_DIR/common/"
 cp -a "$SRC_DIR/engine/." "$APP_DIR/engine/"
@@ -43,9 +78,35 @@ else
   echo "WARNING: bundle has no boxes/ folder; the admin picker will be empty" >&2
 fi
 chown -R root:root /opt/huitzilopochtli
+# cp -a preserves the source's modes, and a brand-new module carried in at 0600
+# makes the unit fail to import as huitz — the one way a code copy really can
+# take a live engine down. Normalize, then restore the read-only posture.
+chmod -R u+rwX,go+rX /opt/huitzilopochtli
 chmod -R a-w /opt/huitzilopochtli
-install -d -o huitz -g huitz -m 700 "$STATE_DIR" "$BACKUP_DIR"
 install -d -o root -g huitz -m 750 "$ETC_DIR"
+
+if [[ "$PRE_FLIGHT" = 1 ]]; then
+  # Prove the new tree is loadable BEFORE the live process is asked to hand
+  # over. The engine imports every one of its modules once at start, so what is
+  # checked here is what would run.
+  unreadable=$(find "$APP_DIR" -name '*.py' ! -perm -o=r 2>/dev/null | head -5)
+  if [[ -n "$unreadable" ]]; then
+    echo "ERROR: the unit was NOT restarted; these files are not readable by" >&2
+    echo "the huitz service user:" >&2
+    printf '%s\n' "$unreadable" | sed 's/^/  /' >&2
+    exit 1
+  fi
+  IMPORT_LOG=$(mktemp)
+  if ! python3 -B -c "import sys; sys.path.insert(0, '$APP_DIR'); import engine.server" \
+       >"$IMPORT_LOG" 2>&1; then
+    echo "ERROR: the unit was NOT restarted; the new tree does not import:" >&2
+    tail -5 "$IMPORT_LOG" >&2
+    rollback_hint
+    rm -f "$IMPORT_LOG"
+    exit 1
+  fi
+  rm -f "$IMPORT_LOG"
+fi
 
 if [[ ! -f "$ENV_FILE" ]]; then
   ADMIN_PASS="${HUITZ_ADMIN_PASSWORD:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')}"
@@ -101,16 +162,50 @@ install -m 644 "$APP_DIR/deploy/huitzilopochtli-engine.service" /etc/systemd/sys
 install -m 644 "$APP_DIR/deploy/huitzilopochtli-backup.service" /etc/systemd/system/
 install -m 644 "$APP_DIR/deploy/huitzilopochtli-backup.timer" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now huitzilopochtli-engine.service
+
+PRE_RESTART_EPOCH=$(date +%s)
+if systemctl is-active --quiet "$UNIT"; then
+  # `enable --now` is a no-op on an already-running unit, which is how a code
+  # copy used to leave the OLD process serving the NEW tree. A live engine is
+  # restarted explicitly: the stop drains, so in-flight check-ins and portal
+  # calls finish before the process handover.
+  systemctl restart "$UNIT"
+else
+  systemctl enable --now "$UNIT"
+fi
 systemctl enable --now huitzilopochtli-backup.timer
 
 ufw allow 22/tcp >/dev/null || true
 ufw allow "${HUITZ_PORT:-8080}/tcp" >/dev/null || true
 ufw --force enable >/dev/null || true
 
-sleep 1
-curl -fsS "http://127.0.0.1:${HUITZ_PORT:-8080}/health" || {
-  echo "engine did not become healthy; check: journalctl -u huitzilopochtli-engine -n 50" >&2
+# serve_forever is up within a second, but a failed import leaves the unit
+# cycling under Restart=on-failure, so poll for a healthy *new* process rather
+# than sleeping once.
+echo "waiting for the engine to come back up…"
+HEALTH=""
+for _ in $(seq 1 60); do
+  if NEW=$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null); then
+    if [[ "$PRE_FLIGHT" != 1 ]] || health_is_newer_than "$NEW" "$PRE_RESTART_EPOCH"; then
+      HEALTH="$NEW"
+      break
+    fi
+  fi
+  sleep 0.5
+done
+
+if [[ -z "$HEALTH" ]]; then
+  echo "ERROR: the engine did not come back up healthy on $HEALTH_URL" >&2
+  systemctl is-active "$UNIT" >&2 || true
+  journalctl -u "$UNIT" -n 30 --no-pager >&2 2>/dev/null || true
+  rollback_hint
   exit 1
-}
-echo "engine installed and healthy"
+fi
+
+printf '%s\n' "$HEALTH" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+live = int(d.get("live") or 0)
+print("engine installed and healthy: build %s, %d live competition(s) carried through the reload"
+      % (d.get("commit") or "unknown", live))
+'

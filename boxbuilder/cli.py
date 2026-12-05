@@ -434,6 +434,7 @@ def cmd_proxmox_build(args) -> int:
             skip_verify=args.skip_verify,
             expect_total=args.expect_total,
             destroy_on_fail=args.destroy_on_fail,
+            bootstrap_password=args.bootstrap_password,
             pools_file=args.update_pools_file,
             pool_access_method=args.pool_access_method,
             pool_username=args.pool_username,
@@ -586,6 +587,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="skip taking/deleting the pre-deploy-clean snapshot")
     p_pmx.add_argument("--no-seal", action="store_true",
                        help="stop after seal-prepare without converting VM to template")
+    p_pmx.add_argument("--bootstrap-password", action="store_true",
+                       help="reset the provider account's guest password via "
+                            "qemu-guest-agent before the first SSH (needed for "
+                            "a Windows base template whose password is unknown)")
     p_pmx.add_argument("--destroy-on-fail", action="store_true",
                        help="destroy the cloned VM if a build step fails (default: keep for inspection)")
     p_pmx.add_argument("--update-pools-file",

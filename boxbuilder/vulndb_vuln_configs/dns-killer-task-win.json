@@ -1,0 +1,10 @@
+{
+  "name": "dns-killer-task-win",
+  "description": "Practice-box helper (Windows, DC trail): registers SYSTEM task $TASK_NAME that stops the DNS Server service every 6 minutes (and restarts it after a short pause), so the domain name service flakes out on a cadence the players have to find and remove. Vars: TASK_NAME (default RedCellDnsRefresh). Hardened state: the task is gone. Pairs with a powershell_json check over Get-ScheduledTask. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$t = if ($TASK_NAME) { $TASK_NAME } else { 'RedCellDnsRefresh' }\n$body = @'\nStart-Sleep -Seconds 20\nStop-Service DNS -Force -ErrorAction Ignore\nStart-Sleep -Seconds 90\nStart-Service DNS -ErrorAction Ignore\n'@\n$dir = 'C:\\ProgramData\\RedCell\\ops'\nNew-Item -ItemType Directory -Force -Path $dir | Out-Null\nSet-Content -Path \"$dir\\dns-cycle.ps1\" -Value $body -Encoding ascii\n$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument \"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `\"$dir\\dns-cycle.ps1`\"\"\n$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 6)\n$principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest\nRegister-ScheduledTask -TaskName $t -Action $action -Trigger $trigger -Principal $principal -Description 'DNS cache refresh' -Force | Out-Null\nWrite-Output \"DNS cycling task registered: $t\"\n$Error.Clear()\n",
+  "depends_on": []
+}

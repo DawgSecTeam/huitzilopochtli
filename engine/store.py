@@ -77,6 +77,7 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
                 pass
         self._conn = sqlite3.connect(db_path, timeout=5.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn_closed = False
         self._sp_counter = 0
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys=ON")
@@ -87,6 +88,24 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             self._migrate_schema()
             self._conn.commit()
 
+
+    def close(self) -> None:
+        """Close the connection on the way out of the process.
+
+        Only the engine's drain calls this. It checkpoints the WAL, so the next
+        start does not replay it — the point of closing being that a reload
+        spends as little time as possible with the port not yet serving.
+        Idempotent; a daemon thread still running behind the drain gets a plain
+        "closed database" error, which the sweep's own error handling already
+        absorbs."""
+        with self._lock:
+            if self._conn_closed:
+                return
+            self._conn_closed = True
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass
 
     def _commit(self) -> None:
         """Commit unless an enclosing atomic() block owns the transaction."""

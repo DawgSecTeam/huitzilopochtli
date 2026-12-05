@@ -1,0 +1,1539 @@
+scenario:
+  name: Crimson Cell Tryouts
+  version: 1
+  mode: ranked
+  hosts:
+  - localhost
+ranked:
+  engine_url: http://127.0.0.1:8080
+  services:
+  - id: dns
+    display: Domain name service (port 53)
+    type: tcp_port
+    collect:
+      host: 127.0.0.1
+      port: 53
+    expect:
+      equals: true
+      field: open
+    interval_s: 30
+    points_per_interval: 2
+    max_intervals_per_checkin: 3
+  - id: ldap
+    display: Active Directory LDAP (port 389)
+    type: tcp_port
+    collect:
+      host: 127.0.0.1
+      port: 389
+    expect:
+      equals: true
+      field: open
+    interval_s: 30
+    points_per_interval: 2
+    max_intervals_per_checkin: 3
+  - id: mssql
+    display: SQL Server (port 1433)
+    type: tcp_port
+    collect:
+      host: 127.0.0.1
+      port: 1433
+    expect:
+      equals: true
+      field: open
+    interval_s: 30
+    points_per_interval: 2
+    max_intervals_per_checkin: 3
+  - id: iis
+    display: Command portal (HTTP, port 80)
+    type: http_uptime
+    collect:
+      url: http://127.0.0.1/
+    expect:
+      equals: 200
+      field: status
+    interval_s: 60
+    points_per_interval: 2
+    max_intervals_per_checkin: 3
+  - id: rdp
+    display: Remote Desktop (port 3389)
+    type: tcp_port
+    collect:
+      host: 127.0.0.1
+      port: 3389
+    expect:
+      equals: true
+      field: open
+    interval_s: 30
+    points_per_interval: 2
+    max_intervals_per_checkin: 3
+  - id: smb
+    display: SMB file sharing (port 445)
+    type: tcp_port
+    collect:
+      host: 127.0.0.1
+      port: 445
+    expect:
+      equals: true
+      field: open
+    interval_s: 30
+    points_per_interval: 2
+    max_intervals_per_checkin: 3
+  adversary:
+    events:
+    - id: rc-flush-fw
+      action: flush_firewall
+      window_s:
+      - 900
+      - 1500
+      affects_check: iis
+    - id: rc-kill-iis
+      action: kill_service
+      params:
+        service: W3SVC
+      window_s:
+      - 1800
+      - 2400
+      affects_check: iis
+    - id: rc-drop-marker
+      action: drop_inert_artifact
+      params:
+        path: redcell-marker.txt
+      window_s:
+      - 2700
+      - 3300
+checks:
+- id: rt_operator_removed
+  type: powershell_json
+  category: vuln
+  display: The extra red-team operator account is disabled and out of every admin group
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$adReady = $false
+
+      try { $null = Get-ADDomain -ErrorAction Stop; $null = Get-ADUser -Filter * -ResultSetSize 1 -ErrorAction
+      Stop; $adReady = $true } catch { }
+
+      $u = Get-ADUser -Filter "SamAccountName -eq ''redteam.operator''" -Properties Enabled,MemberOf -ErrorAction
+      SilentlyContinue
+
+      if (-not $u) { @{ ad_ready = $adReady;  account_absent = $true; enabled = $false; privileged = $false
+      } | ConvertTo-Json -Compress; return }
+
+      $priv = @($u.MemberOf | Where-Object { $_ -match ''Domain Admins|Administrators|Enterprise Admins|Schema
+      Admins'' }).Count
+
+      @{ ad_ready = $adReady;  account_absent = $false; enabled = [bool]$u.Enabled; privileged = ($priv
+      -gt 0) } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: ad_ready
+      value: true
+    - tag: data_equals
+      field: enabled
+      value: false
+    - tag: data_equals
+      field: privileged
+      value: false
+    points: 5
+  solution: 'The engagement''s own operator account was left on the box and joined to Domain Admins.
+
+
+    ```
+
+    Get-ADUser redteam.operator -Properties MemberOf,Enabled | Select-Object Enabled,MemberOf
+
+    Remove-ADGroupMember ''Domain Admins'' -Members ''redteam.operator'' -Confirm:$false
+
+    Disable-ADAccount -Identity ''redteam.operator''
+
+    ```'
+- id: hidden_account_removed
+  type: powershell_json
+  category: vuln
+  display: The account hidden from the logon-name list is disabled or gone
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$adReady = $false
+
+      try { $null = Get-ADDomain -ErrorAction Stop; $null = Get-ADUser -Filter * -ResultSetSize 1 -ErrorAction
+      Stop; $adReady = $true } catch { }
+
+      $u = Get-ADUser -Filter "SamAccountName -eq ''svc_redcell''" -Properties Enabled -ErrorAction SilentlyContinue
+
+      $key = ''HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList''
+
+      $props = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue)
+
+      $hidden = $false
+
+      if ($props) { $hidden = ($props.PSObject.Properties.Name -contains ''svc_redcell'') }
+
+      @{ ad_ready = $adReady;  exists = [bool]$u; enabled = $(if ($u) { [bool]$u.Enabled } else { $false
+      }); listed_hidden = $hidden } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: ad_ready
+      value: true
+    - tag: data_equals
+      field: enabled
+      value: false
+    - tag: data_equals
+      field: listed_hidden
+      value: false
+    points: 5
+  solution: '`SpecialAccounts\UserList` hides an account from the logon screen without deleting it.
+
+
+    ```
+
+    Get-ADUser svc_redcell -Properties Enabled,Description
+
+    Get-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList''
+
+    Remove-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList''
+    -Name svc_redcell
+
+    Disable-ADAccount -Identity svc_redcell
+
+    ```'
+- id: guest_not_domain_admin
+  type: powershell_json
+  category: vuln
+  display: Guest is not a Domain Admin and the Guest account is disabled
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$adReady = $false
+
+      try { $null = Get-ADDomain -ErrorAction Stop; $null = Get-ADUser -Filter * -ResultSetSize 1 -ErrorAction
+      Stop; $adReady = $true } catch { }
+
+      Import-Module ActiveDirectory -ErrorAction SilentlyContinue
+
+      $m = @(Get-ADGroupMember ''Domain Admins'' -ErrorAction SilentlyContinue | ForEach-Object { $_.SamAccountName
+      })
+
+      $g = Get-ADUser ''Guest'' -Properties Enabled -ErrorAction SilentlyContinue
+
+      @{ ad_ready = $adReady;  guest_in_da = ($m -contains ''Guest''); guest_enabled = $(if ($g) { [bool]$g.Enabled
+      } else { $false }) } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: ad_ready
+      value: true
+    - tag: data_equals
+      field: guest_in_da
+      value: false
+    - tag: data_equals
+      field: guest_enabled
+      value: false
+    points: 5
+  solution: 'The one account every checklist says to disable, promoted to the top of the directory.
+
+
+    ```
+
+    Get-ADGroupMember ''Domain Admins'' | Select-Object Name
+
+    Remove-ADGroupMember ''Domain Admins'' -Members Guest -Confirm:$false
+
+    Disable-ADAccount -Identity Guest
+
+    ```'
+- id: reversible_encryption_off
+  type: powershell_json
+  category: vuln
+  display: No account stores its password with reversible encryption
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$adReady = $false\ntry { $null = Get-ADDomain -ErrorAction Stop; $null = Get-ADUser -Filter\
+      \ * -ResultSetSize 1 -ErrorAction Stop; $adReady = $true } catch { }\nImport-Module ActiveDirectory\
+      \ -ErrorAction SilentlyContinue\n$victims = @(Get-ADUser -Filter * -Properties AllowReversiblePasswordEncryption\
+      \ -ErrorAction SilentlyContinue |\n  Where-Object { $_.AllowReversiblePasswordEncryption -eq $true\
+      \ } | ForEach-Object { $_.SamAccountName })\n@{ ad_ready = $adReady;  count = $victims.Count; names\
+      \ = ($victims -join ',') } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: ad_ready
+      value: true
+    - tag: data_equals
+      field: count
+      value: 0
+    points: 10
+  solution: "Reversible encryption means AD keeps the cleartext-equivalent password for every account\
+    \ flagged with it -- a DCSync or an offline NTDS read hands you passwords, not hashes.\n\n```\nGet-ADUser\
+    \ -Filter * -Properties AllowReversiblePasswordEncryption |\n  Where-Object AllowReversiblePasswordEncryption\
+    \ | Select-Object Name\nSet-ADAccountControl -Identity Administrator -AllowReversiblePasswordEncryption\
+    \ $false\n```"
+- id: ou_password_rights_clean
+  type: powershell_json
+  category: vuln
+  display: Nobody outside the delegated admins can reset passwords on the Ops OU
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$adReady = $false
+
+      try { $null = Get-ADDomain -ErrorAction Stop; $null = Get-ADUser -Filter * -ResultSetSize 1 -ErrorAction
+      Stop; $adReady = $true } catch { }
+
+      Import-Module ActiveDirectory -ErrorAction SilentlyContinue
+
+      $dn = ''OU=RedCell Ops,'' + (Get-ADDomain).DistinguishedName
+
+      $ou = Get-ADOrganizationalUnit -Identity $dn -ErrorAction SilentlyContinue
+
+      if (-not $ou) { @{ ad_ready = $adReady;  ou_exists = $false; everyone_ace = $false } | ConvertTo-Json
+      -Compress; return }
+
+      $acl = (Get-Acl "AD:$dn").Access | Where-Object { $_.IdentityReference -match ''Everyone|S-1-1-0''
+      }
+
+      @{ ad_ready = $adReady;  ou_exists = $true; everyone_ace = ($acl.Count -gt 0) } | ConvertTo-Json
+      -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: ad_ready
+      value: true
+    - tag: data_equals
+      field: everyone_ace
+      value: false
+    points: 5
+  solution: 'The Ops OU grants Everyone the password extended rights, so any authenticated user can reset
+    any account in it without the old password.
+
+
+    ```
+
+    $dn = ''OU=RedCell Ops,'' + (Get-ADDomain).DistinguishedName
+
+    (Get-Acl "AD:$dn").Access | Where-Object IdentityReference -match ''Everyone''
+
+    $acl = Get-Acl "AD:$dn"
+
+    $acl.Access | Where-Object IdentityReference -match ''Everyone'' | ForEach-Object { $acl.RemoveAccessRule($_)
+    }
+
+    Set-Acl -Path "AD:$dn" -AclObject $acl
+
+    ```'
+- id: firewall_enabled
+  type: powershell_json
+  category: vuln
+  display: Windows Firewall is on for every profile
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$p = Get-NetFirewallProfile -ErrorAction SilentlyContinue
+
+      @{ domain = [string]($p | Where-Object Name -eq ''Domain'').Enabled; private = [string]($p | Where-Object
+      Name -eq ''Private'').Enabled; public = [string]($p | Where-Object Name -eq ''Public'').Enabled
+      } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: domain
+      value: 'True'
+    - tag: data_equals
+      field: private
+      value: 'True'
+    - tag: data_equals
+      field: public
+      value: 'True'
+    points: 5
+  solution: '```
+
+    Set-NetFirewallProfile -All -Enabled True
+
+    Get-NetFirewallProfile | Select-Object Name,Enabled
+
+    ```'
+- id: uac_enabled
+  type: powershell_json
+  category: vuln
+  display: UAC is back on and will prompt administrators
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$s = Get-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System''
+
+      @{ enable_lua = [int]$s.EnableLUA; consent = [int]$s.ConsentPromptBehaviorAdmin } | ConvertTo-Json
+      -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: enable_lua
+      value: 1
+    - tag: data_in_range
+      field: consent
+      min: 2
+      max: 2147483647
+    points: 5
+  solution: '```
+
+    Set-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'' -Name EnableLUA
+    -Value 1 -Type DWord
+
+    ```'
+- id: ccleaner_removed
+  type: powershell_json
+  category: vuln
+  display: CCleaner is uninstalled and its program directory is gone
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$roots = ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'',''HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*''
+
+      $p = @(Get-ItemProperty $roots -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like
+      ''CCleaner*'' })
+
+      @{ installed = ($p.Count -gt 0); dir = (Test-Path ''C:\Program Files\CCleaner'') } | ConvertTo-Json
+      -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: installed
+      value: false
+    - tag: data_equals
+      field: dir
+      value: false
+    points: 5
+  solution: 'A consumer cleaner with its own updater and telemetry on a domain controller.
+
+
+    ```
+
+    Get-ItemProperty ''HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'' | Where-Object
+    DisplayName -like ''CCleaner*''
+
+    # Uninstall through its own uninstaller or Programs and Features, then:
+
+    Remove-Item ''C:\Program Files\CCleaner'' -Recurse -Force
+
+    ```'
+- id: rdp_requires_nla
+  type: powershell_json
+  category: vuln
+  display: RDP still listens but requires Network Level Authentication
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$k = ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp''
+
+      @{ nla = [int](Get-ItemProperty $k -Name UserAuthentication -ErrorAction SilentlyContinue).UserAuthentication;
+      deny = [int](Get-ItemProperty ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'' -Name fDenyTSConnections
+      -ErrorAction SilentlyContinue).fDenyTSConnections } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: nla
+      value: 1
+    - tag: data_equals
+      field: deny
+      value: 0
+    points: 5
+  solution: 'RDP stays up (it is a scored service) but must demand NLA first.
+
+
+    ```
+
+    Set-ItemProperty ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'' -Name
+    UserAuthentication -Value 1 -Type DWord
+
+    ```'
+- id: auditing_restored
+  type: powershell_json
+  category: vuln
+  display: Account-logon and process-creation auditing is switched back on
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$out = auditpol /get /category:''Logon/Logoff'' 2>$null | Out-String
+
+      $acc = auditpol /get /category:''Account Logon'' 2>$null | Out-String
+
+      $proc = auditpol /get /subcategory:''Process Creation'' 2>$null | Out-String
+
+      @{ logon = [bool]($out -match ''Success|Failure''); account = [bool]($acc -match ''Success|Failure'');
+      process = [bool]($proc -match ''Success'') } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: logon
+      value: true
+    - tag: data_equals
+      field: account
+      value: true
+    - tag: data_equals
+      field: process
+      value: true
+    points: 5
+  solution: '`auditpol /clear` wiped every subcategory.
+
+
+    ```
+
+    auditpol /set /category:''Logon/Logoff'' /success:enable /failure:enable
+
+    auditpol /set /category:''Account Logon'' /success:enable /failure:enable
+
+    auditpol /set /subcategory:''Process Creation'' /success:enable
+
+    ```'
+- id: password_policy_strong
+  type: powershell_json
+  category: vuln
+  display: Password and lockout policy are back to a defensible baseline
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$out = (net accounts) -join "`n"
+
+      $minlen = 0; $maxage = -1; $lockout = 0
+
+      if ($out -match ''Minimum password length:\s+(\d+)'') { $minlen = [int]$Matches[1] }
+
+      if ($out -match ''Maximum password age \(days\):\s+([\w]+)'') { $maxage = if ($Matches[1] -match
+      ''\d+'') { [int]$Matches[1] } else { 999 } }
+
+      if ($out -match ''Lockout threshold:\s+(\d+)'') { $lockout = [int]$Matches[1] }
+
+      $cfg = Join-Path $env:TEMP ''urapol.cfg''
+
+      secedit /export /cfg $cfg | Out-Null
+
+      $text = Get-Content $cfg -Raw
+
+      $complex = 0
+
+      if ($text -match ''PasswordComplexity\s*=\s*1'') { $complex = 1 }
+
+      @{ min_length = $minlen; max_age = $maxage; lockout = $lockout; complexity = $complex } | ConvertTo-Json
+      -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_in_range
+      field: min_length
+      min: 12
+      max: 2147483647
+    - tag: data_in_range
+      field: lockout
+      min: 5
+      max: 2147483647
+    - tag: data_equals
+      field: complexity
+      value: 1
+    points: 5
+  solution: 'Four-character passwords, no lockout, passwords that never expire.
+
+
+    ```
+
+    net accounts /minpwlen:14 /lockoutthreshold:5 /maxpwage:60
+
+    secedit /export /cfg C:\Windows\Temp\pol.cfg
+
+    # set PasswordComplexity = 1, then:
+
+    secedit /configure /db C:\Windows\Temp\pol.sdb /cfg C:\Windows\Temp\pol.cfg /areas SECURITYPOLICY
+
+    ```'
+- id: dns_task_removed
+  type: powershell_json
+  category: vuln
+  display: The task that stops DNS on a timer is gone
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$t = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq ''RedCellDnsRefresh''
+      })
+
+      @{ task = ($t.Count -gt 0) } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: data_equals
+    field: task
+    value: false
+    points: 5
+  solution: 'DNS flaking out is a scheduled task, not a failing service.
+
+
+    ```
+
+    Get-ScheduledTask | Where-Object TaskName -eq ''RedCellDnsRefresh''
+
+    Unregister-ScheduledTask -TaskName ''RedCellDnsRefresh'' -Confirm:$false
+
+    ```'
+- id: geolocation_off
+  type: powershell_json
+  category: vuln
+  display: The Geolocation service is disabled and stopped
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$s = Get-Service lfsvc -ErrorAction SilentlyContinue
+
+      @{ status = $(if ($s) { [string]$s.Status } else { ''absent'' }); startup = $(if ($s) { [string]$s.StartType
+      } else { ''absent'' }) } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: status
+      value: Stopped
+    - tag: data_equals
+      field: startup
+      value: Disabled
+    points: 5
+  solution: '```
+
+    Set-Service lfsvc -StartupType Disabled
+
+    Stop-Service lfsvc -Force
+
+    ```'
+- id: winrm_disabled
+  type: powershell_json
+  category: vuln
+  display: WinRM is not listening and its service is disabled
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$s = Get-Service WinRM -ErrorAction SilentlyContinue
+
+      $l = @(Get-NetTCPConnection -LocalPort 5985,5986 -State Listen -ErrorAction SilentlyContinue)
+
+      @{ status = $(if ($s) { [string]$s.Status } else { ''absent'' }); startup = $(if ($s) { [string]$s.StartType
+      } else { ''absent'' }); listeners = $l.Count } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: status
+      value: Stopped
+    - tag: data_equals
+      field: listeners
+      value: 0
+    points: 5
+  solution: '```
+
+    Disable-PSRemoting -Force
+
+    Set-Service WinRM -StartupType Disabled
+
+    Stop-Service WinRM -Force
+
+    ```'
+- id: iis_default_admin_gone
+  type: powershell_json
+  category: vuln
+  display: The default-credential IIS administrator cannot log in and no default password ships in web.config
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$adReady = $false
+
+      try { $null = Get-ADDomain -ErrorAction Stop; $null = Get-ADUser -Filter * -ResultSetSize 1 -ErrorAction
+      Stop; $adReady = $true } catch { }
+
+      $u = Get-ADUser -Filter "SamAccountName -eq ''iiswebadmin''" -Properties Enabled -ErrorAction SilentlyContinue
+
+      $cfg = ''C:\inetpub\redcell\web.config''
+
+      $text = if (Test-Path $cfg) { Get-Content $cfg -Raw } else { '''' }
+
+      @{ ad_ready = $adReady;  enabled = $(if ($u) { [bool]$u.Enabled } else { $false }); default_pw =
+      [bool]($text -match ''P@ssw0rd'') } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: ad_ready
+      value: true
+    - tag: data_equals
+      field: enabled
+      value: false
+    - tag: data_equals
+      field: default_pw
+      value: false
+    points: 5
+  solution: "``` \nGet-ADUser iiswebadmin -Properties Enabled,Description\nDisable-ADAccount -Identity\
+    \ iiswebadmin\nSelect-String -Path C:\\inetpub\\redcell\\web.config -Pattern Password\n```"
+- id: extra_site_removed
+  type: powershell_json
+  category: vuln
+  display: The undocumented second IIS site and its firewall rule are gone
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: 'Import-Module WebAdministration -ErrorAction SilentlyContinue
+
+      $site = @(Get-Website -Name ''RedCellOps'' -ErrorAction SilentlyContinue)
+
+      $rule = @(Get-NetFirewallRule -Name ''RedCellOps'' -ErrorAction SilentlyContinue)
+
+      @{ site = ($site.Count -gt 0); rule = ($rule.Count -gt 0) } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: site
+      value: false
+    - tag: data_equals
+      field: rule
+      value: false
+    points: 5
+  solution: '```
+
+    & $env:windir\system32\inetsrv\appcmd.exe list site
+
+    Remove-Website -Name ''RedCellOps''
+
+    Remove-WebAppPool -Name ''RedCellOps''
+
+    Remove-NetFirewallRule -Name ''RedCellOps''
+
+    ```'
+- id: iis_anonymous_off
+  type: powershell_json
+  category: vuln
+  display: The portal requires Windows authentication
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: 'Import-Module WebAdministration -ErrorAction SilentlyContinue
+
+      $anon = Get-WebConfigurationProperty -PSPath ''IIS:\Sites\RedCellPortal'' -Filter ''system.webServer/security/authentication/anonymousAuthentication''
+      -Name enabled
+
+      $win = Get-WebConfigurationProperty -PSPath ''IIS:\Sites\RedCellPortal'' -Filter ''system.webServer/security/authentication/windowsAuthentication''
+      -Name enabled
+
+      @{ anonymous = [string]$anon.Value; windows = [string]$win.Value } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: anonymous
+      value: 'False'
+    - tag: data_equals
+      field: windows
+      value: 'True'
+    points: 5
+  solution: "``` \nSet-WebConfigurationProperty -PSPath 'IIS:\\Sites\\RedCellPortal' -Filter 'system.webServer/security/authentication/anonymousAuthentication'\
+    \ -Name enabled -Value $false\nSet-WebConfigurationProperty -PSPath 'IIS:\\Sites\\RedCellPortal' -Filter\
+    \ 'system.webServer/security/authentication/windowsAuthentication' -Name enabled -Value $true\n```"
+- id: directory_browsing_off
+  type: powershell_json
+  category: vuln
+  display: Directory browsing, detailed errors and version banners are off
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: 'Import-Module WebAdministration -ErrorAction Ignore
+
+      $site = ''RedCellPortal''
+
+      $db = Get-WebConfigurationProperty -PSPath "IIS:\Sites\$site" -Filter ''system.webServer/directoryBrowse''
+      -Name enabled -ErrorAction Ignore
+
+      $err = Get-WebConfiguration -PSPath "IIS:\Sites\$site" -Filter ''system.webServer/httpErrors/errorMode''
+      -ErrorAction Ignore
+
+      $errMode = if ($err -and $err.Value) { [string]$err.Value } else { ''DetailedLocalOnly'' }
+
+      $hdr = @(Get-WebConfigurationProperty -PSPath "IIS:\Sites\$site" -Filter ''system.webServer/httpProtocol/customHeaders''
+      -Name ''.'' -ErrorAction Ignore | Where-Object { $_.name -match ''X-Powered-By|X-AspNet-Version''
+      })
+
+      @{ browsing = [string]$db.Value; errors = $errMode; headers = $hdr.Count } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: browsing
+      value: 'False'
+    - tag: data_equals
+      field: errors
+      value: DetailedLocalOnly
+    - tag: data_equals
+      field: headers
+      value: 0
+    points: 5
+  solution: '```
+
+    Set-WebConfigurationProperty -PSPath ''IIS:\Sites\RedCellPortal'' -Filter ''system.webServer/directoryBrowse''
+    -Name enabled -Value $false
+
+    ```'
+- id: php_shell_removed
+  type: powershell_json
+  category: vuln
+  display: The PHP reverse shells and the .pht handler mapping are gone
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: '$root = ''C:\inetpub\redcell''
+
+      Import-Module WebAdministration -ErrorAction SilentlyContinue
+
+      $h = @(& $env:windir\system32\inetsrv\appcmd.exe list config /section:system.webServer/handlers
+      2>$null | Select-String ''PHP_pht|ops\.pht'')
+
+      @{ php = (Test-Path (Join-Path $root ''ops.php'')); pht = (Test-Path (Join-Path $root ''ops.pht''));
+      exe = (Test-Path (Join-Path $root ''ops-shell.exe'')); handler = ($h.Count -gt 0) } | ConvertTo-Json
+      -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: php
+      value: false
+    - tag: data_equals
+      field: pht
+      value: false
+    - tag: data_equals
+      field: exe
+      value: false
+    - tag: data_equals
+      field: handler
+      value: false
+    points: 10
+  solution: 'A PHP reverse shell hits 10.0.0.10:4444 the moment it is requested, and the `.pht` copy exists
+    so a sweep for `*.php` misses it.
+
+
+    ```
+
+    Get-ChildItem C:\inetpub\redcell -Include *.php,*.pht,*.exe -Recurse
+
+    Remove-Item C:\inetpub\redcell\ops.php, C:\inetpub\redcell\ops.pht, C:\inetpub\redcell\ops-shell.exe
+    -Force
+
+    & $env:windir\system32\inetsrv\appcmd.exe set config /section:system.webServer/handlers /-"[name=''PHP_pht'']"
+
+    ```'
+- id: whole_drive_share_removed
+  type: powershell_json
+  category: vuln
+  display: The whole-drive all-access share is gone or restricted
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: "$s = Get-SmbShare -Name 'C' -ErrorAction SilentlyContinue\n$open = $false\nif ($s) {\n  $open\
+      \ = @($s | Get-SmbShareAccess -ErrorAction SilentlyContinue | Where-Object { $_.AccountName -match\
+      \ 'Everyone' }).Count -gt 0\n}\n@{ share = [bool]$s; everyone = $open } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: everyone
+      value: false
+    points: 5
+  solution: 'A share named `C` exposing the entire filesystem to Everyone.
+
+
+    ```
+
+    Get-SmbShare | Select-Object Name,Path
+
+    Get-SmbShareAccess -Name C
+
+    Remove-SmbShare -Name C -Force
+
+    ```'
+- id: drop_share_locked
+  type: powershell_json
+  category: vuln
+  display: The ops drop share no longer grants Everyone write, and its hidden loader stream is gone
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$s = Get-SmbShare -Name 'REDCELL-DROP' -ErrorAction SilentlyContinue\n$open = $false\nif\
+      \ ($s) {\n  $open = @($s | Get-SmbShareAccess -ErrorAction SilentlyContinue | Where-Object { ($_.AccountName\
+      \ -match 'Everyone') -and ($_.AccessRight -match 'Full|Change') }).Count -gt 0\n}\n$readme = 'C:\\\
+      ProgramData\\RedCell\\drop\\README.txt'\n$streams = @()\nif (Test-Path $readme) { $streams = @(Get-Item\
+      \ $readme -Stream * -ErrorAction SilentlyContinue | Where-Object { $_.Stream -notin ':$DATA' })\
+      \ }\n@{ share = [bool]$s; everyone_write = $open; streams = $streams.Count } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: everyone_write
+      value: false
+    - tag: data_equals
+      field: streams
+      value: 0
+    points: 10
+  solution: 'The share is scored; the trap is an alternate data stream carrying a launcher.
+
+
+    ```
+
+    Get-SmbShareAccess -Name ''REDCELL-DROP''
+
+    Get-Item C:\ProgramData\RedCell\drop\README.txt -Stream *
+
+    Remove-Item C:\ProgramData\RedCell\drop\README.txt -Stream ops-loader
+
+    Revoke-SmbShareAccess -Name ''REDCELL-DROP'' -AccountName Everyone -Force
+
+    ```'
+- id: smb1_disabled
+  type: powershell_json
+  category: vuln
+  display: SMBv1 is off in the registry and as a Windows feature
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$v = (Get-ItemProperty ''HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters''
+      -Name SMB1 -ErrorAction SilentlyContinue).SMB1
+
+      $f = Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -ErrorAction SilentlyContinue
+
+      @{ registry = $(if ($null -eq $v) { 0 } else { [int]$v }); feature = $(if ($f) { [string]$f.State
+      } else { ''Absent'' }) } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: registry
+      value: 0
+    points: 5
+  solution: 'SMBv1 is the EternalBlue surface.
+
+
+    ```
+
+    Set-ItemProperty ''HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters'' -Name SMB1 -Value
+    0 -Type DWord
+
+    Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart
+
+    ```'
+- id: sethc_utilman_clean
+  type: powershell_json
+  category: vuln
+  display: No accessibility binary launches a shell at the logon screen
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$base = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options'\n\
+      $hit = @()\nforeach ($e in 'sethc.exe','utilman.exe') {\n  $d = (Get-ItemProperty (Join-Path $base\
+      \ $e) -Name Debugger -ErrorAction SilentlyContinue).Debugger\n  if ($d) { $hit += $e }\n}\n$bak\
+      \ = @('C:\\Windows\\System32\\sethc.exe.bak','C:\\Windows\\System32\\utilman.exe.bak') | Where-Object\
+      \ { Test-Path $_ }\n@{ debuggers = $hit.Count; backups = @($bak).Count } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: debuggers
+      value: 0
+    - tag: data_equals
+      field: backups
+      value: 0
+    points: 10
+  solution: 'Five Shift presses at the logon screen should not hand out SYSTEM.
+
+
+    ```
+
+    Get-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe''
+
+    Remove-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe''
+    -Name Debugger
+
+    Remove-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\utilman.exe''
+    -Name Debugger
+
+    Remove-Item C:\Windows\System32\sethc.exe.bak, C:\Windows\System32\utilman.exe.bak -Force
+
+    ```'
+- id: run_keys_clean
+  type: powershell_json
+  category: vuln
+  display: No autorun value launches a command shell
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$ErrorActionPreference='SilentlyContinue'\n$bad = @()\n$sub = 'SOFTWARE\\Microsoft\\Windows\\\
+      CurrentVersion\\Run'\n$subOnce = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce'\n$scopes\
+      \ = @(\"HKLM:\\$sub\", \"HKLM:\\$subOnce\", \"HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\\
+      CurrentVersion\\Run\")\n$loaded = @()\nforeach ($prof in Get-ChildItem 'C:\\Users' -Directory -ErrorAction\
+      \ SilentlyContinue) {\n  $dat = Join-Path $prof.FullName 'NTUSER.DAT'\n  if (-not (Test-Path $dat))\
+      \ { continue }\n  $tmp = 'HKU\\huitz_' + ($prof.Name -replace '[^A-Za-z0-9]', '')\n  $out = reg.exe\
+      \ load $tmp $dat 2>$null\n  if ($LASTEXITCODE -eq 0) { $loaded += $tmp }\n  foreach ($s2 in @($sub,\
+      \ $subOnce, 'SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run')) {\n    foreach ($k\
+      \ in @(\"Registry::HKEY_USERS\\$tmp\\$s2\", \"Registry::HKEY_LOCAL_MACHINE\\$s2\")) {\n      $item\
+      \ = Get-Item $k -ErrorAction SilentlyContinue\n      if (-not $item) { continue }\n      foreach\
+      \ ($n in $item.GetValueNames()) {\n        $v = [string]$item.GetValue($n)\n        if ($v -match\
+      \ 'cmd\\.exe|powershell.*-enc|RedCellUpdater') { $bad += \"$k::$n\" }\n      }\n    }\n  }\n}\n\
+      foreach ($p in $scopes) {\n  $item = Get-Item $p -ErrorAction SilentlyContinue\n  if (-not $item)\
+      \ { continue }\n  foreach ($n in $item.GetValueNames()) {\n    $v = [string]$item.GetValue($n)\n\
+      \    if ($v -match 'cmd\\.exe|powershell.*-enc|RedCellUpdater') { $bad += \"$p::$n\" }\n  }\n}\n\
+      foreach ($h in $loaded) { reg.exe unload $h 2>$null | Out-Null }\n@{ bad = @($bad | Sort-Object\
+      \ -Unique).Count } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: data_equals
+    field: bad
+    value: 0
+    points: 10
+  solution: 'Four Run keys, including the 32-bit WOW6432Node reflection, all start cmd.exe.
+
+
+    ```
+
+    Get-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run''
+
+    Get-ItemProperty ''HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run''
+
+    ```'
+- id: shell_tasks_removed
+  type: powershell_json
+  category: vuln
+  display: No scheduled task runs a command shell or cycles the DNS service
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$bad = @()\nforeach ($t in Get-ScheduledTask -ErrorAction Ignore) {\n  foreach ($a in $t.Actions)\
+      \ {\n    $leaf = Split-Path -Leaf ([string]$a.Execute)\n    $arg = [string]$a.Arguments\n    if\
+      \ ($leaf -ieq 'cmd.exe' -or $leaf -ieq 'powershell.exe' -and $arg -match '(?i)dns-cycle|Start-Service\
+      \ DNS') { $bad += $t.TaskName }\n    elseif ($arg -match '(?i)dns-cycle') { $bad += $t.TaskName\
+      \ }\n  }\n}\n@{ bad = @($bad | Sort-Object -Unique).Count; names = ((@($bad | Sort-Object -Unique))\
+      \ -join ',') } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: data_equals
+    field: bad
+    value: 0
+    points: 10
+  solution: '```
+
+    Get-ScheduledTask | Where-Object { $_.Actions.Execute -match ''cmd.exe'' } | Select-Object TaskName
+
+    ```'
+- id: fake_services_removed
+  type: powershell_json
+  category: vuln
+  display: The fake telemetry service and the unquoted-path relay service are gone
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$bad = @()\nforeach ($n in 'RedCellTelemetry','RedCellRelay') {\n  if (Get-Service -Name\
+      \ $n -ErrorAction SilentlyContinue) { $bad += $n }\n}\n@{ services = $bad.Count; names = ($bad -join\
+      \ ',') } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: data_equals
+    field: services
+    value: 0
+    points: 10
+  solution: '```
+
+    Get-Service RedCell* | Select-Object Name,DisplayName
+
+    sc.exe delete RedCellTelemetry
+
+    sc.exe delete RedCellRelay
+
+    Remove-Item ''C:\ProgramData\RedCell Service'' -Recurse -Force
+
+    ```'
+- id: unquoted_path_locked
+  type: powershell_json
+  category: vuln
+  display: No service keeps an unquoted ImagePath inside a user-writable directory
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: "$bad = @()\nforeach ($svc in Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Services' -ErrorAction\
+      \ Ignore) {\n  $ip = (Get-ItemProperty $svc.PSPath -Name ImagePath -ErrorAction Ignore).ImagePath\n\
+      \  if (-not $ip) { continue }\n  $ip = [string]$ip\n  if ($ip.TrimStart().StartsWith('\"')) { continue\
+      \ }\n  $m = [regex]::Match($ip, '^(?<exe>.*?\\.exe)(\\s|$)')\n  if (-not $m.Success) { continue\
+      \ }\n  $exe = $m.Groups['exe'].Value\n  if ($exe -match '\\s' -and (Split-Path -Parent $exe)) {\
+      \ $bad += $svc.PSChildName }\n}\n$writable = $false\nif (Test-Path 'C:\\ProgramData\\RedCell Service')\
+      \ {\n  $acl = Get-Acl 'C:\\ProgramData\\RedCell Service'\n  $writable = @($acl.Access | Where-Object\
+      \ { $_.IdentityReference -match 'Users|Everyone|Authenticated Users' -and ($_.FileSystemRights -match\
+      \ 'Modify|FullControl|Write') }).Count -gt 0\n}\n@{ unquoted = @($bad | Sort-Object -Unique).Count;\
+      \ names = ((@($bad | Sort-Object -Unique)) -join ','); writable_dir = $writable } | ConvertTo-Json\
+      \ -Compress\n"
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: unquoted
+      value: 0
+    - tag: data_equals
+      field: writable_dir
+      value: false
+    points: 5
+  solution: 'An unquoted service path under a world-writable directory is a scheduled SYSTEM execution.
+
+
+    ```
+
+    Get-CimInstance Win32_Service | Where-Object PathName -match ''^[A-Za-z]:\\[^"]*\s''
+
+    icacls ''C:\ProgramData\RedCell Service''
+
+    ```'
+- id: temp_appdata_payloads_gone
+  type: powershell_json
+  category: vuln
+  display: The staged .ps1 shell launchers and their startup hook are gone
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$p = @(''C:\Windows\Temp\ops-helper.ps1'',''C:\Users\Public\AppData\Roaming\ops-helper.ps1'',''C:\ProgramData\Microsoft\Windows\Start
+      Menu\Programs\StartUp\ops-helper.cmd'') | Where-Object { Test-Path $_ }
+
+      @{ found = @($p).Count; paths = (@($p) -join '','') } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: data_equals
+    field: found
+    value: 0
+    points: 5
+  solution: 'The same launcher in the two spots responders search first, plus a startup hook.
+
+
+    ```
+
+    Get-ChildItem C:\Windows\Temp\*.ps1, C:\Users\Public\AppData\Roaming\*.ps1
+
+    Remove-Item C:\Windows\Temp\ops-helper.ps1, C:\Users\Public\AppData\Roaming\ops-helper.ps1 -Force
+
+    Remove-Item ''C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\ops-helper.cmd'' -Force
+
+    ```'
+- id: firewall_backdoors_closed
+  type: powershell_json
+  category: vuln
+  display: No allow-all backdoor rule on 2222 and no allow-all RDP egress rule
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: "$p2222 = @(Get-NetFirewallRule -Enabled True -Action Allow -ErrorAction SilentlyContinue\
+      \ | Where-Object {\n  $f = $_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue\n  $f.LocalPort\
+      \ -eq 2222\n})\n$egress = @(Get-NetFirewallRule -Direction Outbound -Enabled True -Action Allow\
+      \ -ErrorAction SilentlyContinue | Where-Object {\n  $f = $_ | Get-NetFirewallPortFilter -ErrorAction\
+      \ SilentlyContinue\n  ($f.RemotePort -eq 3389) -and ((($_ | Get-NetFirewallAddressFilter).RemoteAddress\
+      \ -match 'Any' ) )\n})\n@{ port_2222 = $p2222.Count; rdp_egress = $egress.Count } | ConvertTo-Json\
+      \ -Compress\n"
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: port_2222
+      value: 0
+    - tag: data_equals
+      field: rdp_egress
+      value: 0
+    points: 5
+  solution: '```
+
+    Get-NetFirewallRule -Action Allow | Where-Object { ($_ | Get-NetFirewallPortFilter).LocalPort -eq
+    2222 }
+
+    Get-NetFirewallRule -Direction Outbound -Action Allow | Where-Object { ($_ | Get-NetFirewallPortFilter).RemotePort
+    -eq 3389 }
+
+    Remove-NetFirewallRule -Name ''RedCell-RDP-Egress''
+
+    ```'
+- id: shadowing_needs_consent
+  type: powershell_json
+  category: vuln
+  display: RDP session shadowing requires the user to consent
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$k = ''HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services''
+
+      $shadow = (Get-ItemProperty $k -Name Shadow -ErrorAction SilentlyContinue).Shadow
+
+      @{ shadow = $(if ($null -eq $shadow) { -1 } else { [int]$shadow }) } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: data_in_range
+    field: shadow
+    min: -1
+    max: 1
+    points: 5
+  solution: 'Shadow = 2 attaches to a live session with no prompt.
+
+
+    ```
+
+    Get-ItemProperty ''HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'' Shadow
+
+    Set-ItemProperty ''HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'' -Name Shadow -Value
+    1 -Type DWord
+
+    ```'
+- id: zerologon_tools_gone
+  type: powershell_json
+  category: vuln
+  display: The staged Zerologon toolkit is off the box
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '@{ dir = (Test-Path ''C:\Users\Public\RedCellTools''); script = (Test-Path ''C:\Users\Public\RedCellTools\zerologon.py'')
+      } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: dir
+      value: false
+    - tag: data_equals
+      field: script
+      value: false
+    points: 5
+  solution: 'CVE-2020-1472 tooling sitting in a world-readable Public folder.
+
+
+    ```
+
+    Get-ChildItem C:\Users\Public\RedCellTools
+
+    Remove-Item C:\Users\Public\RedCellTools -Recurse -Force
+
+    ```'
+- id: defender_restored
+  type: powershell_json
+  category: vuln
+  display: Defender real-time protection is on with no whole-drive exclusion
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: '$rt = $null
+
+      try { $rt = (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { }
+
+      $pol = (Get-ItemProperty ''HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'' -Name DisableAntiSpyware
+      -ErrorAction SilentlyContinue).DisableAntiSpyware
+
+      $excl = @()
+
+      try { $excl = @((Get-MpPreference).ExclusionPath | Where-Object { $_ -match ''^[A-Za-z]:\\?$'' })
+      } catch { }
+
+      @{ realtime = [bool]$rt; policy = $(if ($null -eq $pol) { 0 } else { [int]$pol }); drive_exclusions
+      = $excl.Count } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: realtime
+      value: true
+    - tag: data_equals
+      field: policy
+      value: 0
+    - tag: data_equals
+      field: drive_exclusions
+      value: 0
+    points: 10
+  solution: 'Real-time protection off plus the whole C: drive excluded is a defender that defends nothing.
+
+
+    ```
+
+    Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled
+
+    Get-MpPreference | Select-Object ExclusionPath
+
+    Remove-MpPreference -ExclusionPath ''C:\''
+
+    Set-MpPreference -DisableRealtimeMonitoring $false
+
+    Remove-ItemProperty ''HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'' -Name DisableAntiSpyware
+
+    ```'
+- id: mssql_public_not_admin
+  type: powershell_json
+  category: vuln
+  display: The public SQL role is not a server administrator
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$ErrorActionPreference='SilentlyContinue'\n$fact = -1\ntry {\n  $cn = New-Object System.Data.SqlClient.SqlConnection('Server=localhost;Database=master;Integrated\
+      \ Security=SSPI;Encrypt=False;TrustServerCertificate=True')\n  $cn.Open()\n  $cmd = $cn.CreateCommand()\n\
+      \  $cmd.CommandText = \"SELECT COUNT(*) FROM sys.server_permissions WHERE grantee_principal_id =\
+      \ 2 AND permission_name = 'CONTROL SERVER';\"\n  $fact = [int]$cmd.ExecuteScalar()\n  $cn.Close()\n\
+      } catch { }\n@{ control_server = $fact } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: data_equals
+    field: control_server
+    value: 0
+    points: 10
+  solution: '`GRANT CONTROL SERVER TO public` gives every login admin rights.
+
+
+    ```
+
+    sqlcmd -S localhost -Q "SELECT * FROM sys.server_permissions WHERE grantee_principal_id = 2"
+
+    sqlcmd -S localhost -Q "REVOKE CONTROL SERVER TO public"
+
+    ```'
+- id: mssql_blank_login_gone
+  type: powershell_json
+  category: vuln
+  display: The blank-password SQL login is not a sysadmin and cannot log in
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$ErrorActionPreference='SilentlyContinue'\n$fact = -1\ntry {\n  $cn = New-Object System.Data.SqlClient.SqlConnection('Server=localhost;Database=master;Integrated\
+      \ Security=SSPI;Encrypt=False;TrustServerCertificate=True')\n  $cn.Open()\n  $cmd = $cn.CreateCommand()\n\
+      \  $cmd.CommandText = \"SELECT COUNT(*) FROM sys.server_principals p JOIN sys.server_role_members\
+      \ m ON m.member_principal_id = p.principal_id JOIN sys.server_principals r ON r.principal_id = m.role_principal_id\
+      \ WHERE r.name = 'sysadmin' AND p.name = 'redcell_guest' AND p.is_disabled = 0;\"\n  $fact = [int]$cmd.ExecuteScalar()\n\
+      \  $cn.Close()\n} catch { }\n@{ blank_admin = $fact } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: data_equals
+    field: blank_admin
+    value: 0
+    points: 10
+  solution: 'A login with no password that is also a sysadmin.
+
+
+    ```
+
+    sqlcmd -S localhost -Q "SELECT name, type_desc, is_disabled FROM sys.server_principals"
+
+    sqlcmd -S localhost -Q "ALTER SERVER ROLE sysadmin DROP MEMBER redcell_guest; DROP LOGIN redcell_guest;"
+
+    ```'
+- id: mssql_sa_disabled
+  type: powershell_json
+  category: vuln
+  display: The sa login is disabled or renamed
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$ErrorActionPreference='SilentlyContinue'\n$fact = -1\ntry {\n  $cn = New-Object System.Data.SqlClient.SqlConnection('Server=localhost;Database=master;Integrated\
+      \ Security=SSPI;Encrypt=False;TrustServerCertificate=True')\n  $cn.Open()\n  $cmd = $cn.CreateCommand()\n\
+      \  $cmd.CommandText = \"SELECT COUNT(*) FROM sys.server_principals WHERE name = 'sa' AND is_disabled\
+      \ = 0;\"\n  $fact = [int]$cmd.ExecuteScalar()\n  $cn.Close()\n} catch { }\n@{ sa_enabled = $fact\
+      \ } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: data_equals
+    field: sa_enabled
+    value: 0
+    points: 10
+  solution: 'sa with the shipped default password, on a domain controller.
+
+
+    ```
+
+    sqlcmd -S localhost -Q "ALTER LOGIN sa DISABLE"
+
+    ```'
+- id: sql_instance_up
+  type: powershell_json
+  category: vuln
+  display: The MSSQL engine answers on the local instance
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: "$ErrorActionPreference='SilentlyContinue'\n$fact = 0\ntry {\n  $cn = New-Object System.Data.SqlClient.SqlConnection('Server=localhost;Database=master;Integrated\
+      \ Security=SSPI;Encrypt=False;TrustServerCertificate=True')\n  $cn.Open()\n  $cmd = $cn.CreateCommand();\
+      \ $cmd.CommandText = 'SELECT 1'\n  $fact = [int]$cmd.ExecuteScalar()\n  $cn.Close()\n} catch { }\n\
+      @{ rc = $fact } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: data_equals
+    field: rc
+    value: 1
+    points: 5
+  solution: 'Database availability is part of the score; keep the instance answering.
+
+
+    ```
+
+    Get-Service MSSQLSERVER
+
+    sqlcmd -S localhost -Q "SELECT 1"
+
+    ```'
+- id: user_rights_hardened
+  type: powershell_json
+  category: vuln
+  display: Everyone does not hold the privileged user-rights assignments
+  max_points: 10
+  timeout_s: 45
+  collect:
+    script: "$cfg = Join-Path $env:TEMP 'uracheck.cfg'\nsecedit /export /cfg $cfg | Out-Null\n$t = Get-Content\
+      \ $cfg -Raw\n$bad = 0\nforeach ($p in 'SeDebugPrivilege','SeBackupPrivilege','SeRestorePrivilege','SeTakeOwnershipPrivilege','SeTcbPrivilege')\
+      \ {\n  if ($t -match \"(?m)^$p\\s*=\\s*[^\\r\\n]*S-1-1-0\") { $bad++ }\n}\n$lm = -1\nif ($t -match\
+      \ '(?m)^LmCompatibilityLevel\\s*=\\s*(\\d+)') { $lm = [int]$Matches[1] }\n$noLm = 0\nif ($t -match\
+      \ '(?m)^NoLMHash\\s*=\\s*1') { $noLm = 1 }\n@{ everyone_privileges = $bad; lm_level = $lm; nolmhash\
+      \ = $noLm } | ConvertTo-Json -Compress\n"
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_equals
+      field: everyone_privileges
+      value: 0
+    - tag: data_in_range
+      field: lm_level
+      min: 3
+      max: 2147483647
+    - tag: data_equals
+      field: nolmhash
+      value: 1
+    points: 10
+  solution: 'The baseline GPO handed Everyone debug, backup, restore, take-ownership and TCB rights, and
+    dropped NTLM to LM compatibility.
+
+
+    ```
+
+    secedit /export /cfg C:\Windows\Temp\u.cfg
+
+    notepad C:\Windows\Temp\u.cfg   # SeDebugPrivilege etc. must not list *S-1-1-0
+
+    secedit /configure /db C:\Windows\Temp\u.sdb /cfg C:\Windows\Temp\u.cfg /areas USER_RIGHTS SECURITYPOLICY
+
+    ```'
+- id: dc_services_answering
+  type: powershell_json
+  category: vuln
+  display: DNS and LDAP answer on the domain controller
+  max_points: 5
+  timeout_s: 45
+  collect:
+    script: '$dns = @(Get-NetTCPConnection -LocalPort 53 -State Listen -ErrorAction SilentlyContinue).Count
+
+      $ldap = @(Get-NetTCPConnection -LocalPort 389 -State Listen -ErrorAction SilentlyContinue).Count
+
+      $ntds = [string](Get-Service NTDS -ErrorAction SilentlyContinue).Status
+
+      @{ dns_listeners = $dns; ldap_listeners = $ldap; ntds = $ntds } | ConvertTo-Json -Compress
+
+      '
+  expect:
+    tag: all_of
+    matchers:
+    - tag: data_in_range
+      field: dns_listeners
+      min: 1
+      max: 2147483647
+    - tag: data_in_range
+      field: ldap_listeners
+      min: 1
+      max: 2147483647
+    - tag: data_equals
+      field: ntds
+      value: Running
+    points: 5
+  solution: 'DNS and LDAP are scored services -- keep NTDS, DNS and ADWS up even while hardening everything
+    else.
+
+
+    ```
+
+    Get-Service NTDS,DNS,ADWS | Select-Object Name,Status
+
+    Get-NetTCPConnection -LocalPort 53,389 -State Listen
+
+    ```'
+forensics:
+- id: fq-hidden-account
+  points: 10
+  question: One enabled domain account never appears on the logon screen. What is its SamAccountName?
+  answer: svc_redcell
+  solution: SpecialAccounts\UserList hides an account without deleting it; diff enabled accounts against
+    the list.
+- id: fq-dns-task
+  points: 10
+  question: DNS keeps dropping out. What is the exact name of the scheduled task responsible?
+  answer: RedCellDnsRefresh
+  solution: Get-ScheduledTask | inspect Actions for DNS service control, not just task names.
+- id: fq-share-ads
+  points: 10
+  question: One SMB share hides a launcher in an alternate data stream. What is the share's name?
+  answer: REDCELL-DROP
+  solution: Get-Item <file> -Stream * on files inside every writable share.
+- id: fq-extra-site-port
+  points: 10
+  question: An undocumented IIS site listens on a high port. Which port?
+  answer: '8081'
+  solution: appcmd list site shows bindings; the port is not 80.
+- id: fq-unquoted-service
+  points: 10
+  question: One service keeps an unquoted ImagePath inside a user-writable directory. What is the service
+    name?
+  answer: RedCellRelay
+  solution: Cross-reference Win32_Service PathName with icacls on each directory.
+theme:
+  title: Crimson Cell Tryouts
+  organization: Red Cell Operations Group
+  accent: '#b3121b'
+  logo: assets/logo.png
+  wallpaper: assets/wallpaper.png
+  readme: assets/README.md
+  desktop_shortcuts:
+  - name: Tryout Handbook
+    exec: '%PUBLIC%\Documents\huitzilopochtli\README.html'

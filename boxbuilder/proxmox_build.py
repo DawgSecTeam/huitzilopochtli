@@ -336,8 +336,20 @@ class ProxmoxClient:
             f"QEMU guest agent on VM {vmid} did not answer within {int(timeout_s)}s"
         )
 
-    def wait_ip(self, vmid: int,
-                timeout_s: float = DEFAULT_IP_TIMEOUT_S,
+    def set_guest_password(self, vmid: int, username: str, password: str) -> None:
+        """Reset a guest account's password through qemu-guest-agent.
+
+        A fresh Windows clone of a base/golden template carries whatever local
+        account password the base had, which boxbuilder cannot know. The guest
+        agent's set-user-password call is the one out-of-band way to make the
+        provider account answer over SSH (DEPLOY.md "Windows differences")."""
+        self.request(
+            "POST",
+            f"/nodes/{self.cfg.node}/qemu/{int(vmid)}/agent/set-user-password",
+            {"username": username, "password": password},
+        )
+
+    def wait_ip(self, vmid: int,                timeout_s: float = DEFAULT_IP_TIMEOUT_S,
                 poll_s: float = 5.0) -> str:
         deadline = time.monotonic() + max(1.0, timeout_s)
         while time.monotonic() < deadline:
@@ -376,6 +388,26 @@ def wait_tcp(host: str, port: int,
     raise ProxmoxBuildError(
         f"Port {host}:{port} did not open within {int(timeout_s)}s"
     )
+
+
+
+def template_description(scenario_name: str, version, manifest_sha: Optional[str],
+                         key_sha: Optional[str]) -> str:
+    """Proxmox template description: human lineage plus a parseable marker.
+
+    A full clone inherits the template's config, description included, which is
+    what lets fleet tooling ("every clone of this box") find competition VMs
+    without knowing the portal's clone-name scheme."""
+    lines = [
+        f"huitz ranked: {scenario_name} (v{version if version is not None else '?'})",
+        f"huitz-template: {scenario_name}",
+    ]
+    if manifest_sha:
+        lines.append(f"manifest sha256 {manifest_sha}")
+    if key_sha:
+        lines.append(f"authoring pubkey sha256 {key_sha}")
+    lines.append("built by boxbuilder proxmox-build")
+    return "\n".join(lines)
 
 
 def default_template_name(spec: BoxSpec) -> str:
@@ -454,6 +486,8 @@ def build_proxmox_template(
     skip_verify: bool = False,
     expect_total: Optional[int] = None,
     destroy_on_fail: bool = False,
+    bootstrap_password: bool = False,
+    bootstrap_timeout_s: float = 1800.0,
     pools_file: Optional[str] = None,
     pool_access_method: Optional[str] = None,
     pool_username: Optional[str] = None,
@@ -539,6 +573,32 @@ def build_proxmox_template(
         spec.provider = dict(spec.provider or {})
         spec.provider["host"] = ip
         ssh_port = int(spec.provider.get("port") or 22)
+        if bootstrap_password:
+            user = spec.provider.get("user")
+            password = spec.provider.get("password")
+            if not (user and password):
+                raise ProxmoxBuildError(
+                    "--bootstrap-password needs provider user and password "
+                    "(--provider-user / --provider-password or the env vars)"
+                )
+            # A freshly booted Windows guest (especially a domain controller)
+            # can reject set-user-password for the first minutes: the guest
+            # agent answers before NETLOGON/SAM is ready ("the security
+            # database has not been started").  Retry instead of failing the
+            # whole build on a startup race.
+            log(f"[proxmox-build] resetting guest password for {user} via qemu-ga...")
+            deadline = time.monotonic() + bootstrap_timeout_s
+            while True:
+                try:
+                    client.set_guest_password(new_vmid, user, password)
+                    break
+                except ProxmoxBuildError as exc:
+                    if time.monotonic() >= deadline:
+                        raise
+                    log(f"[proxmox-build] guest not ready for password reset "
+                        f"({str(exc)[-120:]}); retrying...")
+                    time.sleep(20)
+            time.sleep(5)
         log(f"[proxmox-build] waiting for SSH on {ip}:{ssh_port}...")
         wait_tcp(ip, ssh_port, timeout_s=ssh_timeout_s)
 
@@ -552,17 +612,16 @@ def build_proxmox_template(
         install_res = install_box(
             spec,
             artifacts_dir=artifacts_dir,
-            init_system=init_system,
-            checkin_interval=checkin_interval,
-            enrollment_ttl=enrollment_ttl,
-            competition=competition,
+            init_kind=init_system,
+            checkin_interval_s=checkin_interval,
+            enrollment_ttl_s=enrollment_ttl,
+            competition_mode=competition,
             log=log,
         )
 
         # Step 3: verify + seal-prepare.
         log(f"[proxmox-build] verifying and running seal-prepare on {ip}...")
-        provider = _resolve_provider(spec)
-        handle = provider.connect()
+        provider, handle = _resolve_provider(spec.provider, None, log)
         try:
             seal_prep = prepare_seal(
                 handle,
@@ -571,9 +630,10 @@ def build_proxmox_template(
                 skip_verify=skip_verify,
                 expect_total=expect_total,
                 competition=competition,
+                log=log,
             )
         finally:
-            provider.disconnect(handle)
+            provider.stop(handle)
 
         if not seal_prep.get("ok"):
             raise ProxmoxBuildError(
@@ -601,6 +661,21 @@ def build_proxmox_template(
                     client.rename_vm(old_id, backup_name)
                     previous_renamed = {"vmid": old_id, "name": backup_name}
             client.rename_vm(new_vmid, final_name)
+            scenario_meta = (spec.scenario.get("scenario") or {})
+            description = template_description(
+                scenario_name,
+                scenario_meta.get("version"),
+                compile_res.get("manifest_sha256"),
+                compile_res.get("authoring_public_key_sha256"),
+            )
+            try:
+                client.request(
+                    "POST", f"/nodes/{client.cfg.node}/qemu/{int(new_vmid)}/config",
+                    {"description": description},
+                )
+                log(f"[proxmox-build] stamped template {new_vmid} with its lineage description")
+            except Exception as exc:  # never fail a sealed template over a label
+                log(f"[proxmox-build] warning: could not stamp the template description: {exc}")
             log(f"[proxmox-build] sealed template {new_vmid} ({final_name})")
 
         # Step 5: optionally update pools.yaml.

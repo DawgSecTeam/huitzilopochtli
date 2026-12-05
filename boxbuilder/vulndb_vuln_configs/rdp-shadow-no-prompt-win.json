@@ -1,0 +1,10 @@
+{
+  "name": "rdp-shadow-no-prompt-win",
+  "description": "Practice-box helper (Windows): enables RDP session shadowing with full control and no user consent (Shadow = 2, RCM ShadowTimeout cleared, fEnableWinStation on), so an operator can attach to any live user session silently. Vars: none. Hardened state: Shadow = 0 or 1 (consent required) and no listener left in shadow mode. Pairs with registry_value / powershell_json checks. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$k = 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services'\nif (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }\nSet-ItemProperty -Path $k -Name Shadow -Value 2 -Type DWord\nSet-ItemProperty -Path $k -Name ShadowTimeout -Value 0 -Type DWord\n$ts = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server'\nSet-ItemProperty -Path $ts -Name fEnableWinStation -Value 1 -Type DWord -ErrorAction Ignore\nWrite-Output 'shadowing without prompt enabled'\n",
+  "depends_on": []
+}

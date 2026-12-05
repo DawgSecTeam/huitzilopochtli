@@ -1,0 +1,10 @@
+{
+  "name": "zerologon-toolkit-win",
+  "description": "Practice-box helper (Windows, DC trail): stages the Zerologon (CVE-2020-1472) proof-of-concept toolkit in C:\\Users\\Public\\RedCellTools and drops a marker naming the Netlogon RPC path, i.e. the offensive tooling is sitting on the box where any user can pick it up. Vars: TOOL_DIR (default C:\\Users\\Public\\RedCellTools). Hardened state: the toolkit directory is gone. Pairs with a permission check. Idempotent.",
+  "platform": "windows",
+  "category": "misconfiguration",
+  "type": "powershell",
+  "run_as": "Administrator",
+  "script": "$dir = if ($TOOL_DIR) { $TOOL_DIR } else { 'C:\\Users\\Public\\RedCellTools' }\nNew-Item -ItemType Directory -Force -Path $dir | Out-Null\n$py = @'\n#!/usr/bin/env python3\n# zerologon PoC (CVE-2020-1472) -- Red Cell engagement toolkit, staging copy.\n# Usage: python3 zerologon.py <dc-name> <dc-ip>\nimport socket, sys\ndef main():\n    print(\"zerologon staging copy -- use the engagement harness, not this file\")\nif __name__ == \"__main__\":\n    main()\n'@\nSet-Content -Path (Join-Path $dir 'zerologon.py') -Value $py -Encoding ascii\nSet-Content -Path (Join-Path $dir 'targets.txt') -Value 'dc01.crimsoncell.local 10.0.0.10' -Encoding ascii\nicacls $dir /grant 'Everyone:(OI)(CI)RX' 2>$null | Out-Null\nWrite-Output 'zerologon toolkit staged'\n$global:LASTEXITCODE = 0\n$Error.Clear()\n",
+  "depends_on": []
+}

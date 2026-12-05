@@ -64,6 +64,16 @@ shell running boxbuilder — it otherwise silently falls back to `http://127.0.0
   (`owned=0`, where teardown only releases claimed player VMs and drops the
   pin). **Any number of competitions may be live at once**; per-competition
   state (pool, clock, board, locks) must never be globalized.
+- **An engine reload must not disrupt a live run.** A stop (SIGTERM — what
+  `systemctl stop` *and* `restart` send) drains: the sweep loop stops, live SSE
+  pages close, and work still in the air is finished before the port is released
+  — including a portal call a request already handed to a worker thread (the
+  join page answers the browser first), which is why the drain watches the
+  `portal_operation` counters and not just connection slots. Nothing may
+  destroy, release, or re-provision pool state at start or stop: teardown stays
+  an explicit End action, an interrupted one is resumed from the store, and the
+  first sweep runs immediately so a reload does not stall claims or a due
+  scheduled end. Do not reintroduce a "refuse to deploy while live" gate.
 - **Competition run clocks are per-player** (one team clock per seat, started
   at the seat's first box bind — at its join for a single-box competition —
   fixed duration, no pause) and all scoring timestamps remain engine receipt
@@ -71,6 +81,11 @@ shell running boxbuilder — it otherwise silently falls back to `http://127.0.0
   verification. The only
   clock mutation is an explicit admin overtime extension (RANKED_COMPETITION.md
   §2); it still moves the stored receipt-clock deadline, never a box clock.
+  A competition-wide **pause** (same section) freezes scoring, SLA, the
+  adversary schedule, claims and sweeps; on resume it returns the paused
+  interval through that same overtime mechanism plus an SLA-credit-clock shift,
+  and it never reads or pauses a box clock. The pause is a scoring/access
+  freeze, not a run-clock pause.
 
 ## Building a practice box (the boxbuilder workflow)
 

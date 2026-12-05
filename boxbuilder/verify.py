@@ -615,6 +615,49 @@ wc -c < /etc/machine-id 2>/dev/null
 """.strip()
 
 
+_REPORT_PLACEHOLDER = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Scoring Report</title>
+<style>body{font-family:system-ui,sans-serif;max-width:42rem;margin:3rem auto;line-height:1.5;padding:0 1rem}</style>
+</head><body>
+<h1>Scoring Report</h1>
+<p><strong>This box has not joined a competition yet.</strong></p>
+<p>Join with your one-time code, then reopen this report. The engine fills it in
+after the first check-in.</p>
+</body></html>
+"""
+
+
+def _report_placeholder_ps(install_dir: str) -> str:
+    import base64
+    b64 = base64.b64encode(_REPORT_PLACEHOLDER.encode("utf-8")).decode("ascii")
+    return (
+        f"$d='{install_dir}'; "
+        "$m=Join-Path (Join-Path $env:PUBLIC 'Documents') 'huitzilopochtli'; "
+        "New-Item -ItemType Directory -Force -Path $m | Out-Null; "
+        f"$html=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')); "
+        "Set-Content -LiteralPath (Join-Path $d 'report.html') -Value $html -Encoding UTF8; "
+        "Set-Content -LiteralPath (Join-Path $m 'report.html') -Value $html -Encoding UTF8; "
+        "Write-Output 'ok'"
+    )
+
+
+def _report_placeholder_posix(install_dir: str) -> str:
+    import base64
+    b64 = base64.b64encode(_REPORT_PLACEHOLDER.encode("utf-8")).decode("ascii")
+    return (
+        f"mkdir -p '{install_dir}'; "
+        'for h in /home/*; do [ -d "$h" ] && mkdir -p "$h/Documents/huitzilopochtli"; done; '
+        f"echo {b64} | base64 -d > '{install_dir}/report.html'; "
+        f"chmod 644 '{install_dir}/report.html'; "
+        'for h in /home/*; do '
+        '  [ -d "$h/Documents/huitzilopochtli" ] || continue; '
+        f'  echo {b64} | base64 -d > "$h/Documents/huitzilopochtli/report.html"; '
+        '  chmod 644 "$h/Documents/huitzilopochtli/report.html"; '
+        '  chown -R "$(stat -c %u:%g "$h")" "$h/Documents/huitzilopochtli" 2>/dev/null || true; '
+        'done; echo ok'
+    )
+
+
 def prepare_seal(handle, spec, artifacts_dir: str = "artifacts",
                  skip_verify: bool = False, expect_total: Optional[int] = None,
                  competition: bool = False, log=print) -> dict:
@@ -650,6 +693,10 @@ def prepare_seal(handle, spec, artifacts_dir: str = "artifacts",
         steps.append(SealStep("agent", "done" if out.ok else "failed",
                               (out.stdout or out.stderr).strip()[:200]))
         steps.append(SealStep("machine-id", "skipped", "Windows has no machine-id"))
+        ph = handle.run_ps(_report_placeholder_ps(install_dir))
+        steps.append(SealStep("report-placeholder", "done" if ph.ok else "failed",
+                              "placeholder report installed" if ph.ok
+                              else (ph.stdout or ph.stderr).strip()[:200]))
     else:
         sections = _parse_kv_sections(handle.run(_seal_script(install_dir)).stdout)
         steps.append(SealStep("agent", "done" if sections.get("stop") == "ok" else "skipped",
@@ -664,6 +711,10 @@ def prepare_seal(handle, spec, artifacts_dir: str = "artifacts",
                               "done" if sections.get("machine-id") == "ok" and size == "0"
                               else "failed",
                               f"/etc/machine-id is {size or '?'} bytes (must be 0)"))
+        ph = handle.run(_report_placeholder_posix(install_dir))
+        steps.append(SealStep("report-placeholder", "done" if ph.ok else "failed",
+                              "placeholder report installed" if ph.ok
+                              else (ph.stdout or ph.stderr).strip()[:200]))
 
     return {
         "ok": all(step.status != "failed" for step in steps),

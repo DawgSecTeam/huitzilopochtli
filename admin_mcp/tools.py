@@ -102,7 +102,12 @@ def server_for(client: EngineClient, profile: str = "admin") -> FastMCP:
 
     @admin_tool
     def get_engine_status() -> dict[str, Any]:
-        """Read the engine build, health, and live competition count."""
+        """Read the engine build, health, and live competition count.
+
+        ``health.graceful_stop`` says whether a restart drains (finishes the
+        work in flight) rather than cutting it, and ``health.started_at`` /
+        ``health.commit`` identify the process answering — a deploy over a live
+        field is supported, so check these before assuming a swap landed."""
         return {"build": client.get("/admin/api/build"), "health": client.get("/health")}
 
     @admin_tool
