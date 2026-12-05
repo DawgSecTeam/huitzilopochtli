@@ -561,6 +561,10 @@ when following the redirect or querying claim status.
 
 ## 5. Admin and engine ops
 
+Test agents can use the [admin MCP bridge](admin_mcp/README.md) for the full
+engine admin tool catalog and for engine-managed deployment and teardown.
+
+
 Disqualification (§7.1) is a board exclusion, not an eviction: the
 disqualified player keeps their VM and their full clock, keeps checking
 in (told via the box report banner and their pages), and their score is

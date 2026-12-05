@@ -21,7 +21,7 @@ from typing import Optional
 from urllib.parse import urlsplit, parse_qs, quote
 
 from common.schema import Bundle, CollectorStatus, Evidence, SCHEMA_VERSION
-from engine import auth, build as engine_build, claims, competition, enrollment, leaderboard, web, workshop
+from engine import admin_operations, auth, build as engine_build, claims, competition, enrollment, leaderboard, web, workshop
 from engine import scenario as scenario_mod
 from engine.checkin import CheckinError, handle_checkin
 from engine.enrollment import EnrollError
@@ -601,6 +601,10 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
                 return
             self._render_admin_audit(parse_qs(parts.query))
             return
+        if (path in ("/admin/api/scenarios", "/admin/api/audit")
+                or path.startswith("/admin/api/operations/")):
+            self._handle_admin_inspection(path, parse_qs(parts.query))
+            return
         if path == "/admin/api/build":
             ok, _actor, _session, _via = self._admin_actor()
             if not ok:
@@ -674,15 +678,8 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
             if path.endswith("/pool"):
                 self._send_json(200, claims.pool_details(self.store, comp))
                 return
-            payload = competition.leaderboard_payload(self.store, comp)
-            payload["players"] = [
-                {"player_id": p.player_id, "name": p.display_name,
-                 "status": p.status, "box_id": p.box_id,
-                 "joined_at": p.joined_at, "started_at": p.started_at,
-                 "ends_at": p.ends_at, "claim_url": p.claim_url}
-                for p in self.store.list_players(comp.id)
-                if p.status != "removed"
-            ]
+            include_hidden = parse_qs(parts.query).get("include_hidden") == ["1"]
+            payload = self._admin_competition_payload(comp, include_hidden=include_hidden)
             self._send_json(200, payload)
             return
         if path == "/admin/competitions/new":
@@ -836,6 +833,9 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
         if path == "/admin/logout":
             self._handle_admin_logout()
             return
+        if path in ("/admin/api/operations/deploy", "/admin/api/operations/teardown"):
+            self._handle_admin_operation_submission(path)
+            return
         if path == "/admin/api/competitions":
             ok, actor, _session, _via = self._admin_actor()
             if not ok:
@@ -845,95 +845,12 @@ class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPReque
                 body = self._read_json_body()
                 if not isinstance(body, dict):
                     raise ValueError("expected a JSON object")
-                theme = json.dumps({"accent": web.sanitize_accent(body.get("accent") or "#5f4a38")})
-                slug = str(body.get("slug", "")).strip()
-                if not slug:
-                    slug = competition.derive_slug(
-                        str(body.get("name", "")),
-                        {c.slug for c in self.store.list_competitions()})
-                scenario_name = str(body.get("scenario_name", ""))
-                scenario_mod.sync_box_scenarios(self.store)
-                # An explicit ``scenarios`` array is the lineup; without it the legacy
-                # single-scenario parsing below runs verbatim.
-                raw_scenarios = body.get("scenarios")
-                lineup = None
-                if isinstance(raw_scenarios, list) and raw_scenarios:
-                    lineup = []
-                    for entry in raw_scenarios:
-                        if isinstance(entry, dict):
-                            e_name = str(entry.get("name", ""))
-                            e_ver = entry.get("version")
-                        else:
-                            e_name, _, v = str(entry).rpartition("|")
-                            e_ver = int(v) if v.strip().isdigit() else None
-                        if not e_name:
-                            raise ValueError("scenario entries need a name")
-                        if e_ver is None:
-                            cur = scenario_mod.current_box_scenario(e_name)
-                            if cur is None:
-                                raise ValueError(
-                                    f"scenario {e_name!r} is not in the box "
-                                    "folder; pass its version explicitly")
-                            e_ver = cur[0]
-                        lineup.append((e_name, int(e_ver)))
-                    scenario_name = lineup[0][0]
-                    scenario_version = lineup[0][1]
-                    if any(self.store.get_scenario(n, v) is None
-                           for n, v in lineup):
-                        raise ValueError(
-                            "a lineup scenario is not on the engine; sync the "
-                            "box folder or upload the record")
-                else:
-                    raw_version = body.get("scenario_version")
-                    current = scenario_mod.current_box_scenario(scenario_name)
-                    if raw_version is None:
-                        if current is None:
-                            raise ValueError(
-                                f"scenario {scenario_name!r} is not in the engine's "
-                                f"box folder; pass scenario_version explicitly")
-                        scenario_version = current[0]
-                    else:
-                        scenario_version = int(raw_version)
-                        if current is not None and scenario_version != current[0]:
-                            raise ValueError(
-                                f"Scenario {scenario_name} v{scenario_version} is not "
-                                f"current (engine has v{current[0]}). There is no migrate "
-                                f"step: discard this competition and create it again from the "
-                                f"current scenario (New competition on the admin console at /admin).")
-                    if self.store.get_scenario(scenario_name, scenario_version) is None:
-                        raise ValueError(
-                            f"Scenario {scenario_name} v{scenario_version} is not on "
-                            f"the engine; the engine's box folder has no such "
-                            f"scenario.")
-                # Pools are provisioned per competition at claim time; no caller-chosen
-                # pool is accepted.
-                comp = competition.create_competition(
-                    self.store, slug=slug,
-                    name=body.get("name", ""),
-                    scenario_name=(lineup[0][0] if lineup else scenario_name),
-                    scenario_version=(lineup[0][1] if lineup
-                                      else scenario_version),
-                    max_players=int(body.get("max_players", 32)),
-                    duration_s=int(body.get("duration_s", 7200)),
-                    theme_json=theme,
-                    join_instructions=body.get("join_instructions"),
-                    auto_end=bool(body.get("auto_end", False)),
-                    max_team_members=int(body.get("max_team_members", 10)),
-                    scenarios=lineup,
-                )
+                comp = admin_operations.create_draft(self.store, body)
             except (ValueError, TypeError, KeyError) as exc:
                 self._send_json(400, {"error": str(exc)})
                 return
-            self.store.add_audit(
-                actor, "competition_create", comp.id,
-                details_json=json.dumps({
-                    "slug": comp.slug, "name": comp.name,
-                    "scenario_name": comp.scenario_name,
-                    "scenario_version": comp.scenario_version,
-                    "max_players": comp.max_players,
-                    "max_team_members": comp.max_team_members}),
-                remote_addr=self.client_address[0]
-                if self.client_address else None)
+            admin_operations.record_create(
+                self.store, comp, actor, self.client_address[0] if self.client_address else None)
             self._send_json(200, competition.public_competition_payload(
                 self.store, comp))
             return
@@ -1173,6 +1090,7 @@ def main() -> None:
 
     print(f"huitzilopochtli engine listening on {scheme}://{bind_host}:{port} (db={db_path})")
     try:
+        store.interrupt_admin_deployments()
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass

@@ -1,4 +1,5 @@
 """Admin dashboard, competition management, and player management routes."""
+import dataclasses
 import hmac
 import json
 import os
@@ -8,11 +9,109 @@ from typing import Optional
 from urllib.parse import quote, urlencode
 
 from common.scenario_record import validate_pool_spec
-from engine import auth, claims, competition, leaderboard, scenario as scenario_mod, web, workshop
+from engine import admin_operations, auth, claims, competition, leaderboard, scenario as scenario_mod, web, workshop
 
 
 class AdminRoutesMixin:
     """Admin-authenticated HTML and mutation routes."""
+
+    def _admin_competition_payload(self, comp, *, include_hidden=False) -> dict:
+        payload = competition.leaderboard_payload(self.store, comp, include_hidden=include_hidden)
+        payload["competition"].update({
+            "auto_end": comp.auto_end, "max_team_members": comp.max_team_members,
+            "scenarios": [{"name": name, "version": version} for name, version in
+                          claims.lineup_of(self.store, comp)],
+        })
+        members = self.store.team_members_by_competition(comp.id)
+        slots = self.store.list_run_slots_for_competition(comp.id)
+        payload["players"] = [
+            {"player_id": p.player_id, "name": p.display_name, "status": p.status,
+             "box_id": p.box_id, "joined_at": p.joined_at, "started_at": p.started_at,
+             "ends_at": p.ends_at, "claim_url": p.claim_url,
+             "members": [{"handle": handle, "added_at": added}
+                         for handle, added in members.get(p.player_id, [])],
+             "slots": [
+                 {"scenario_name": slot.scenario_name, "box_id": slot.box_id,
+                  "status": slot.status, "released_at": slot.box_released_at,
+                  "claim_url": slot.claim_url, "claim_error": slot.claim_error}
+                 for slot in slots.get(p.player_id, [])
+             ]}
+            for p in self.store.list_players(comp.id) if p.status != "removed"
+        ]
+        return payload
+
+    def _handle_admin_inspection(self, path: str, query: dict) -> None:
+        ok, _actor, _session, _via = self._admin_actor()
+        if not ok:
+            self._send_json(403, {"error": "admin authentication required"})
+            return
+        if path == "/admin/api/scenarios":
+            self._send_json(200, {"scenarios": [
+                {"name": name, "version": version}
+                for name, version, _path in scenario_mod.list_box_scenarios()
+            ]})
+            return
+        if path == "/admin/api/audit":
+            try:
+                limit = max(1, min(int(query.get("limit", ["25"])[0]), self._AUDIT_LIMIT_MAX))
+            except ValueError:
+                self._send_json(400, {"error": "limit must be an integer"})
+                return
+            wanted = query.get("competition", [""])[0]
+            comp = self.store.get_competition_by_slug(wanted) if wanted else None
+            rows = self.store.list_audit(limit=self._AUDIT_FILTER_SCAN if wanted else limit)
+            if wanted:
+                keep = comp.id if comp else wanted
+                rows = [row for row in rows if row.competition_id == keep][:limit]
+            entries = []
+            for row in rows:
+                entry = dataclasses.asdict(row)
+                raw = entry.pop("details_json")
+                try:
+                    details = json.loads(raw) if raw else None
+                except ValueError:
+                    details = None
+                # The legacy reissue event stores its join code in the audit row.
+                if row.action == "player_reissue" and isinstance(details, dict):
+                    details.pop("code", None)
+                entry["details"] = details
+                entries.append(entry)
+            self._send_json(200, {"entries": entries})
+            return
+        operation_id = path.removeprefix("/admin/api/operations/")
+        result = admin_operations.operation_status(self.store, operation_id)
+        if result:
+            self._send_json(200, result)
+        else:
+            self._send_json(404, {"error": "operation not found"})
+
+    def _handle_admin_operation_submission(self, path: str) -> None:
+        ok, actor, session, _via = self._admin_actor()
+        if not ok or session is not None:
+            self._send_json(403, {"error": "admin header authentication required"})
+            return
+        remote_addr = self.client_address[0] if self.client_address else None
+        try:
+            body = self._read_json_body()
+            if not isinstance(body, dict):
+                raise ValueError("expected a JSON object")
+            if path == "/admin/api/operations/deploy":
+                result = admin_operations.deploy(self.store, body, actor, remote_addr)
+            else:
+                competition_id = body.get("competition_id")
+                if not isinstance(competition_id, str) or not competition_id:
+                    raise ValueError("competition_id is required")
+                result = admin_operations.teardown(self.store, competition_id, actor, remote_addr)
+        except admin_operations.OperationConflict as exc:
+            self._send_json(409, {"error": str(exc)})
+            return
+        except (ValueError, TypeError, KeyError) as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        if result is None:
+            self._send_json(404, {"error": "competition not found"})
+        else:
+            self._send_json(202 if result["status"] == "pending" else 200, result)
 
     def _render_admin_dashboard(self, session) -> None:
         comps = self.store.list_competitions()
@@ -284,6 +383,9 @@ class AdminRoutesMixin:
                                  details_json=json.dumps({"hidden": hidden}),
                                  remote_addr=self.client_address[0]
                                  if self.client_address else None)
+            if session is None and self.headers.get("Accept") == "application/json":
+                self._send_json(200, {"ok": True, "hidden": hidden})
+                return
             back = str(form.get("back", ""))
             self._redirect(back if back.startswith("/") and
                            not back.startswith("//") else "/admin")
@@ -737,86 +839,45 @@ class AdminRoutesMixin:
                 return
             self._redirect("/admin")
             return
+        remote_addr = self.client_address[0] if self.client_address else None
         if action == "start":
-            lineup = self.store.get_competition_scenarios(comp.id) or [
-                (comp.scenario_name, comp.scenario_version)
-            ]
-            for s_name, s_ver in lineup:
-                current = scenario_mod.current_box_scenario(s_name)
-                if current is not None and s_ver != current[0]:
-                    message = (f"Scenario {s_name} v{s_ver} "
-                               f"is not current (engine has v{current[0]}). There is no "
-                               f"migrate step: discard this competition and create it "
-                               f"again from the current scenario (New competition on the "
-                               f"admin console at /admin), then start that one.")
-                    if session is None:
-                        self._send_json(409, {"error": message})
-                    else:
-                        self._send_html(409, web.error_page(
-                            409, "Scenario version moved on", message,
-                            f"/admin/competitions/{comp.id}", admin=True))
-                    return
-            # A start that changes nothing must not answer ok: an ended or already
-            # live competition stays where it was, and the operator is told.
-            if comp.status != "draft":
-                message = (f"Only a draft competition can be started; this one "
-                           f"is {comp.status}.")
-                self.store.add_audit(
-                    actor, "competition_start_refused", comp.id,
-                    details_json=json.dumps({"status": comp.status,
-                                             "refused": True}),
-                    remote_addr=self.client_address[0] if self.client_address else None)
+            cleared, title, error = admin_operations.start_competition(
+                self.store, comp, actor, remote_addr)
+            if error:
                 if session is None:
-                    self._send_json(409, {"error": message})
+                    self._send_json(409, {"error": error})
                 else:
                     self._send_html(409, web.error_page(
-                        409, "Cannot start", message,
-                        f"/admin/competitions/{comp.id}", admin=True))
-                return
-            # A competition whose pinned pool clones the wrong ranked template must
-            # not open; portal absence is deliberately not a start blocker.
-            blocker = claims.start_template_blocker(self.store, comp)
-            if blocker:
-                self.store.add_audit(
-                    actor, "competition_start_blocked", comp.id,
-                    details_json=json.dumps({"reason": blocker[:300]}),
-                    remote_addr=self.client_address[0]
-                    if self.client_address else None)
-                if session is None:
-                    self._send_json(409, {"error": blocker})
-                else:
-                    self._send_html(409, web.error_page(
-                        409, "Cannot start", blocker,
-                        f"/admin/competitions/{comp.id}", admin=True))
-                return
-            self.store.start_competition(comp.id)
-            if (comp.scheduled_end_at is not None
-                    and comp.scheduled_end_at <= time.time()):
-                self.store.update_competition(comp.id, scheduled_end_at=None)
-                self.store.add_audit(
-                    actor, "competition_schedule_end_cleared", comp.id,
-                    details_json=json.dumps({
-                        "scheduled_end_at": comp.scheduled_end_at,
-                        "reason": "start after the scheduled end had passed"}),
-                    remote_addr=self.client_address[0]
-                    if self.client_address else None)
-                if session is None:
-                    self._send_json(200, {
-                        "ok": True, "action": "start",
-                        "scheduled_end_cleared": True,
-                        "competition": competition.public_competition_payload(
-                            self.store, self.store.get_competition(comp.id))})
-                    return
+                        409, title, error, f"/admin/competitions/{comp.id}", admin=True))
+            elif session is None:
+                response = {"ok": True, "action": action, "competition":
+                            competition.public_competition_payload(
+                                self.store, self.store.get_competition(comp.id))}
+                if cleared:
+                    response["scheduled_end_cleared"] = True
+                self._send_json(200, response)
+            elif cleared:
                 self._redirect(f"/admin/competitions/{comp.id}?msg="
                                + quote("Competition started. Its scheduled end "
                                        "had already passed and was cleared."))
-                return
-        elif action == "end":
-            self.store.end_competition(comp.id)
+            else:
+                self._redirect(f"/admin/competitions/{comp.id}")
+            return
+        if action == "end":
+            admin_operations.end_competition(self.store, comp.id, actor, remote_addr)
             pool = claims.cleanup_pool(self.store, self.store.get_competition(comp.id))
             if pool["destroy_pending"]:
                 self.store.add_audit("system", "competition_pool_cleanup_pending", comp.id)
-        elif action == "toggle-auto-end":
+            if session is None:
+                self._send_json(200, {
+                    "ok": True, "action": action, "cleanup_pending": pool["destroy_pending"],
+                    "competition": competition.public_competition_payload(
+                        self.store, self.store.get_competition(comp.id)),
+                })
+            else:
+                self._redirect(f"/admin/competitions/{comp.id}")
+            return
+        if action == "toggle-auto-end":
             if comp.status not in ("draft", "live"):
                 message = (f"Auto-end can only be changed for a draft or live "
                            f"competition; this one is {comp.status}.")
@@ -832,7 +893,17 @@ class AdminRoutesMixin:
                         409, "Cannot change auto-end", message,
                         f"/admin/competitions/{comp.id}", admin=True))
                 return
-            self.store.update_competition(comp.id, auto_end=not comp.auto_end)
+            enabled = form.get("enabled")
+            if "enabled" in form and type(enabled) is not bool:
+                self._send_json(400, {"error": "enabled must be a boolean"})
+                return
+            with self.store.atomic():
+                current = self.store.get_competition(comp.id)
+                if current is None or current.status not in ("draft", "live"):
+                    self._send_json(409, {"error": "Competition is no longer draft or live."})
+                    return
+                self.store.update_competition(
+                    comp.id, auto_end=enabled if enabled is not None else not current.auto_end)
         elif action in ("close-join", "open-join"):
             if comp.status != "live":
                 message = (f"Joins can only be changed while the competition is "

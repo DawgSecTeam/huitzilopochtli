@@ -1,0 +1,2 @@
+# Operator-side stdio bridge only. Python 3.10+.
+mcp>=1.28,<2

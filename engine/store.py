@@ -201,6 +201,52 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             details_json=r["details_json"], remote_addr=r["remote_addr"],
         ) for r in rows]
 
+    def get_admin_operation(self, operation_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM admin_operations WHERE id = ?", (operation_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def find_admin_operation(self, kind: str, request_key: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM admin_operations WHERE kind = ? AND request_key = ?",
+                (kind, request_key),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def create_admin_operation(self, kind: str, request_key: str, request_json: str,
+                               competition_id: str, step: str) -> dict:
+        operation_id = uuid.uuid4().hex
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO admin_operations "
+                "(id, kind, request_key, request_json, competition_id, status, step) "
+                "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+                (operation_id, kind, request_key, request_json, competition_id, step),
+            )
+            self._commit()
+            return self.get_admin_operation(operation_id)
+
+    def update_admin_operation(self, operation_id: str, status: str, step: str,
+                               error: Optional[str] = None) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE admin_operations SET status = ?, step = ?, error = ? WHERE id = ?",
+                (status, step, error, operation_id),
+            )
+            self._commit()
+
+    def interrupt_admin_deployments(self) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE admin_operations SET status = 'failed', error = ? "
+                "WHERE kind = 'deploy' AND status = 'pending'",
+                ("Engine restarted. Inspect the draft and existing pool before continuing.",),
+            )
+            self._commit()
+
     def get_meta(self, key: str) -> Optional[str]:
         with self._lock:
             cur = self._conn.execute(

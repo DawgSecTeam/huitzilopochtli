@@ -287,4 +287,16 @@ CREATE TABLE IF NOT EXISTS audit_log (
     remote_addr TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_log_competition ON audit_log(competition_id);
+
+CREATE TABLE IF NOT EXISTS admin_operations (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    competition_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    step TEXT NOT NULL,
+    error TEXT,
+    UNIQUE (kind, request_key)
+);
 """

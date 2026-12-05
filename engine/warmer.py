@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import time
+from uuid import uuid4
 from typing import Optional
 
 from engine import (competition, pools as _pools_mod, provision_queue as _pqueue,
@@ -186,6 +187,7 @@ def start_warm(store: Store, comp: CompetitionRecord, count) -> dict:
                                                                "queued"):
             return dict(existing)
         job = {
+            "job_id": uuid4().hex,
             "status": "queued", "requested": count,
             "pool_code": comp.workshop_pool_code,
             "available": 0, "total": 0, "in_use": 0,
@@ -307,7 +309,6 @@ def warm_boxes(store: Store, comp: CompetitionRecord, count: int, *,
                    error="not every lineup entry was ready before the deadline")
     else:
         out.update(status="ready", requested=wanted())
-    _warm_job_update(comp.id, **out)
     return out
 
 
