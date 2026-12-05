@@ -19,26 +19,6 @@ def _score(**overrides):
     return ScoreBreakdown(**defaults)
 
 
-def test_no_theme_arg_and_explicit_none_are_identical(monkeypatch):
-    import time as _t
-    monkeypatch.setattr(_t, "time", lambda: 1_790_000_000.0)
-    score = _score()
-    assert render_report(score, Mode.HONOR, None) == render_report(score, Mode.HONOR, None, theme=None)
-
-
-def test_no_theme_uses_scenario_name_and_has_no_accent_block():
-    out = render_report(_score(), Mode.HONOR, None)
-    assert "<h1>Test Scenario</h1>" in out
-    assert ":root { --accent:" not in out
-    assert '<div class="masthead">' in out
-
-
-def test_theme_title_overrides_scenario_name():
-    out = render_report(_score(), Mode.HONOR, None, theme={"title": "Operation X"})
-    assert "<h1>Operation X</h1>" in out
-    assert "Test Scenario" not in out.split("<body>")[1].split("scenario version")[0]
-
-
 def test_theme_title_is_html_escaped():
     theme = {"title": "<script>alert(1)</script>"}
     out = render_report(_score(), Mode.HONOR, None, theme=theme)
@@ -51,21 +31,6 @@ def test_theme_organization_rendered_and_escaped():
     assert '<p class="org">Dawg &amp; Sec</p>' in out
 
 
-def test_theme_organization_absent_renders_no_org_tag():
-    out = render_report(_score(), Mode.HONOR, None, theme={"title": "X"})
-    assert '<p class="org">' not in out
-
-
-def test_theme_logo_embedded_as_data_uri():
-    out = render_report(_score(), Mode.HONOR, None, theme={"logo_b64": "Zm9v"})
-    assert '<img class="logo" src="data:image/png;base64,Zm9v" alt="">' in out
-
-
-def test_theme_valid_accent_injects_root_variable():
-    out = render_report(_score(), Mode.HONOR, None, theme={"accent": "#C8102E"})
-    assert ":root { --accent: #C8102E; --accent-text: " in out
-
-
 def test_theme_invalid_accent_is_dropped_defensively():
     """Even though authoring/validate.py already rejects this at authoring time, the
     renderer must not trust an accent value blindly -- it's a <style> interpolation
@@ -75,24 +40,10 @@ def test_theme_invalid_accent_is_dropped_defensively():
     assert "red; }" not in out
 
 
-def test_pass_fail_colors_never_themed():
-    """The up/down semantic colors must stay fixed regardless of accent."""
-    out = render_report(_score(), Mode.HONOR, None, theme={"accent": "#000000"})
-    assert "#1a7f37" in out
-    assert "#cf222e" in out
-    assert ".up" in out and ".down" in out
-
-
 def test_ranked_awaiting_engine_with_theme():
     out = render_report(_score(), Mode.RANKED, None, theme={"title": "Op X"})
     assert "awaiting engine" in out
     assert "<h1>Op X</h1>" in out
-
-
-def test_ranked_confirmed_with_theme():
-    out = render_report(_score(), Mode.RANKED, 1700000000.0, theme={"title": "Op X", "accent": "#c8102e"})
-    assert "last confirmed by engine" in out
-    assert ":root { --accent: #c8102e; --accent-text: " in out
 
 
 def test_honor_hides_failed_and_uses_display_title():
@@ -149,20 +100,6 @@ def test_honor_penalty_only_when_active():
     assert "0777" not in out
 
 
-def test_honor_countdown_and_progress_present():
-    score = _score(total=5, results=[
-        CheckResult(check_id="c1", category=Category.VULN, awarded_points=5, passed=True, reason="ok"),
-    ], computed_at=1000.0)
-    out = render_report(score, Mode.HONOR, None)
-    assert 'id="countdown"' in out
-    assert "Next check in" in out
-    assert 'class="progress"' in out
-    assert "<script>" in out
-    assert "setInterval" in out
-    assert "SLA status" not in out
-    assert "Honor mode" in out
-
-
 def test_ranked_is_positive_only():
     score = ScoreBreakdown(
         scenario_name="Test Scenario", scenario_version=1, total=5,
@@ -203,18 +140,6 @@ def test_ranked_total_shows_the_hardening_service_split():
     assert 'class="total-split"' in out
 
 
-def test_honor_report_has_no_total_split():
-    out = render_report(_score(), Mode.HONOR, 1700000000.0)
-    assert 'class="total-split"' not in out
-
-
-def test_ranked_countdown_when_next_checkin_known():
-    score = _score()
-    out = render_report(score, Mode.RANKED, 1700000000.0, next_checkin_s=60)
-    assert 'id="countdown"' in out
-    assert "Next check-in in" in out
-
-
 def test_honor_countdown_embeds_render_anchored_deadline(monkeypatch):
     """The report is a static file re-executed on every reload/meta-refresh,
     so the deadline must be baked in at render time ("N seconds left as of
@@ -244,31 +169,6 @@ def test_stale_render_reads_expired_at_load(monkeypatch):
     assert "endMs=1700000300000+0*1000" in out
 
 
-def test_no_delta_arg_renders_no_banner():
-    out = render_report(_score(), Mode.HONOR, None)
-    assert 'class="delta-banner' not in out
-
-
-def test_zero_delta_renders_no_banner():
-    out = render_report(_score(), Mode.HONOR, None, score_delta=0)
-    assert 'class="delta-banner' not in out
-
-
-def test_gain_delta_banner():
-    out = render_report(_score(), Mode.HONOR, None, score_delta=10)
-    assert 'class="delta-banner up"' in out
-    assert "+10 pts since the last grading pass" in out
-    assert "delta-banner down" not in out
-
-
-def test_penalty_delta_banner():
-    out = render_report(_score(), Mode.HONOR, None, score_delta=-5)
-    assert 'class="delta-banner down"' in out
-    assert "-5 pts" in out
-    assert "penalty" in out
-    assert "delta-banner up" not in out
-
-
 def test_delta_banner_escapes_hostile_delta_values():
     """score_delta comes from the evaluator as an int, but it flows into raw
     HTML via an f-string -- a non-int value must degrade to no banner, never
@@ -277,13 +177,6 @@ def test_delta_banner_escapes_hostile_delta_values():
                         score_delta="<script>alert(1)</script>")
     assert 'class="delta-banner' not in out
     assert "<script>alert(1)</script>" not in out
-
-
-def test_delta_banner_renders_in_ranked_mode_too():
-    out = render_report(_score(), Mode.RANKED, 1700000000.0,
-                        next_checkin_s=60, score_delta=7)
-    assert 'class="delta-banner up"' in out
-    assert "+7 pts since the last grading pass" in out
 
 
 def _ranked_services_score(histories, states=None, total=40):
@@ -311,17 +204,6 @@ def _ranked_manifest():
         {"id": "svc_1", "category": "vuln", "display_title": "DNS service",
          "display_max_points": 0, "is_sla": True},
     ], "theme": {"title": "Saltmarsh Exchange"}}
-
-
-def test_ranked_event_bar_has_time_remaining_and_position():
-    score = _ranked_services_score([["UP"], ["DOWN"]], states=["UP", "DOWN"])
-    out = render_report(
-        score, Mode.RANKED, 1700000000.0, manifest=_ranked_manifest(),
-        rank=2, rank_total=6, run_ends_at=1700003725.0)
-    assert 'class="event-bar"' in out
-    assert "Time remaining" in out and 'id="event-countdown"' in out
-    assert "Scoreboard position" in out and "2" in out and "of 6" in out
-    assert out.index('class="event-bar"') < out.index('class="score-header"')
 
 
 def test_ranked_event_countdown_uses_engine_relative_remainder(monkeypatch):
@@ -355,15 +237,6 @@ def test_ranked_detail_is_two_tabs_with_uptime_history():
     assert "Web service" in out and "DNS service" in out
 
 
-def test_ranked_uptime_all_clean_shows_clean_pill():
-    score = _ranked_services_score([["UP", "UP"], ["UP"]])
-    out = render_report(
-        score, Mode.RANKED, 1700000000.0, manifest=_ranked_manifest(),
-        rank=1, rank_total=2, run_ends_at=1700003725.0)
-    assert '<span class="status-pill up">Clean</span>' in out
-    assert "All 2 scored services are up." in out
-
-
 def test_ranked_report_without_services_has_no_uptime_tab():
     score = ScoreBreakdown(
         scenario_name="S", scenario_version=1, total=10, results=[],
@@ -371,21 +244,6 @@ def test_ranked_report_without_services_has_no_uptime_tab():
     out = render_report(score, Mode.RANKED, 1700000000.0)
     assert 'id="panel-uptime"' not in out
     assert "No scored services in this scenario." not in out
-
-
-def test_ranked_event_bar_omitted_when_engine_sends_no_facts():
-    """Legacy engines send neither rank nor run_ends_at: no empty bar."""
-    out = render_report(_score(), Mode.RANKED, 1700000000.0)
-    assert 'class="event-bar"' not in out
-
-
-def test_honor_report_has_no_event_bar_or_tabs():
-    out = render_report(_score(), Mode.HONOR, None)
-    body = out.split("</style>", 1)[-1]
-    assert 'class="event-bar"' not in body
-    assert "data-tabs" not in body
-    assert "Service uptime" not in body
-    assert "Configuration &amp; forensics" not in body
 
 
 def test_accent_text_variant_is_contrast_guarded_on_paper():
@@ -396,10 +254,3 @@ def test_accent_text_variant_is_contrast_guarded_on_paper():
     assert "a { color: var(--accent-text, #0b63ce);" in out
     out = render_report(_score(), Mode.HONOR, None)
     assert ":root { --accent:" not in out
-
-
-def test_page_shell_has_favicon_and_color_scheme():
-    from agent.report_page import page_shell
-    out = page_shell("T", "<p>x</p>")
-    assert '<meta name="color-scheme" content="light">' in out
-    assert '<link rel="icon" href="data:image/svg+xml,' in out

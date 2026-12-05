@@ -384,44 +384,15 @@ def test_checkin_with_malformed_stored_rubric_returns_clean_500(engine, tmp_path
     assert "not-a-real-category" not in resp.text
 
 
-def test_admin_tokens_rejects_wrong_token(engine, tmp_path):
+@pytest.mark.parametrize("endpoint", ["/admin/tokens", "/admin/scenarios"])
+@pytest.mark.parametrize("headers", [
+    {},
+    {"X-HUITZILOPOCHTLI-Admin-Token": "totally-wrong-token"},
+], ids=["missing-token", "wrong-token"])
+def test_admin_mutations_require_token(engine, endpoint, headers):
     base_url, _admin_token, _db_path, _proc = engine
-    scenario_name = "scenario-auth-bad"
-
     resp = requests.post(
-        f"{base_url}/admin/tokens",
-        json={"scenario_name": scenario_name, "ttl_s": 3600},
-        headers={"X-HUITZILOPOCHTLI-Admin-Token": "totally-wrong-token"},
-        timeout=REQUEST_TIMEOUT,
-    )
-    assert resp.status_code == 403, resp.text
-
-    resp = requests.post(
-        f"{base_url}/admin/tokens",
-        json={"scenario_name": scenario_name, "ttl_s": 3600},
-        timeout=REQUEST_TIMEOUT,
-    )
-    assert resp.status_code == 403, resp.text
-
-
-def test_admin_scenarios_rejects_wrong_token(engine, tmp_path):
-    base_url, _admin_token, _db_path, _proc = engine
-    scenario_name = "scenario-auth-bad-2"
-    engine_record = _build_engine_record(tmp_path, scenario_name)
-
-    resp = requests.post(
-        f"{base_url}/admin/scenarios",
-        json=engine_record,
-        headers={"X-HUITZILOPOCHTLI-Admin-Token": "totally-wrong-token"},
-        timeout=REQUEST_TIMEOUT,
-    )
-    assert resp.status_code == 403, resp.text
-
-    resp = requests.post(
-        f"{base_url}/admin/scenarios",
-        json=engine_record,
-        timeout=REQUEST_TIMEOUT,
-    )
+        f"{base_url}{endpoint}", json={}, headers=headers, timeout=REQUEST_TIMEOUT)
     assert resp.status_code == 403, resp.text
 
 

@@ -174,8 +174,8 @@ def test_sla_entry_is_skipped_entirely():
     )
 
     check_ids = [r.check_id for r in score.results]
-    assert "sla-1" not in check_ids
     assert check_ids == ["vuln-1"]
+    assert score.sla_status == []
 
 
 def test_missing_evidence_calls_matcher_with_empty_raw_dict():
@@ -241,22 +241,6 @@ def test_computed_at_comes_from_injected_clock():
 
     assert score.computed_at == SENTINEL_TIME
     assert score.computed_at is SENTINEL_TIME
-
-
-def test_sla_status_is_always_empty_list_from_evaluate():
-    entry = RubricEntry(
-        check_id="vuln-1",
-        category=Category.VULN,
-        matcher=equals_matcher(value="present"),
-        points=10,
-    )
-    score = evaluate(
-        [make_evidence("vuln-1", {"matched": "present"})],
-        make_rubric([entry]),
-        FakeClock(SENTINEL_TIME),
-    )
-
-    assert score.sla_status == []
 
 
 def test_check_result_category_matches_rubric_entry_category_verbatim():

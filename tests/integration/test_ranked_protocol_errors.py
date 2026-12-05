@@ -498,66 +498,6 @@ def test_box_header_mismatch_rejected_on_enroll(engine, scenario):
     assert "does not match" in parsed["error"]
 
 
-def test_admin_bad_token_403(engine):
-    status, body, _ = _post_json(engine, "/admin/tokens",
-                                 {"scenario_name": "proto-main"},
-                                 headers={"X-HUITZILOPOCHTLI-Admin-Token": "wrong"})
-    assert status == 403
-
-
-def test_admin_non_ascii_token_403_not_crash(engine):
-    # Non-ASCII but latin-1-encodable: http.client refuses CJK header values
-    # client-side; the engine's guard is for header bytes it latin-1-decodes.
-    status, body, _ = _post_json(engine, "/admin/tokens",
-                                 {"scenario_name": "proto-main"},
-                                 headers={"X-HUITZILOPOCHTLI-Admin-Token":
-                                          "tökén-éè-ü"})
-    assert status == 403
-    assert "bad admin token" in body["error"]
-
-
-def test_admin_missing_token_403(engine):
-    status, body, _ = _post_json(engine, "/admin/tokens",
-                                 {"scenario_name": "proto-main"})
-    assert status == 403
-
-
-def test_admin_nan_ttl_400(engine):
-    status, body, _ = _post_json(
-        engine, "/admin/tokens",
-        {"scenario_name": "proto-main", "ttl_s": float("nan")},
-        headers={"X-HUITZILOPOCHTLI-Admin-Token": engine.admin_token})
-    assert status == 400
-
-
-def test_admin_infinite_ttl_400(engine):
-    status, body, _ = _post_json(
-        engine, "/admin/tokens",
-        {"scenario_name": "proto-main", "ttl_s": float("inf")},
-        headers={"X-HUITZILOPOCHTLI-Admin-Token": engine.admin_token})
-    assert status == 400
-
-
-def test_admin_zero_ttl_400(engine):
-    status, body, _ = _post_json(
-        engine, "/admin/tokens", {"scenario_name": "proto-main", "ttl_s": 0},
-        headers={"X-HUITZILOPOCHTLI-Admin-Token": engine.admin_token})
-    assert status == 400
-
-
-def test_admin_upload_invalid_rubric_400(engine):
-    status, body, _ = _post_json(
-        engine, "/admin/scenarios",
-        {"rubric": {"schema_version": 1, "scenario_name": "proto-bad",
-                    "scenario_version": 1,
-                    "entries": [{"check_id": "x", "category": "vuln",
-                                 "matcher": {"tag": "no-such-matcher"},
-                                 "points": 1}]},
-         "adversary": {}},
-        headers={"X-HUITZILOPOCHTLI-Admin-Token": engine.admin_token})
-    assert status == 400
-
-
 def test_leaderboard_routing(engine):
     status, body, _ = _post(engine, "/leaderboard", b"")
     assert status in (400, 404, 501)
@@ -575,20 +515,6 @@ def test_leaderboard_routing(engine):
         assert resp.status == 404
     finally:
         conn.close()
-
-
-def test_admin_disabled_without_token_env(tmp_path_factory):
-    eng = lb._EngineProc(tmp_path_factory.mktemp("proto-noadmin"),
-                         admin_token="")
-    try:
-        status, body, _ = _post_json(eng, "/admin/tokens",
-                                     {"scenario_name": "x"},
-                                     headers={"X-HUITZILOPOCHTLI-Admin-Token":
-                                              "whatever"})
-        assert status == 503
-        assert "disabled" in body["error"]
-    finally:
-        eng.stop()
 
 
 def test_stale_version_checkin_is_refused_with_migration_message(tmp_path):

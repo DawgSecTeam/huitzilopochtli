@@ -66,7 +66,8 @@ def test_sse_endpoint_streams_score_events(tmp_path):
         t.join(timeout=2)
 
 
-def test_event_streams_leave_a_connection_for_checkins(tmp_path):
+@pytest.fixture
+def active_event_stream(tmp_path):
     store = Store(str(tmp_path / "sse.db"))
     ctx = EngineContext(store=store, event_bus=EventBus())
     server = _EngineHTTPServer(("127.0.0.1", 0), Handler, ctx=ctx, max_conns=2)
@@ -76,12 +77,20 @@ def test_event_streams_leave_a_connection_for_checkins(tmp_path):
     try:
         with urllib.request.urlopen(base + "/api/events", timeout=2) as stream:
             assert stream.readline().startswith(b": connected")
-            with pytest.raises(urllib.error.HTTPError) as closed:
-                urllib.request.urlopen(base + "/api/events", timeout=2)
-            assert closed.value.code == 503
-            with urllib.request.urlopen(base + "/health", timeout=2) as health:
-                assert json.load(health)["ok"]
+            yield base
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_extra_event_stream_is_rejected(active_event_stream):
+    with pytest.raises(urllib.error.HTTPError) as closed:
+        urllib.request.urlopen(active_event_stream + "/api/events", timeout=2)
+    with closed.value as response:
+        assert response.code == 503
+
+
+def test_event_stream_leaves_room_for_regular_requests(active_event_stream):
+    with urllib.request.urlopen(active_event_stream + "/health", timeout=2) as health:
+        assert json.load(health)["ok"]

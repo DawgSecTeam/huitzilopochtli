@@ -1,13 +1,12 @@
 # Test suite
 
 Three tiers. A root `conftest.py` puts the repo root on `sys.path`, so every
-test imports `agent`/`common`/`engine`/`authoring` directly — no installed
-package and no per-file path hacking.
+test imports the project packages directly.
 
 | Tier | Path | Needs | Run |
 |---|---|---|---|
-| Unit | `tests/unit/` | `requirements-dev.txt`; one test skips without root | `pytest tests/unit` |
-| Integration | `tests/integration/` | loopback sockets; no network or root | `pytest tests/integration` |
+| Unit | `tests/unit/` | `requirements-dev.txt`; some cases use loopback sockets; one test skips without root | `pytest tests/unit` |
+| Integration | `tests/integration/` | loopback sockets; `requirements-mcp.txt` for optional Admin MCP tests | `pytest tests/integration` |
 | Proxmox | `tests/proxmox/` | `tests/proxmox/.env` + a reachable Proxmox host | `pytest -m proxmox` |
 
 Default (`pytest`) runs unit + integration; `pytest.ini` deselects the
@@ -31,9 +30,10 @@ plugin, category scoring, crypto vectors, the SLA ledger, the adversary
 allowlist/oracle, the store and migrations, competition and claim logic,
 scenario-mode merging, authoring validation, and the handbook spoiler lint.
 
-Boxbuilder has unit suites per box (`tests/unit/test_boxbuilder_<box>.py`) plus
-the shared `test_boxbuilder_*.py` modules; these parse specs and compile
-scenarios without touching a VM.
+The shared box contract tests discover committed boxes, compile their supported
+targets, and compare ranked output with the engine's box-folder loader. Keep
+scenario-specific tests for relationships the shared checks cannot infer,
+such as a forensic answer agreeing with its source data.
 
 ## Integration tier
 
@@ -111,5 +111,10 @@ clone, check which bridge it was cloned onto before assuming a product bug.
 - Tests own their temp state (`tmp_path`, ephemeral sqlite, free ports) and
   clean up clones; nothing under `artifacts/` is committed (it holds keys and
   rubrics).
-- A new behavior gets a regression test that fails without the fix; a new box
-  gets its unit suite and a `python3 -m boxbuilder lint --all` clean run.
+- Give each regression a test at the smallest scope that can detect it.
+  Keep a separate integration case when crossing the HTTP, process, or
+  packaging boundary can introduce a failure the focused test cannot see.
+- Assert observable UI behavior and accessibility. Avoid locking tests to
+  exact CSS strings for spacing, fonts, or positioning.
+- Run `python3 -m boxbuilder lint --all` for a new box. The shared corpus tests
+  cover its default contracts.

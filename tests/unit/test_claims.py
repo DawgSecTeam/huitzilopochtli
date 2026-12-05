@@ -5,7 +5,7 @@ import time
 import pytest
 
 from common.schema import SCHEMA_VERSION
-from engine import claims, competition, scenario as scenario_mod, workshop
+from engine import claims, competition, pools, scenario as scenario_mod, workshop
 from engine.store import Store
 
 
@@ -576,6 +576,7 @@ def test_sweep_skips_bound_and_running_players(store, comp, player,
 
 def _patch_vm_teardown(monkeypatch, vms=None, status="done"):
     """Fake the portal's VM list + destroy job; return the destroyed VMIDs."""
+    monkeypatch.setattr(pools.time, "sleep", lambda _seconds: None)
     destroyed = []
     calls = {"n": 0}
 
@@ -1023,10 +1024,11 @@ def test_predeploy_blocker_explains_a_scenario_with_no_pool_block(
 
 def test_predeploy_blocker_accepts_a_live_pool(store, comp, monkeypatch):
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
-    monkeypatch.setattr("engine.pools._pin_is_alive", lambda *a, **kw: True)
+    pool = {"status": "ok", "available": 2, "total": 2}
+    monkeypatch.setattr(pools, "live_pool_status", lambda *_args: pool)
+    monkeypatch.setattr(pools, "_pin_is_alive", lambda *_args: True)
     assert claims.predeploy_blocker(store, comp) is None
-    assert claims.predeploy_blocker(
-        store, comp, pool={"status": "ok", "available": 2, "total": 2}) is None
+    assert claims.predeploy_blocker(store, comp, pool=pool) is None
     assert claims.predeploy_blocker(store, comp, check_pin=False) is None
 
 
@@ -1426,6 +1428,7 @@ def test_extend_pool_expiry_reports_a_missing_vm_listing(store, comp,
                                                          portal_env,
                                                          monkeypatch):
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
+    monkeypatch.setattr(pools.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(claims.workshop, "list_vms", lambda *a, **kw: [])
     _bound_player(store, comp, "Ada", ends_at=time.time() + 900,
                   claim_expires_at=time.time() + 1000)

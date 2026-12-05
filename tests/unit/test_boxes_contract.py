@@ -5,11 +5,12 @@ no box is named, and adding or deleting a box needs no test edit. The point is
 that a box cannot be added without inheriting the invariants that matter:
 
 * the layout and the spec are minimal and deployment-free,
-* every authored target compiles, deterministically, into a valid
+* every authored target compiles into a valid
   manifest/rubric/engine record,
 * the rubric's arithmetic agrees with the manifest,
 * the manifest never carries the answer key,
-* ranked records carry services and a rewritten adversary schedule.
+* ranked records agree with the engine's box-folder loader, including services
+  and the rewritten adversary schedule.
 
 Box-specific data lives in ``boxes/``; box-specific *behaviour* is lint's job
 (planted artefact <-> scored check) and the per-check-type unit tests' job
@@ -27,6 +28,7 @@ from common.scenario_record import base_mode, merge_effective
 from boxbuilder.os_family import KNOWN_OS, family
 from boxbuilder.spec import load_spec
 from common.crypto import signing
+from engine.scenario import load_box_scenario
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BOX_SPECS = sorted(glob.glob(os.path.join(REPO, "boxes", "*", "box.yaml")))
@@ -75,8 +77,14 @@ def authoring_key():
     return private
 
 
+@pytest.fixture(scope="module")
+def pool_config_path(tmp_path_factory):
+    return tmp_path_factory.mktemp("box-contract") / "pools.yaml"
+
+
 @pytest.fixture(autouse=True)
-def _pool_env(monkeypatch):
+def _pool_env(monkeypatch, pool_config_path):
+    monkeypatch.setenv("HUITZILOPOCHTLI_POOLS_FILE", str(pool_config_path))
     for name, value in POOL_ENV.items():
         monkeypatch.setenv(name, value)
     for box in BOXES:
@@ -138,7 +146,7 @@ def test_theme_assets_exist_and_match_the_target(box):
 
 
 @pytest.mark.parametrize("box,target", CASES, ids=[f"{b}-{t}" for b, t in CASES])
-def test_compile_contract(box, target, tmp_path, authoring_key):
+def test_compile_contract(box, target, tmp_path, authoring_key, monkeypatch):
     spec = load_spec(os.path.join(_box_dir(box), "box.yaml"), mode=target)
     out = compile_scenario(spec.scenario_path, str(tmp_path), authoring_key,
                            mode=target)
@@ -191,6 +199,10 @@ def test_compile_contract(box, target, tmp_path, authoring_key):
         assert fq["id"] in ids, f"{box}: forensics question missing a check"
 
     if target == "ranked":
+        monkeypatch.setenv("HUITZILOPOCHTLI_BOXES_DIR", os.path.join(REPO, "boxes"))
+        assert load_box_scenario(rubric["scenario_name"], rubric["scenario_version"]) == (
+            rubric, record["adversary"], record["services"], record.get("pool"),
+        )
         effective = merge_effective(_parsed(box), "ranked")
         service_ids = {svc["id"] for svc in effective["services"]}
         assert len(record["services"]) == len(service_ids), box
@@ -203,28 +215,6 @@ def test_compile_contract(box, target, tmp_path, authoring_key):
                     f"{box}: adversary affects_check must be rewritten to svc_*")
     else:
         assert not manifest.get("services"), f"{box}: honor manifest has services"
-
-
-@pytest.mark.parametrize("box", [b for b, t in CASES if t == "ranked"],
-                         ids=[b for b, t in CASES if t == "ranked"])
-def test_engine_parses_the_record_compile_writes(box, tmp_path, authoring_key):
-    """Engine/authoring parity, pinned per committed ranked box."""
-    from common.scenario_record import build_scenario_parts
-    from engine.scenario import validate_scenario_record
-
-    spec = load_spec(os.path.join(_box_dir(box), "box.yaml"), mode="ranked")
-    out = compile_scenario(spec.scenario_path, str(tmp_path), authoring_key,
-                           mode="ranked")
-    compiled = json.load(open(out["engine_record"], encoding="utf-8"))
-
-    parsed = yaml.safe_load(open(spec.scenario_path, encoding="utf-8"))
-    built = build_scenario_parts(parsed, "ranked",
-                                 source=spec.scenario_path)["engine_record"]
-
-    assert built == compiled
-    assert validate_scenario_record(
-        built["rubric"], built["adversary"], built["services"],
-        built.get("pool")) == []
 
 
 @pytest.mark.parametrize("box,target", CASES[:2],

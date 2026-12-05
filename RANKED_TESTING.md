@@ -9,8 +9,8 @@ mechanics (fixtures, env) are in `tests/README.md`.
 
 | Tier | Command | Needs | Runtime |
 |---|---|---|---|
-| Unit | `pytest tests/unit` | nothing beyond `requirements-dev.txt` | seconds |
-| Integration | `pytest tests/integration` | loopback sockets only | a few minutes |
+| Unit | `pytest tests/unit` | `requirements-dev.txt`; some cases use loopback sockets | up to a couple of minutes |
+| Integration | `pytest tests/integration` | loopback sockets; `requirements-mcp.txt` for optional Admin MCP tests | a few minutes |
 | Default | `pytest` | as above (Proxmox deselected) | a few minutes |
 | Proxmox | `pytest -m proxmox` | `tests/proxmox/.env` + a reachable Proxmox host | tens of minutes |
 
@@ -37,12 +37,13 @@ skips unless the suite runs as root.
 
 | Area | Suites | What is pinned |
 |---|---|---|
-| Scenario model / build targets | `test_scenario_modes.py`, `test_authoring_validate.py`, `test_boxbuilder_spec.py`, `test_engine_pool_config.py` | One `scenario.yaml`, two targets; an honor build never sees `ranked:` content; `mode` defaults and `--mode` overrides; `engine_url` resolution order; `${VAR}` pool expansion and its unset-variable error; pool validation (honor rejection, required keys, bad values); per-box `pools.yaml` override; `box.yaml` carries no host/password/mode |
+| Scenario model / build targets | `test_scenario_modes.py`, `test_boxes_contract.py`, `test_authoring_validate.py`, `test_boxbuilder_spec.py`, `test_engine_pool_config.py` | One `scenario.yaml`, two targets; an honor build never sees `ranked:` content; `mode` defaults and `--mode` overrides; `engine_url` resolution order; `${VAR}` pool expansion and its unset-variable error; pool validation (honor rejection, required keys, bad values); per-box `pools.yaml` override; `box.yaml` carries no host/password/mode |
 | Handbook spoiler lint | `test_authoring_readme_lint.py` | Forensics answers in `theme.readme` block the compile; solution copy-paste, mutation commands, and planted paths warn; every in-repo box is lint-clean |
 | Services and SLA authoring | `test_services_compile.py`, `test_tcp_port_check.py` | `svc_` ids and rubric SLA entries, service-id collisions, `http_uptime`/`tcp_port` evidence |
 | Enrollment and identity | `test_ranked_loopback.py`, `test_ranked_protocol_errors.py` | First-boot enroll, restart without re-enroll, token single-use/expiry/scenario mismatch, duplicate box, bad signature, Box-header tripwire |
 | Check-in, seq, and queue | `test_ranked_loopback.py`, `test_ranked_protocol_errors.py`, `test_transport_and_collector.py`, `test_checkin_forensics_redaction.py` | Monotonic seq, replay → 409 with `last_seq`, hard-kill-mid-check-in recovery, offline queue flush in order, dead-lettering; live runs hide per-question forensics results, finished runs show them |
-| Wire hardening | `test_ranked_protocol_errors.py`, `test_review_hardening.py` | Check order (box → schema → signature → scenario → seq); typed/range-bounded/nesting-capped bundles; answer-key redaction on raw bodies; disabled admin surface |
+| Wire hardening | `test_ranked_protocol_errors.py`, `test_review_hardening.py` | Check order (box → schema → signature → scenario → seq); typed/range-bounded/nesting-capped bundles; answer-key redaction on raw bodies |
+| Admin API authorization | `test_admin_endpoints.py`, `test_review_hardening.py` | Missing, wrong, and non-ASCII tokens; disabled admin endpoints; invalid token TTLs |
 | Scoring and rubric | `test_evaluator.py`, `test_sla.py`, `test_rubric_codec.py`, `test_store.py`, `test_canon.py`, `test_schema.py` | Point-in-time evaluation, category sums, outage-cap drain, per-version rubrics, deterministic tie-breaks, receipt clock |
 | Adversary | `test_adversary_actions.py`, `test_adversary_oracle.py`, `test_ranked_adversary.py` | Closed action vocabulary, per-event deterministic seeding, in-window fire, at-most-once across resends/restarts, SLA outage floor |
 | Engine resilience | `test_ranked_resilience.py`, `test_ranked_loopback.py` | Scores/seq/T0 survive restart; verify-gate 503 backpressure and retry convergence; token-enroll race has exactly one winner |

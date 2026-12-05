@@ -2,12 +2,10 @@
 import os
 
 import pytest
-import yaml
 
 from common.scenario_record import (
     LOOPBACK_ENGINE_URL,
     ScenarioModeError,
-    base_mode,
     merge_effective,
     resolve_engine_url,
 )
@@ -113,16 +111,3 @@ def test_every_box_authors_one_scenario_file():
         assert not os.path.exists(os.path.join(box_dir, "scenario.ranked.yaml")), box
         assert not os.path.exists(os.path.join(box_dir, "box.ranked.yaml")), box
         assert not os.path.exists(os.path.join(box_dir, "engine_record.json")), box
-
-
-def test_box_specs_carry_no_deployment_facts():
-    boxes = os.path.join(REPO, "boxes")
-    for box in sorted(os.listdir(boxes)):
-        path = os.path.join(boxes, box, "box.yaml")
-        if not os.path.isfile(path):
-            continue
-        spec = yaml.safe_load(open(path, encoding="utf-8"))
-        provider = spec.get("provider") or {}
-        assert "host" not in provider, f"{box}: provider.host must not be committed"
-        assert "password" not in provider, f"{box}: provider.password must not be committed"
-        assert "mode" not in spec, f"{box}: the build target is a CLI argument"

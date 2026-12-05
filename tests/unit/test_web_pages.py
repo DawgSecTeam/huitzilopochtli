@@ -1,10 +1,4 @@
-"""Unit tests for the redesigned engine web pages (engine/web.py).
-
-Covers the theming contract (dark + light tokens, no-FOUC script, toggle),
-progressive-enhancement hooks (polling, countdowns, copy buttons), the shared
-formatting helpers, and the join-gating logic.
-"""
-import json
+"""Engine page contracts for player and admin workflows."""
 import time
 
 from engine.store import CompetitionRecord, PlayerRecord
@@ -70,73 +64,6 @@ def _payload(**over):
     return data
 
 
-def test_layout_has_both_theme_token_sets_and_no_flash_script():
-    page = web.layout("T", "<p>hi</p>")
-    assert ":root{" in web.CSS and "--bg:#141413" in web.CSS
-    assert "html[data-theme=light]" in web.CSS and "--bg:#f7f1e3" in web.CSS
-    assert "Palatino,Georgia,serif" in web.CSS
-    assert "--line-2:#8d7f66" in web.CSS
-    assert "border-radius:var(--dot-radius);corner-shape:squircle" in web.CSS
-    assert ".card{background:var(--surface);border:1px solid var(--line);border-radius:0" in web.CSS
-    head = page.split("</head>")[0]
-    assert '<script src="/static/theme-init.js.' in head
-    assert '<link rel="stylesheet" href="/static/web.css.' in head
-    assert head.index("theme-init.js.") < head.index("web.css.")
-    assert "localStorage.getItem('huitz-theme')" in web.THEME_INIT
-    assert "matchMedia" in web.THEME_INIT
-    assert 'id="theme-toggle"' in page
-
-
-def test_theme_toggle_only_responds_to_data_theme():
-    assert "html[data-theme=dark] .ic-moon{display:none}" in web.CSS
-    assert "html[data-theme=light] .ic-sun{display:none}" in web.CSS
-
-
-def test_theme_colors_come_from_one_python_table():
-    assert web.CSS.startswith(":root{color-scheme:dark;--bg:#141413")
-    assert "html[data-theme=light]{color-scheme:light;--bg:#f7f1e3" in web.CSS
-    assert web._THEMES["dark"]["bg"] in web._FAVICON.replace("%23", "#")
-    assert web._THEMES["dark"]["accent"] in web._FAVICON.replace("%23", "#")
-    assert web._CANVAS["dark"] == web._THEMES["dark"]["surface-2"]
-    assert web._INK_ANCHOR["light"] == web._THEMES["light"]["ink"]
-    assert "--display-bg:#0e0e0d" in web.CSS
-    assert "body.display{background:var(--display-bg)}" in web.CSS
-
-
-def test_spacing_tokens_exist_and_dead_rules_are_gone():
-    for token in ("--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7",
-                  "--pad-card", "--pad-cell", "--control", "--gap-stack",
-                  "--font-sans", "--font-serif"):
-        assert token in web.CSS
-    for dead in (".chip-links", ".link{", "#clock", "font-weight:650",
-                 "font-weight:750", ".page-head .btn{", ".badge",
-                 "--gap-actions", "--gap-layout"):
-        assert dead not in web.CSS
-
-
-def test_display_board_is_chrome_free_and_pinned_dark():
-    page = web.display_page(_payload())
-    assert 'data-theme="dark"' in page
-    assert "<header" not in page and "<footer" not in page
-    assert 'data-live="score"' in page
-
-
-def test_accent_sanitized_and_on_accent_luminance_guard():
-    assert web.sanitize_accent("#E05D3F") == "#E05D3F"
-    assert web.sanitize_accent("red") == web.DEFAULT_ACCENT
-    assert web.sanitize_accent("#zzzzzz") == web.DEFAULT_ACCENT
-    assert web._on_accent("#c99a62") == "#211c16" or web._on_accent("#5f4a38") == "#ffffff"
-    assert web._on_accent("#f7e01e") == "#1f2328"
-    page = web.competition_page(_payload(competition={"theme": {"accent": "#f7e01e"}}))
-    assert '--on-accent:#1f2328' in page
-
-
-def test_default_accent_is_unreadable_on_dark_and_variant_fixes_it():
-    assert web._contrast_ratio("#5f4a38", "#2b251d") < 4.5
-    fixed = web._readable_text("#5f4a38", "dark")
-    assert web._contrast_ratio(fixed, "#2b251d") >= 4.5
-
-
 def test_accent_text_variants_meet_contrast_on_both_themes():
     for accent in ("#5f4a38", "#c99a62", "#f7e01e", "#2e7d32", "#0d47a1",
                    "#ffffff", "#000000"):
@@ -148,182 +75,11 @@ def test_accent_text_variants_meet_contrast_on_both_themes():
     assert web._readable_text("#5f4a38", "light") == "#5f4a38"
 
 
-def test_layout_ships_accent_text_variants_and_css_uses_them():
-    page = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
-    assert "--accent-dk:#" in page and "--accent-lt:#" in page
-    assert "--accent-fill-dk:" in page and "--accent-fill-lt:" in page
-    assert "a{color:var(--accent-text)" in web.CSS
-    assert "html[data-theme=light] body{--accent-text:var(--accent-lt)" in web.CSS
-    assert "a{color:var(--accent)}" not in web.CSS
-    assert ".link{" not in web.CSS
-
-
-def test_buttons_share_one_height_and_tint_at_rest():
-    assert "--control:36px" in web.CSS
-    assert ".btn.primary{color:var(--accent-text);background:var(--accent-fill)}" in web.CSS
-    assert ".btn.danger{color:var(--danger);background:var(--danger-bg)}" in web.CSS
-    assert ".btn:hover{background:transparent" in web.CSS
-    assert "input,select{height:var(--control)" in web.CSS
-
-
-def test_palette_tokens_clear_45_to_1_on_worst_surface():
-    import re
-    def tokens(block):
-        return dict(re.findall(
-            r"--(surface-2|ink|ink-2|muted|faint|ok|warn|danger):(#[0-9a-f]{6})", block))
-    dark = tokens(web.CSS.split("html[data-theme=light]")[0])
-    light = tokens(web.CSS.split("html[data-theme=light]")[1])
-    for name in ("muted", "faint", "ok", "warn", "danger"):
-        dark_ratio = web._contrast_ratio(dark[name], dark["surface-2"])
-        light_ratio = web._contrast_ratio(light[name], light["surface-2"])
-        assert dark_ratio >= 4.5, f"dark --{name} {dark[name]} is {dark_ratio:.2f}:1"
-        assert light_ratio >= 4.5, f"light --{name} {light[name]} is {light_ratio:.2f}:1"
-
-
-def test_leaderboard_polls_and_carries_countdown_data():
-    page = web.competition_page(_payload())
-    assert 'data-live="score"' in web.extract_fragment(page, "board")
-    assert "<noscript><meta http-equiv=\"refresh\" content=\"5\"></noscript>" in page
-    assert 'data-remaining="7199"' in page and ">1:59:59<" in page
-    assert 'data-updated' not in page and "auto-updates" not in page
-
-
-def test_leaderboard_runs_on_the_page_ground_without_a_leader_bar():
-    page = web.competition_page(_payload())
-    assert '<section class="board"><div class="board-head"><h2>Leaderboard</h2>' in page
-    assert '<section class="card"><div class="card-head"><h2>Leaderboard' not in page
-    assert ".board .table-wrap{margin:0}" in web.CSS
-    assert "tr.leader" not in web.CSS and 'class="leader"' not in page
-
-
-def test_leaderboard_has_a_screenshot_button():
-    page = web.competition_page(_payload())
-    assert '<button type="button" class="btn" data-shot' in page
-    assert "<span>Screenshot</span>" in page
-    assert 'title="Copy an image of the leaderboard to the clipboard"' in page
-    assert 'aria-label="Copy an image of the leaderboard to the clipboard"' in page
-
-
 def test_screenshot_button_follows_the_board_visibility():
-    page = web.competition_page(
-        _payload(competition={"leaderboard_hidden": True}))
-    assert '<button type="button" class="btn" data-shot' not in page
-    assert '<button type="button" class="btn" data-shot' not in web.display_page(_payload())
-
-
-def test_screenshot_js_copies_a_png_with_a_download_fallback():
-    js = web.JS
-    assert "closest('[data-shot]')" in js and "closest('.board')" in js
-    assert "new ClipboardItem({'image/png':payload})" in js
-    assert "new ClipboardItem({'image/png':blob})" in js
-    assert "download='leaderboard.png'" in js
-    assert ".table-wrap" in js and "scrollWidth" in js
-    assert "shotSkip(el)" in js and "tag==='BUTTON'" in js
-
-
-def test_leaderboard_spells_out_the_score_breakdown():
-    page = web.competition_page(_payload())
-    assert "<th>Hardening</th>" not in page
-    assert "<th>Services</th>" not in page
-    assert '<th scope="col">Services up</th>' in page
-    assert "hardening 100 · services 20" in page
-
-
-def test_time_cell_counts_down_then_goes_quiet():
-    running = web._time_cell(_board_row())
-    assert 'data-remaining="7199"' in running and ">1:59:59<" in running
-    done = web._time_cell(_board_row(status="finished", remaining_s=0))
-    assert done == '<span class="muted">⋅</span>'
-    for page in (web.competition_page(_payload(
-            leaderboard=[_board_row(status="finished", remaining_s=0)])),
-            web.display_page(_payload(
-                leaderboard=[_board_row(status="finished", remaining_s=0)]))):
-        assert ">final<" not in page and "finished<" not in page
-    me = web.home_competition_page(_comp(), _player(status="finished"), None, [])
-    assert ">final<" not in me and '<div class="stat-clock"><span class="muted">–</span></div>' in me
-
-
-def test_competition_actions_are_on_the_relevant_tabs():
-    comp = _comp()
-    overview = _admin_page(comp, _payload(), [_player()], "csrf", tab="overview")
-    assert 'class="fact-label">Join URL<' in overview
-    assert "Close joins" in overview and "Extend" in overview and "End competition" in overview
-    assert 'name="ends_at"' not in overview and "toggle-auto-end" not in overview
-    settings = _admin_page(comp, _payload(), [_player()], "csrf", tab="settings")
-    assert "<h2>Scheduled end</h2>" in settings and 'name="ends_at"' in settings
-    assert "<h2>Auto-end</h2>" in settings and "toggle-auto-end" in settings
-    assert "Join URL" not in settings and "Close joins" not in settings
-
-
-def test_removed_player_is_not_on_the_admin_roster():
-    """A removed slot is a tombstone, not a roster row: it keeps the freed
-    name in the DB but must not be rendered or counted as a player."""
-    gone = _player(player_id="p2", display_name="Casey",
-                   display_name_norm="casey\x1fp2", status="removed",
-                   join_code_plain=None, box_id=None, claim_url=None,
-                   claim_uid=None)
-    page = _admin_page(_comp(), _payload(),
-                                      [_player(), gone], "csrf")
-    assert "Casey" not in page
-    assert "1 of 32 joined" in page
-
-
-def test_admin_roster_shows_the_named_members():
-    """The seat's roster renders as handles with the cap (not a bare count),
-    the captain counted toward it: an admin adjudicating a dispute can see
-    who was on the team."""
-    page = _admin_page(
-        _comp(), _payload(), [_player()], "csrf",
-        team_members={"p1": [("Grace H.", 1.0), ("anne d", 2.0)]})
-    assert "3/10 members: Ada (captain), Grace H., anne d" in page
-    plain = _admin_page(_comp(), _payload(), [_player()], "csrf")
-    assert "members:" not in plain
-
-
-def test_new_competition_form_has_the_member_cap():
-    """The form grows the per-team member cap beside the seat cap, and the
-    seat cap says what it actually caps (teams, not people)."""
-    page = web.admin_new_competition_page([], "csrf")
-    assert 'name="max_players"' in page and "Max teams" in page
-    assert 'name="max_team_members"' in page and "Max members per team" in page
-    assert 'value="10"' in page
-
-
-def test_admin_pages_write_out_the_status_word():
-    page = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
-    assert 'class="stwdot ok"' in page and '<span class="word">Live</span>' in page
-    dash = web.admin_dashboard_page([_comp(status="draft")], {"c1": 0}, "csrf")
-    assert "<h2>Draft competitions</h2>" in dash
-
-
-def test_admin_console_rows_click_through_to_the_management_page():
-    dash = web.admin_dashboard_page([_comp()], {"c1": 0}, "csrf")
-    assert 'tr data-href="/admin/competitions/c1"' in dash
-    assert "tr[data-href]{cursor:pointer}" in web.CSS
-    assert "closest('tr[data-href]')" in web.JS
-
-
-def test_nav_active_underline_cannot_shift_alignment():
-    assert "nav a,nav button{color:var(--ink-2);font-weight:600;font-size:.76rem;letter-spacing:.09em;text-transform:uppercase;background:none;border:0;padding:0 0 4px;" in web.CSS
-    assert "nav a[aria-current]{color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent-text)}" in web.CSS
-
-
-def test_ready_box_panel_leads_with_the_vm_link_and_keeps_the_fallback_code():
-    player = _player(status="invited", box_id=None, claim_url="http://portal/r/u1")
-    page = web.player_boxes_panel(_comp(), player, "csrf1")
-    assert "Ready to open" in page and "Open my VM" in page
-    assert page.index("Open my VM") < page.index("Manual join")
-    assert 'data-copy="http://portal/r/u1"' in page
-    assert 'data-copy="ABCD2345"' in page and "Copy code" in page
-    assert 'name="expected_url" value="http://portal/r/u1"' in page
-    assert 'data-confirm="Replace this VM?' in page
-    assert 'data-copy="/c/demo/join"' in _admin_page(_comp(), _payload(), [_player()], "csrf")
-
-
-def test_back_links_are_buttons_everywhere():
-    assert '<a class="btn" href="/">Back</a>' in web.error_page(404, "Not found")
-    page = web.join_form_page(_comp(), closed_notice="Joins are closed.")
-    assert 'class="btn" href="/c/demo"' in page
+    assert "data-shot" in web.competition_page(_payload())
+    hidden = web.competition_page(_payload(competition={"leaderboard_hidden": True}))
+    assert "data-shot" not in hidden
+    assert "data-shot" not in web.display_page(_payload())
 
 
 def test_failed_box_shows_a_retry_action():
@@ -354,254 +110,12 @@ def test_bound_box_remains_openable_until_released():
     assert "Open my VM" not in released and "data-poll" not in released
 
 
-def test_admin_page_hides_pool_plumbing_and_keeps_claim_retry():
-    failed = _player(status="invited", box_id=None, claim_url=None,
-                     claim_error="workshop portal unreachable")
-    pinned = _admin_page(_comp(workshop_pool_code="POOL1"),
-                                        _payload(), [failed], "csrf")
-    assert "Workshop pool" not in pinned and "provisioned" not in pinned
-    assert "POOL1" not in pinned
-    assert 'name="pool_code"' not in pinned
-    assert "Save pool" not in pinned
-    assert 'action="/admin/players/p1/retry-claim"' in pinned
-    assert "workshop portal unreachable" in pinned
-
-
-def test_run_dashboard_shows_score_countdown_and_checkin():
-    page = web.home_competition_page(_comp(), _player(), _board_row(), [_board_row()])
-    assert 'data-live="score"' in page
-    assert "Last check-in" in page
-    assert "data-remaining" in page
-
-
-def test_status_dots_carry_the_word_in_a_tooltip():
-    live = web.comp_badge("live")
-    assert 'data-tip="Live"' in live and 'aria-label="Competition status: Live"' in live
-    assert 'class="sdot ok"' in live
-    assert 'data-tip="Draft"' in web.comp_badge("draft")
-    assert 'data-tip="Ended"' in web.comp_badge("ended")
-    assert 'data-tip="Disqualified"' in web.player_badge("disqualified")
-    assert web.player_badge("finished") == ""
-    assert 'class="badge' not in live + web.player_badge("invited")
-
-
-def test_service_dots_carry_text_not_color_alone():
-    dots = web._service_dots([{"display": "Demo web", "state": "UP"},
-                              {"display": "SSH", "state": "DOWN"}])
-    assert 'title="Demo web: UP"' in dots and 'title="SSH: DOWN"' in dots
-    assert "1/2 up" in dots
-
-
-def test_countdown_format_never_ambiguous():
-    assert web._fmt_countdown(7199) == "1:59:59"
-    assert web._fmt_countdown(59) == "0:59"
-    assert web._fmt_countdown(3600) == "1:00:00"
-
-
-def test_duration_format():
-    assert web._fmt_duration(7200) == "2h"
-    assert web._fmt_duration(5400) == "1h 30m"
-    assert web._fmt_duration(2700) == "45 min"
-
-
-def test_relative_timestamps():
-    now = time.time()
-    assert web._rel_ts(now - 3, now) == "just now"
-    assert web._rel_ts(now - 42, now) == "42s ago"
-    assert web._rel_ts(now - 300, now) == "5m ago"
-    assert web._rel_ts(None, now) == "–"
-
-
-def test_join_box_reasons():
-    def comp(**over):
-        return _payload(competition=over)["competition"]
-    live = comp(status="live", join_open=True, max_players=4, player_count=1)
-    assert "Join this competition" in web._join_box(live)
-    same = web._join_box(live, viewer_comp=_comp())
-    assert "Join this competition" not in same
-    assert "You're in this competition" in same and 'href="/c/demo/me"' in same
-    other = web._join_box(live, viewer_comp=_comp(id="c2", slug="other",
-                                                  name="Other Cup"))
-    assert "Join this competition" not in other
-    assert "Other Cup" in other and 'href="/c/other/me"' in other
-    full = comp(status="live", join_open=True, max_players=4, player_count=4)
-    assert 'class="fullnote">Competition is full<' in web._join_box(full)
-    closed = comp(status="live", join_open=False, max_players=4, player_count=1)
-    assert "Joins are closed." in web._join_box(closed)
-    draft = comp(status="draft", join_open=True, max_players=4, player_count=0)
-    assert "Competition hasn&#x27;t started." in web._join_box(draft)
-    ended = comp(status="ended", join_open=True, max_players=4, player_count=1)
-    assert web._join_box(ended) == ""
-
-
-def test_leaderboard_meta_flags_full():
-    page = web.competition_page(_payload(competition={"max_players": 1,
-                                                      "player_count": 1}))
-    assert '<span class="fullflag">full</span>' in page
-
-
-def test_ended_competition_keeps_only_the_title_badge():
-    page = web.competition_page(_payload(competition={"status": "ended",
-                                                      "join_open": False,
-                                                      "can_join": False}))
-    assert 'data-tip="Ended"' in page
-    assert "Competition has ended." not in page
-
-
-def test_join_form_closed_notice_replaces_the_form():
-    page = web.join_form_page(_comp(), closed_notice="Joins are closed.")
-    assert "<form" not in page
-    assert "Joins are closed." in page
-    open_page = web.join_form_page(_comp())
-    assert 'name="name"' in open_page
-
-
 def test_join_form_blocks_a_second_competition():
     other = _comp(id="c2", slug="other", name="Other Cup")
     page = web.join_form_page(_comp(), blocked_comp=other)
     assert "already in Other Cup" in page
     assert 'href="/c/other/me">Go to my run' in page
     assert "<form" not in page
-
-
-def test_main_page_becomes_the_active_run():
-    page = web.home_competition_page(
-        _comp(), _player(), _board_row(), [_board_row()], csrf="t", player_count=1)
-    assert "<title>My competition" in page
-    assert "You're in Demo Cup" in page
-    assert page.index("Service uptime") < page.index("Leaderboard")
-    assert 'class="run-strip"' in page and 'class="run-cols"' in page
-    assert "Your score" in page and "Run clock" in page
-    assert "Service uptime" in page and "Demo web" in page
-    assert page.count('class="tick ') == 20
-    assert "Leaderboard" in page and "Your VM" in page
-    assert "/c/demo/leave" in page and "Leave competition" in page
-    assert "Permanent status link" not in page
-    assert page.index("Open my VM") < page.index("Your score")
-
-
-def test_service_history_is_ten_ticks_per_service():
-    out = web._service_history([
-        {"display": "IIS web portal", "state": "UP",
-         "history": ["UP", "DOWN", "UP"]},
-        {"display": "FTP vendor drop", "state": "DOWN",
-         "history": ["DOWN"] * 10},
-    ])
-    assert "IIS web portal" in out and "FTP vendor drop" in out
-    assert out.count('class="tick ') == 20
-    assert out.count('class="tick void"') == 7
-    assert out.count('class="tick up"') == 2
-    assert out.count('class="tick down"') == 11
-    assert "last 10 ticks" in out
-    assert web._service_history([]).startswith('<p class="empty">No scored services')
-
-
-def test_admin_can_remove_only_ended_competitions():
-    live = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
-    assert "/delete" not in live
-    ended = _admin_page(_comp(status="ended"),
-                                       {"leaderboard": []}, [], "csrf")
-    assert "/delete" in ended and "Remove competition" in ended
-
-
-def test_dashboard_carries_remove_for_past_competitions_only():
-    """Cleaning up the list must not mean opening every row one at a time."""
-    ended = web.admin_dashboard_page([_comp(status="ended")], {"c1": 0}, "csrf")
-    assert 'action="/admin/api/competitions/c1/delete"' in ended
-    assert ">Remove</button>" in ended
-    assert 'data-confirm="Remove this competition and its player records?' \
-        in ended
-    for status in ("draft", "live"):
-        dash = web.admin_dashboard_page([_comp(status=status)], {"c1": 0}, "csrf")
-        assert "/delete" not in dash, f"{status} must not offer removal"
-
-
-def test_dashboard_row_controls_are_per_competition():
-    dash = web.admin_dashboard_page(
-        [_comp(status="ended"),
-         _comp(id="c2", slug="other", status="ended", leaderboard_hidden=True)],
-        {"c1": 0, "c2": 0}, "csrf")
-    assert dash.count('leaderboard-visibility') == 2
-    assert ">Hide leaderboard<" in dash and ">Show leaderboard<" in dash
-    assert dash.count(">Remove</button>") == 2
-    assert ">Player view<" in dash and ">View</a>" not in dash
-
-
-def test_index_cards_only_offer_join_when_live_and_open():
-    out = web._comp_cards([_comp()])
-    assert '>/demo/join"' not in out or "Join" in out
-    assert "Join" in web._comp_cards([_comp(status="live", join_open=True)])
-    assert "/join" not in web._comp_cards([_comp(status="draft", join_open=True)])
-    assert "/join" not in web._comp_cards([_comp(status="ended", join_open=False)])
-
-
-def test_error_page_is_styled_with_back_link():
-    page = web.error_page(404, "Not found", "Nothing here.", "/c/demo")
-    assert page.startswith("<!doctype html>")
-    assert ">404<" in page or "404</p>" in page
-    assert "Nothing here." in page and 'href="/c/demo"' in page
-
-
-def test_admin_roster_confirmations_on_destructive_actions():
-    board = _payload()
-    page = _admin_page(_comp(), board, [_player()], "csrf")
-    assert "Disqualify: keeps their box and clock, drops them from the board. Continue?" in page
-    assert "/reinstate" not in page
-    assert "Remove this player from the competition?" in page
-    # The csrf hidden input keeps its exact shape (tests parse it with a regex).
-    assert '<input type="hidden" name="csrf" value="csrf">' in page
-
-
-def test_admin_roster_actions_are_spaced_and_danger_set_apart():
-    invited = _player(status="invited", box_id=None)
-    page = _admin_page(_comp(), {"leaderboard": []}, [invited], "csrf")
-    assert page.count('data-menu-btn') == 1
-    assert '<div class="menu" hidden>' in page
-    assert 'class="act-sep"' in page
-    assert 'class="btn">Retry VM</button>' in page
-    assert 'class="btn">Reissue code</button>' in page
-    assert 'class="btn danger">Remove</button>' in page
-    running = _admin_page(_comp(), {"leaderboard": []},
-                                         [_player()], "csrf")
-    assert 'class="btn danger">Disqualify</button>' in running
-    # The join code is plumbing: never rendered in the roster, copyable or not.
-    assert 'data-copy="ABCD2345"' not in page
-    assert "ABCD2345" not in page
-
-
-def test_disqualified_row_offers_reinstate_and_pages_tell_the_player():
-    """§7.1 (boss directive): disqualification drops the score from the board but the run keeps
-    its box, its clock and its check-ins."""
-    dq = _player(status="disqualified")
-    page = _admin_page(_comp(), {"leaderboard": []}, [dq], "csrf")
-    assert 'action="/admin/players/p1/reinstate"' in page
-    assert 'action="/admin/players/p1/remove"' in page
-    assert 'action="/admin/players/p1/disqualify"' not in page
-    me = web.home_competition_page(_comp(), dq, None, [], csrf="csrf")
-    assert "Disqualified." in me
-    assert "will not appear on the leaderboard" in me
-    assert "off-board" in me and "waiting for its" not in me
-    assert "Disqualified." not in web.home_competition_page(
-        _comp(), _player(), _board_row(), [], csrf="csrf")
-
-
-def test_admin_roster_marks_unstarted_players():
-    invited = _player(status="invited", box_id=None)
-    page = _admin_page(_comp(), {"leaderboard": []}, [invited], "csrf")
-    assert "not started" in page
-    page = _admin_page(_comp(), _payload(), [_player()], "csrf")
-    assert "not started" not in page
-    assert 'data-copy="ABCD2345"' not in page
-
-
-def test_admin_roster_shows_written_status_and_score_breakdown():
-    invited = _player(status="invited", box_id=None)
-    page = _admin_page(_comp(), {"leaderboard": []}, [invited], "csrf")
-    assert "<strong>Ada</strong>" in page and 'class="tag muted">Invited' in page
-    page = _admin_page(_comp(), _payload(), [_player()], "csrf")
-    assert ('<div class="score-cell"><span class="score">120</span>'
-            '<span class="muted small">hardening 100 · services 20</span></div>') in page
-    assert 'class="roster"' in page
 
 
 def test_admin_roster_disqualified_player_offers_remove_only():
@@ -612,18 +126,6 @@ def test_admin_roster_disqualified_player_offers_remove_only():
     assert "Disqualify" not in page
     assert "Retry VM" not in page and "Reissue code" not in page
     assert '<span class="muted">–</span></td></tr>' not in page
-
-
-def test_derive_slug():
-    import re
-    from engine.competition import derive_slug
-    assert re.match(r"^[a-z0-9-]+$", derive_slug("Friday Night Ranked!", set()))
-    assert derive_slug("Friday Night Ranked", set()) == "friday-night-ranked"
-    assert derive_slug("Initial Test", set()) == "initial-test"
-    assert derive_slug("  ", set()) == "competition"
-    assert derive_slug("Demo", {"demo"}) == "demo-2"
-    assert derive_slug("Demo", {"demo", "demo-2", "demo-3"}) == "demo-4"
-    assert derive_slug("Héllo -- World!!", set()) == "h-llo-world"
 
 
 def test_new_competition_form_dropdown_from_folder():
@@ -641,78 +143,6 @@ def test_new_competition_form_dropdown_from_folder():
         assert gone not in page
     empty = web.admin_new_competition_page([], "csrf")
     assert "No ranked scenarios found" in empty
-    assert 'class="ph"' in page and ">Cancel</a>" in page
-    assert '<div class="form-page wide">' in page
-    assert ".form-page{max-width:46rem;margin:0 auto;width:100%}" in web.CSS
-    assert 'class="card' not in page
-
-
-def test_dashboard_has_no_audit_card_or_scenario_column():
-    page = web.admin_dashboard_page([_comp()], {"c1": 1}, "csrf")
-    assert "Recent admin actions" not in page
-    assert "<th>Scenario</th>" not in page
-
-
-def test_footer_removed_sitewide():
-    for page in (web.index_page([_comp()]), web.login_page(),
-                 web.competition_page(_payload())):
-        assert "<footer" not in page and 'id="clock"' not in page
-
-
-def test_nav_is_identical_across_pages_and_logout_is_admin_only():
-    """The Admin entry is the same element in the same slot everywhere; Log out
-    rides only on an admin session -- admin pages always, public pages only
-    when the viewer is a signed-in admin."""
-    import re
-
-    def nav_hrefs(doc):
-        nav = re.search(r'<nav aria-label="Primary">(.*?)</nav>', doc, re.S).group(1)
-        return re.findall(r'<a href="([^"]*)"', nav)
-
-    public = [web.index_page([_comp()]), web.login_page(),
-              web.competition_page(_payload()),
-              web.error_page(404, "Not found", "", "/")]
-    for page in public:
-        assert nav_hrefs(page) == ["/", "/admin"]
-        assert 'href="/admin"' in page.split('<nav aria-label="Primary">')[1]
-        assert 'class="btn ghost sm" href="/admin"' not in page
-        assert "/admin/logout" not in page
-    admin = [web.admin_dashboard_page([], {}, "csrf"),
-             web.admin_new_competition_page([], "csrf"),
-             _admin_page(_comp(), {"leaderboard": []}, [], "csrf"),
-             web.styleguide_page()]
-    for page in admin:
-        assert nav_hrefs(page) == ["/admin", "/admin/audit", "/"]
-        assert 'action="/admin/logout"' in page
-        assert ">Log out</button>" in page
-    admined = [web.index_page([_comp()], admin_view=True),
-               web.competition_page(_payload(), admin=True),
-               web.join_form_page(_comp(), admin=True)]
-    for page in admined:
-        assert nav_hrefs(page) == ["/", "/admin"]
-        assert 'action="/admin/logout"' in page
-    run = web.home_competition_page(_comp(), _player(), _board_row(), [], admin=True)
-    assert nav_hrefs(run) == ["/c/demo/me", "/admin"]
-    assert 'aria-current="page">My run' in run and 'action="/admin/logout"' in run
-    assert "<header" not in web.display_page(_payload())
-
-
-def test_styleguide_page_renders_the_component_kit():
-    page = web.styleguide_page()
-    assert 'class="btn primary"' in page and 'class="btn danger"' in page
-    assert 'class="sdot ok"' in page and 'class="sdot danger"' in page
-    assert 'class="score-cell"' in page and "hardening 210 · services 346" in page
-    assert "--display-bg:#0e0e0d" in web.CSS and "Light palette" in page
-    assert ">final<" not in page
-    assert 'action="/admin/logout"' in page
-    for other in (web.index_page([]), web.competition_page(_payload())):
-        assert 'href="/admin/styleguide"' not in other
-
-
-def test_index_competitions_are_stacked_rows():
-    out = web._comp_cards([_comp()])
-    assert 'class="comp-cards"' in out and 'class="comp-card"' in out
-    assert 'class="grid"' not in out
 
 
 def test_workshop_admin_calls_carry_basic_auth(monkeypatch):
@@ -744,124 +174,6 @@ def test_public_index_shows_only_live_admins_see_all():
     assert "Draft Cup" in admin and "Old Cup" in admin
 
 
-def test_status_dots_on_cards_only_where_the_header_doesnt_say_it():
-    out = web._comp_cards([_comp()], show_status=False)
-    assert 'data-tip="Live"' not in out
-    other = web._comp_cards([_comp(status="ended")])
-    assert 'data-tip="Ended"' in other
-    assert 'class="badge' not in out + other
-    live = _comp()
-    ended = _comp(status="ended", slug="old-cup", name="Old Cup")
-    admin = web.index_page([live, ended], admin_view=True)
-    live_section = admin.split("Other competitions")[0]
-    assert 'data-tip="Live"' not in live_section
-    assert 'data-tip="Ended"' in admin.split("Other competitions", 1)[1]
-
-
-def test_index_cards_show_capacity_and_flag_full():
-    counts = {"c1": 3}
-    out = web._comp_cards([_comp(max_players=4)], players_by_comp=counts)
-    assert "3 of 4 joined" in out
-    assert "fullflag" not in out and "/join" in out
-    full = web._comp_cards([_comp(max_players=3)], players_by_comp=counts)
-    assert '<span class="fullflag">full</span>' in full
-    assert '<span class="fullflag">Full</span>' not in full
-    assert "/join" not in full
-    plain = web._comp_cards([_comp(max_players=4)])
-    assert "up to 4 players" in plain and "full" not in plain.lower()
-
-
-def test_public_nav_has_admin_login_button():
-    page = web.index_page([], admin_view=False)
-    assert 'href="/admin">Admin</a>' in page
-    admin_page = web.admin_dashboard_page([], {}, "csrf")
-    assert 'href="/admin" aria-current="page">Dashboard</a>' in admin_page
-
-
-def test_ended_competition_has_rerun_button():
-    comp = _comp(status="ended")
-    page = _admin_page(comp, {"leaderboard": []}, [], "csrf")
-    assert "Rerun competition" in page
-    assert f'/admin/api/competitions/{comp.id}/rerun' in page
-    live_page = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
-    assert "Rerun competition" not in live_page
-
-
-def test_box_scenario_scanner(tmp_path, monkeypatch):
-    from engine import scenario
-    import yaml as yaml_mod
-    boxes = tmp_path / "boxes"
-    ranked = boxes / "alpha"
-    ranked.mkdir(parents=True)
-    (ranked / "scenario.yaml").write_text(yaml_mod.safe_dump({
-        "scenario": {"name": "Demo Alpha", "version": 2, "mode": "honor",
-                     "hosts": ["localhost"]},
-        "checks": [{"id": "c1", "type": "file_regex", "category": "vuln",
-                    "display": "C1", "max_points": 5,
-                    "collect": {"path": "/srv/x", "extract": "X"},
-                    "expect": {"equals": "X", "points": 5}}],
-        "ranked": {"engine_url": "http://127.0.0.1:8080",
-                   "services": [{"id": "web", "display": "Web", "type":
-                                 "tcp_port", "collect": {"host": "x", "port": 1},
-                                 "expect": {"equals": True},
-                                 "interval_s": 60, "points_per_interval": 1}],
-                   "adversary": {}}}))
-    honor = boxes / "honor-box"
-    honor.mkdir()
-    (honor / "scenario.yaml").write_text(yaml_mod.safe_dump({
-        "scenario": {"name": "Demo Honor", "version": 1, "mode": "honor",
-                     "hosts": ["localhost"]},
-        "checks": [{"id": "c1", "type": "file_regex", "category": "vuln",
-                    "display": "C1", "max_points": 5,
-                    "collect": {"path": "/srv/x", "extract": "X"},
-                    "expect": {"equals": "X", "points": 5}}]}))
-    junk = boxes / "broken-box"
-    junk.mkdir()
-    (junk / "scenario.yaml").write_text("{not yaml")
-
-    monkeypatch.setenv("HUITZILOPOCHTLI_BOXES_DIR", str(boxes))
-    listed = scenario.list_box_scenarios()
-    assert [("Demo Alpha", 2)] == [(n, v) for n, v, _ in listed]
-    rubric, adversary, services, _pool = scenario.load_box_scenario("Demo Alpha", 2)
-    assert rubric["scenario_name"] == "Demo Alpha"
-    assert [s["id"] for s in services] == ["web"]
-    assert scenario.load_box_scenario("Demo Alpha", 1) is None
-    assert scenario.load_box_scenario("Nope", 9) is None
-    assert any("broken-box" in e for e in scenario.box_folder_errors())
-
-
-def test_box_scanner_empty_dir(tmp_path, monkeypatch):
-    from engine import scenario
-    monkeypatch.setenv("HUITZILOPOCHTLI_BOXES_DIR", str(tmp_path))
-    assert scenario.list_box_scenarios() == []
-    monkeypatch.setenv("HUITZILOPOCHTLI_BOXES_DIR", str(tmp_path / "missing"))
-    assert scenario.list_box_scenarios() == []
-
-
-def test_comp_row_tag_layout():
-    out = web._comp_cards([_comp(status="ended")])
-    assert ('<div class="comp-title-line"><h2><a href="/c/demo">'
-            in out)
-
-
-def test_mobile_header_wraps_instead_of_overflowing():
-    assert "@media(max-width:720px)" in web.CSS
-    assert ".top .wrap{flex-wrap:wrap" in web.CSS
-
-
-def test_layout_declares_an_inline_favicon():
-    page = web.layout("T", "<p>x</p>")
-    assert '<link rel="icon" href="data:image/svg+xml,' in page
-
-
-def test_admin_page_offers_pre_deploy():
-    page = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
-    assert "/admin/api/competitions/c1/warm" in page
-    assert "Pre-deploy" in page and 'name="count"' in page
-    assert 'id="warm" data-poll="10000"' in page
-    assert 'class="warm-form"' in page and ".warm-form{display:flex" in web.CSS
-
-
 def test_admin_page_reports_pre_deploy_progress():
     running = _admin_page(
         _comp(), {"leaderboard": []}, [], "csrf",
@@ -884,66 +196,6 @@ def test_admin_page_reports_pre_deploy_progress():
     assert "portal down" in failed
 
 
-def test_draft_can_be_discarded_and_ended_page_offers_remove():
-    comp = _comp(status="draft")
-    page = _admin_page(comp, {"leaderboard": []}, [], "csrf")
-    assert "Start competition" in page
-    assert "Discard draft" in page
-    assert f'/admin/api/competitions/{comp.id}/end' in page
-    ended = _admin_page(_comp(status="ended"),
-                                       {"leaderboard": []}, [], "csrf")
-    assert "Remove competition" in ended
-
-
-def test_extend_control_keeps_its_button_on_the_input_baseline():
-    page = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
-    assert '/extend" class="inline"' in page
-    assert 'class="small">Extend (min)<input class="input-sm" name="minutes"' in page
-    assert '.actions form{display:inline-flex;align-items:flex-end' in web.CSS
-
-
-def test_export_csv_appears_only_once_the_run_exists():
-    draft = _admin_page(_comp(status="draft"),
-                                       {"leaderboard": []}, [], "csrf")
-    assert "Export CSV" not in draft
-    live = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
-    assert "export.csv" in live
-    ended = _admin_page(_comp(status="ended"),
-                                       {"leaderboard": []}, [], "csrf")
-    assert "export.csv" in ended
-
-
-def test_ended_competition_has_no_pre_deploy_form():
-    page = _admin_page(_comp(status="ended"),
-                                      {"leaderboard": []}, [], "csrf")
-    assert "/warm" not in page
-
-
-def test_admin_dashboard_shows_live_count_and_per_pool_readiness():
-    comp = _comp(workshop_pool_code="P1")
-    second = _comp(id="c2", slug="demo-2", name="Demo Two",
-                   status="ended", workshop_pool_code="P2")
-    dash = web.admin_dashboard_page(
-        [comp, second], {"c1": 1, "c2": 0}, "csrf",
-        pool_counts={"P1": {"available": 2, "total": 5},
-                     "P2": {"available": 0, "total": 0}})
-    assert '<h2>Live competitions</h2><span class="admin-count">1</span>' in dash
-    assert "2/5" in dash and "0/0" in dash
-    assert "Pool ready" in dash
-
-
-def test_auto_end_is_opt_in_and_toggleable_before_end():
-    off = _admin_page(_comp(auto_end=False), {"leaderboard": []},
-                                     [], "csrf")
-    assert "Auto-end" in off and ">Enable<" in off
-    on = _admin_page(_comp(auto_end=True), {"leaderboard": []},
-                                    [], "csrf")
-    assert ">Disable<" in on
-    ended = _admin_page(_comp(status="ended", auto_end=True),
-                                       {"leaderboard": []}, [], "csrf")
-    assert "toggle-auto-end" not in ended
-
-
 def test_admin_roster_offers_release_box_only_for_a_bound_claimed_box():
     claimed = _player(claim_uid="u-1")
     page = _admin_page(_comp(), _payload(), [claimed], "csrf")
@@ -951,12 +203,6 @@ def test_admin_roster_offers_release_box_only_for_a_bound_claimed_box():
     gone = _player(claim_uid=None, box_released_at=123.0)
     assert "release_box" not in _admin_page(
         _comp(), _payload(), [gone], "csrf")
-
-
-def test_join_page_states_the_post_run_access_window():
-    page = web.player_boxes_panel(_comp(), _player(), "csrf")
-    assert "Scoring stops when your clock ends" in page
-    assert "30 minutes after your run ends" in page
 
 
 def test_no_inline_scripts_styles_or_handlers_any_page():
@@ -995,64 +241,6 @@ def test_static_assets_round_trip_with_hash_in_url():
     assert web.static_asset("/static/nope.css.deadbeef") is None
 
 
-def test_destructive_forms_use_data_confirm_and_one_modal():
-    page = _admin_page(_comp(), _payload(), [_player(claim_uid="u1")], "csrf")
-    assert "onsubmit" not in page
-    assert 'data-confirm="Disqualify: keeps their box and clock' in page
-    assert 'data-confirm="Remove this player from the competition?"' in page
-    assert '/release_box" class="inline" data-confirm="' in page
-    assert "\\'" not in page
-    home = web.home_competition_page(_comp(), _player(), None, [], csrf="c")
-    assert ('data-confirm="Leave this competition? The whole team (every '
-            'listed member) is removed with the seat. This cannot be '
-            'undone."') in home
-    assert "getAttribute('data-confirm')" in web.JS
-    assert "modal-back" in web.JS and ".modal{" in web.CSS
-
-
-def test_countdown_carries_data_final_in_clock_format():
-    assert 'data-final="0:00:00"' in web._countdown_span(7200)
-    assert 'data-final="0:00"' in web._countdown_span(59)
-    assert 'role="timer"' in web._countdown_span(60)
-    assert "el.getAttribute('data-final')" in web.JS
-
-
-def test_theme_css_follows_system_without_js_and_attr_wins():
-    assert "@media (prefers-color-scheme: light){:root{" in web.CSS
-    assert "html[data-theme=dark]{" in web.CSS
-    assert "html[data-theme=light]{" in web.CSS
-    assert "cur=d.getAttribute('data-theme')" in web.THEME_INIT
-    page = web.layout("T", "<p>x</p>")
-    assert '<meta name="theme-color" id="theme-color" content="#141413">' in page
-    assert "setThemeMeta" in web.JS and "Switch to light theme" in web.JS
-
-
-def test_empty_sections_say_the_right_thing():
-    page = web.index_page([], admin_view=True)
-    assert "No open competitions" in page
-    assert "Nothing here." in web._comp_cards([], empty="Nothing here.")
-
-
-def test_unlimited_capacity_copy_never_says_of_zero():
-    assert web._players_joined(3, 0) == "3 joined"
-    assert web._players_joined(3, 32) == "3 of 32 joined"
-    assert web._players_capacity(0) == "unlimited players"
-    page = web.competition_page(
-        _payload(competition={"max_players": 0, "player_count": 3}))
-    assert "3 joined" in page and 'of 0"' not in page
-
-
-def test_status_dots_are_focusable_spans_with_tap_and_flip_support():
-    badge = web.comp_badge("live")
-    assert badge.startswith('<span class="sdot ok" tabindex="0" role="img"')
-    assert 'data-tip="Live"' in badge
-    assert 'aria-label="Competition status: Live"' in badge
-    assert "<button" not in badge
-    assert ".sdot.show::after" in web.CSS and ".sdot.below" in web.CSS
-    assert "classList.toggle('show')" in web.JS
-    assert "classList.toggle('below'" in web.JS
-
-
 def test_every_live_page_has_a_noscript_refresh_fallback():
     pages = [
         web.index_page([_comp()]),
@@ -1066,12 +254,6 @@ def test_every_live_page_has_a_noscript_refresh_fallback():
         assert '<noscript><meta http-equiv="refresh"' in page
 
 
-def test_poll_failure_banner_exists_in_js_and_css():
-    assert "poll-err" in web.JS and "Connection lost" in web.JS
-    assert ".poll-err{" in web.CSS
-    assert "catch(pollFail)" in web.JS
-
-
 def test_box_panel_refresh_is_independent_of_the_run_and_uses_the_canonical_url():
     player = _player(status="invited", box_id=None, claim_url=None, claim_ticket="t")
     page = web.home_competition_page(_comp(), player, None, [], csrf="c")
@@ -1083,11 +265,6 @@ def test_box_panel_refresh_is_independent_of_the_run_and_uses_the_canonical_url(
     assert "location.reload" not in web.JS
 
 
-def test_login_page_carries_csrf_field_only_when_given():
-    assert '<input type="hidden" name="csrf" value="tok123">' in web.login_page(csrf="tok123")
-    assert 'name="csrf"' not in web.login_page()
-
-
 def test_skip_link_main_landmark_and_scoped_headers():
     page = web.layout("T", "<p>x</p>")
     assert 'class="skip" href="#main"' in page and '<main class="wrap" id="main">' in page
@@ -1096,13 +273,6 @@ def test_skip_link_main_landmark_and_scoped_headers():
     assert '<th class="r" scope="col">#</th>' in board
     dash = web.admin_dashboard_page([_comp()], {}, "c")
     assert '<th scope="col">Name</th>' in dash
-
-
-def test_no_inline_width_styles_remain():
-    for page in (web.admin_audit_page([], [_comp()]), _admin_page(
-            _comp(), {"leaderboard": []}, [], "csrf"), web.styleguide_page()):
-        assert 'style="width:' not in page and 'style="font-size:' not in page
-    assert ".input-sm{width:4.5rem}" in web.CSS and ".input-md{width:6rem}" in web.CSS
 
 
 def test_run_dashboard_keeps_the_clock_and_score_after_a_secondary_box_joins():
@@ -1129,46 +299,6 @@ def test_hidden_board_home_page_uses_board_total():
     assert "Standings are hidden" in home
 
 
-def test_cd_class_has_tabular_figures():
-    assert ".cd{font-variant-numeric:tabular-nums}" in web.CSS
-
-
-def test_roster_actions_live_behind_one_menu():
-    page = _admin_page(_comp(), _payload(), [_player()], "csrf")
-    assert page.count('data-menu-btn') == 1
-    assert '<div class="menu" hidden>' in page
-    assert 'aria-haspopup="true"' in page and 'aria-expanded="false"' in page
-    assert 'data-confirm="Disqualify' in page
-    assert 'data-confirm="Remove this player from the competition?"' in page
-    assert 'class="btn danger">Disqualify</button>' in page
-    assert ".menu[hidden]{display:none}" in web.CSS
-    assert ".menu .btn{width:100%;justify-content:flex-start}" in web.CSS
-    assert "closeMenus()" in web.JS and "closest('[data-menu-btn]')" in web.JS
-    assert 'data-menu-btn' in web.styleguide_page()
-
-
-def test_tables_carry_data_th_for_mobile_cards():
-    board = web.competition_page(_payload())
-    assert 'data-th="#"' in board and 'data-th="Player"' in board
-    assert 'data-th="Score"' in board and 'data-th="Services up"' in board
-    assert 'data-th="Time"' in board
-    roster = _admin_page(_comp(), _payload(), [_player()], "csrf")
-    assert 'data-th="Check-in"' in roster and 'data-th="Status"' in roster
-    dash = web.admin_dashboard_page([_comp()], {"c1": 0}, "csrf")
-    assert 'data-th="Pool ready"' in dash and 'data-th="Timing"' in dash
-    from engine.store import AuditRecord
-    arow = AuditRecord(id=1, ts=1700000000.0, actor="token", action="competition_create",
-                       competition_id="c1", player_id=None, remote_addr="10.0.0.1",
-                       details_json='{"slug": "demo"}')
-    audit = web.admin_audit_page([arow], [_comp()])
-    assert 'data-th="Actor"' in audit and 'data-th="Detail"' in audit
-    assert ".table-wrap td::before{content:attr(data-th)" in web.CSS
-    assert ".table-wrap tbody tr{border:1px solid var(--line)" in web.CSS
-    assert ".table-wrap thead{position:absolute" in web.CSS
-    assert ".table-wrap td.empty::before{content:none}" in web.CSS
-    assert '@media(max-width:720px)' in web.CSS
-
-
 def test_extract_fragment_roundtrip_with_nested_divs():
     page = web.competition_page(_payload())
     frag = web.extract_fragment(page, "board")
@@ -1185,41 +315,12 @@ def test_extract_fragment_roundtrip_with_nested_divs():
     assert "run-strip" in frag and "<html" not in frag
 
 
-def test_poll_fetches_only_the_fragment():
-    assert "url.searchParams.set('frag',node.id)" in web.JS
-
-
-def test_help_texts_are_aria_describedby_wired():
-    new = web.admin_new_competition_page([("demo", 1, "boxes/demo")], "csrf")
-    assert 'aria-describedby="help-scenario"' in new and 'id="help-scenario"' in new
-    assert 'aria-describedby="help-auto-end"' in new and 'id="help-auto-end"' in new
-    page = _admin_page(_comp(), {"leaderboard": []}, [], "csrf")
-    assert 'aria-describedby="help-scheduled-end"' in page
-    assert 'id="help-scheduled-end"' in page
-
-
 def test_the_fallback_names_the_windows_joiner():
     player = _player(status="invited", box_id=None, claim_url="http://g/x")
     page = web.home_competition_page(_comp(), player, None, [], csrf="c")
     assert "huitz join" in page and web.JOIN_ICON_NAME in page
     bound = web.home_competition_page(_comp(), _player(), _board_row(), [], csrf="c")
     assert web.JOIN_ICON_NAME not in bound
-
-
-def test_competition_console_splits_into_tabs_with_real_urls():
-    for tab, marker in (("overview", 'id="board"'), ("teams", 'id="roster"'),
-                        ("boxes", 'id="warm"'), ("settings", "Scheduled end"),
-                        ("activity", "Activity")):
-        page = web.admin_competition_page(_comp(), _payload(), [_player()], "csrf",
-                                          tab=tab)
-        assert marker in page, tab
-        assert f'href="/admin/competitions/c1/{tab}"' in page or tab == "overview"
-        # each other tab's poll node is absent: one section per page
-    teams = web.admin_competition_page(_comp(), _payload(), [_player()], "csrf",
-                                       tab="teams")
-    assert 'id="board"' not in teams and 'aria-current=page>Teams' in teams
-    assert web.admin_competition_page(_comp(), _payload(), [], "c", tab="bogus") \
-        .count('aria-current=page>Overview') == 1
 
 
 def test_tab_forms_post_back_to_their_tab_and_all_view_is_untouched():

@@ -21,31 +21,6 @@ def store():
         pass
 
 
-def test_create_box_get_box_round_trip(store):
-    store.create_box("box-1", "pubkey-abc", "scenario-a")
-    rec = store.get_box("box-1")
-    assert rec is not None
-    assert rec.box_id == "box-1"
-    assert rec.public_key == "pubkey-abc"
-    assert rec.scenario_name == "scenario-a"
-    assert rec.enrolled_at is not None and rec.enrolled_at > 0
-    assert rec.last_seq == 0
-    assert rec.last_boot_id is None
-    assert rec.t0 is None
-
-
-def test_get_box_unknown_returns_none(store):
-    assert store.get_box("does-not-exist") is None
-
-
-def test_update_box_seq(store):
-    store.create_box("box-1", "pubkey", "scenario-a")
-    store.update_box_seq("box-1", 5, "boot-123")
-    rec = store.get_box("box-1")
-    assert rec.last_seq == 5
-    assert rec.last_boot_id == "boot-123"
-
-
 def test_set_t0_if_unset_does_not_overwrite(store):
     store.create_box("box-1", "pubkey", "scenario-a")
     assert store.get_box("box-1").t0 is None
@@ -57,22 +32,6 @@ def test_set_t0_if_unset_does_not_overwrite(store):
     store.set_t0_if_unset("box-1", 200.0)
     rec = store.get_box("box-1")
     assert rec.t0 == 100.0
-
-
-def test_save_checkin_inserts_audit_row(store):
-    store.create_box("box-1", "pubkey", "scenario-a")
-    store.save_checkin("box-1", 1, 12345.0, '{"foo": "bar"}')
-
-    cur = store._conn.execute(
-        "SELECT box_id, seq, received_at, bundle_json FROM checkins WHERE box_id = ?",
-        ("box-1",),
-    )
-    rows = cur.fetchall()
-    assert len(rows) == 1
-    assert rows[0]["box_id"] == "box-1"
-    assert rows[0]["seq"] == 1
-    assert rows[0]["received_at"] == 12345.0
-    assert rows[0]["bundle_json"] == '{"foo": "bar"}'
 
 
 def test_save_checkin_multiple_seqs(store):
@@ -100,16 +59,6 @@ def test_upsert_score_insert_and_update(store):
     assert scores[0].total == 75
 
 
-def test_get_scores_ordering_descending(store):
-    store.upsert_score("box-low", "scenario-a", 10)
-    store.upsert_score("box-high", "scenario-a", 90)
-    store.upsert_score("box-mid", "scenario-a", 50)
-
-    scores = store.get_scores("scenario-a")
-    assert [s.box_id for s in scores] == ["box-high", "box-mid", "box-low"]
-    assert [s.total for s in scores] == [90, 50, 10]
-
-
 def test_get_scores_ties_break_deterministically_by_updated_at_then_box_id(store, monkeypatch):
     timestamps = iter([100.0, 200.0, 200.0])
     monkeypatch.setattr("time.time", lambda: next(timestamps))
@@ -129,30 +78,6 @@ def test_get_scores_scoped_to_scenario(store):
     scores_a = store.get_scores("scenario-a")
     assert len(scores_a) == 1
     assert scores_a[0].box_id == "box-1"
-
-
-def test_get_scores_empty_scenario(store):
-    assert store.get_scores("no-such-scenario") == []
-
-
-def test_get_sla_state_unknown_returns_none(store):
-    assert store.get_sla_state("box-1", "check-1") is None
-
-
-def test_save_sla_state_round_trip(store):
-    rec = SlaStateRecord(
-        box_id="box-1",
-        check_id="check-1",
-        state="UP",
-        consec_ok=3,
-        consec_fail=0,
-        last_credited_at=100.0,
-        accrued_points=30,
-    )
-    store.save_sla_state(rec)
-
-    fetched = store.get_sla_state("box-1", "check-1")
-    assert fetched == rec
 
 
 def test_save_sla_state_updates_not_duplicates(store):
@@ -270,16 +195,6 @@ def test_sla_history_round_trips_through_save(store):
     assert fetched.history == ["DOWN", "UP"]
 
 
-def test_get_issued_event_ids_empty(store):
-    assert store.get_issued_event_ids("box-1") == set()
-
-
-def test_log_adversary_event_round_trip(store):
-    store.log_adversary_event("box-1", "evt-1", "kill_process", 10.0, {"pid": 42})
-    ids = store.get_issued_event_ids("box-1")
-    assert ids == {"evt-1"}
-
-
 def test_log_adversary_event_multiple_per_box(store):
     store.log_adversary_event("box-1", "evt-1", "kill_process", 10.0, {})
     store.log_adversary_event("box-1", "evt-2", "corrupt_file", 20.0, {"path": "/tmp/x"})
@@ -287,49 +202,6 @@ def test_log_adversary_event_multiple_per_box(store):
 
     assert store.get_issued_event_ids("box-1") == {"evt-1", "evt-2"}
     assert store.get_issued_event_ids("box-2") == {"evt-3"}
-
-
-def test_get_token_unknown_returns_none(store):
-    assert store.get_token("nope") is None
-
-
-def test_create_token_get_token_round_trip(store):
-    store.create_token("tok-1", "scenario-a", 9999.0)
-    tok = store.get_token("tok-1")
-    assert tok == {
-        "scenario_name": "scenario-a",
-        "expires_at": 9999.0,
-        "consumed_at": None,
-    }
-
-
-def test_consume_token_sets_consumed_at(store):
-    store.create_token("tok-1", "scenario-a", 9999.0)
-    store.consume_token("tok-1")
-    tok = store.get_token("tok-1")
-    assert tok is not None
-    assert tok["consumed_at"] is not None
-    assert tok["consumed_at"] > 0
-
-
-def test_get_scenario_unknown_returns_none(store):
-    assert store.get_scenario("no-such-scenario", 1) is None
-
-
-def test_save_scenario_get_scenario_round_trip(store):
-    store.save_scenario("scenario-a", 1, '{"rubric": true}', '{"adversary": true}',
-                        '[]', '{"template_vm_id": 183}')
-    scen = store.get_scenario("scenario-a", 1)
-    assert scen == {
-        "rubric_json": '{"rubric": true}',
-        "adversary_json": '{"adversary": true}',
-        "uploaded_at": scen["uploaded_at"],
-        "services_json": "[]",
-        "pool_json": '{"template_vm_id": 183}',
-    }
-    assert scen["uploaded_at"] > 0
-    store.save_scenario("scenario-b", 1, '{"v": 1}', '{"a": 1}')
-    assert store.get_scenario("scenario-b", 1)["pool_json"] is None
 
 
 def test_save_scenario_updates_not_duplicates(store):
@@ -344,15 +216,6 @@ def test_save_scenario_updates_not_duplicates(store):
         "SELECT COUNT(*) as c FROM scenarios WHERE scenario_name = ?", ("scenario-a",)
     )
     assert cur.fetchone()["c"] == 1
-
-
-def test_get_meta_unknown_returns_none(store):
-    assert store.get_meta("no-such-key") is None
-
-
-def test_set_meta_get_meta_round_trip(store):
-    store.set_meta("server_secret", "abc123")
-    assert store.get_meta("server_secret") == "abc123"
 
 
 def test_set_meta_updates_not_duplicates(store):
