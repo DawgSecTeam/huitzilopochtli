@@ -277,8 +277,6 @@ def lint_box(spec, seed_dir: str = None, catalog: bool = False,
     errors.extend(_ranked_oracle_gates(spec))
 
     checks = _effective_checks(spec)
-    if not checks:
-        errors.append("scenario has no checks")
 
     advisories = []
     check_ids = [c.get("id") for c in checks if isinstance(c, dict)]

@@ -169,7 +169,8 @@ legend{font-size:1.05rem;margin-bottom:var(--s3)}
 .joinline code{font-size:.82rem}
 .btn.xs{height:24px;padding:0 8px;font-size:10px}
 /* attendee run strip: score, clock, services+VM in one band */
-.run-strip{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(0,1fr);gap:0;border:1px solid var(--line);border-top:3px solid var(--accent);background:var(--surface);margin-top:var(--s4)}
+.run-strip.no-services{--run-columns:repeat(2,minmax(0,1fr))}
+.run-strip{display:grid;grid-template-columns:var(--run-columns,minmax(0,1.1fr) minmax(0,1fr) minmax(0,1fr));gap:0;border:1px solid var(--line);border-top:3px solid var(--accent);background:var(--surface);margin-top:var(--s4)}
 .run-strip>div{padding:var(--s4) var(--s5);border-right:1px solid var(--line);min-width:0;display:flex;flex-direction:column;gap:4px}
 .run-strip>div:last-child{border-right:0}
 .rs-label{display:flex;align-items:center;gap:var(--s2);color:var(--muted);font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.1em}

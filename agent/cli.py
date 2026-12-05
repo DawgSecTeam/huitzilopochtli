@@ -325,35 +325,37 @@ def render_scorecard(snap: dict, sty: Style, sym: Symbols, width: int,
         return "\n".join(agent.term.truncate_ansi(l, width) for l in lines)
 
     total = snap.get("total") or 0
-    pct = int(snap.get("progress_pct") or 0)
+    scoring = snap.get("scoring")
+    has_hardening = scoring is None or "hardening" in scoring
 
     lines.append("  " + sty.color(sty.bold(f"{total} pts"), "accent"))
-    bar_width = min(31, max(9, width - 42))
-    bar = agent.term.progress_bar(pct, bar_width, sym)
-    row = f"  {sty.color(bar, 'accent')} {pct:3d}%"
-    if mode == "honor":
-        counts = (f"{snap.get('vulns_fixed', 0)} of {snap.get('vulns_total', 0)}"
-                  " fixed")
-        row += f"  ·  {counts}"
-        remaining = int(snap.get("remaining") or 0)
-        if remaining:
-            row += f"  ·  {remaining} issue(s) remain"
-    else:
-        row += "  the engine's authoritative score"
-    lines.append(row)
-    # Split the headline so accrual is never mistaken for hardening progress:
-    hard = snap.get("hardening_points")
-    svc = snap.get("service_points")
-    for_pts = snap.get("forensics_points")
-    if mode != "honor" and isinstance(hard, int) and isinstance(svc, int):
-        if isinstance(for_pts, int) and not isinstance(for_pts, bool) and for_pts > 0:
-            lines.append("  " + sty.color(
-                f"{hard} hardening  +  {for_pts} forensics  +  {svc} service uptime",
-                "muted"))
+    if has_hardening and snap.get("vulns_total"):
+        pct = int(snap.get("progress_pct") or 0)
+        bar_width = min(31, max(9, width - 42))
+        bar = agent.term.progress_bar(pct, bar_width, sym)
+        row = f"  {sty.color(bar, 'accent')} {pct:3d}%"
+        if mode == "honor":
+            row += f"  ·  {snap.get('vulns_fixed', 0)} of {snap['vulns_total']} fixed"
+            if snap.get("remaining"):
+                row += f"  ·  {snap['remaining']} issue(s) remain"
         else:
-            lines.append("  " + sty.color(
-                f"{hard} hardening  +  {svc} service uptime", "muted"))
+            row += "  hardening progress"
+        lines.append(row)
     if mode != "honor":
+        lines.append("  " + sty.color("the engine's authoritative score", "muted"))
+        split = []
+        for component, label, key in (
+            ("hardening", "hardening", "hardening_points"),
+            ("forensics", "forensics", "forensics_points"),
+            ("services", "service uptime", "service_points"),
+        ):
+            points = snap.get(key)
+            enabled = (component in scoring if scoring is not None
+                       else component != "forensics" or bool(points))
+            if enabled and isinstance(points, int):
+                split.append(f"{points} {label}")
+        if split:
+            lines.append("  " + sty.color("  +  ".join(split), "muted"))
         bits = []
         rank = snap.get("rank")
         rank_total = snap.get("rank_total")
@@ -379,11 +381,10 @@ def render_scorecard(snap: dict, sty: Style, sym: Symbols, width: int,
                 "muted"))
     lines.append("")
 
-    if mode == "honor":
-        lines.extend(_board_sections(snap, sty, sym, width))
-    else:
-        # Ranked detail: positive-only board + SLA; never a check-level table.
-        lines.extend(_board_sections(snap, sty, sym, width))
+    if has_hardening:
+        lines.extend(_hardening_sections(snap, sty, sym, width))
+    lines.extend(_forensics_section(snap, sty, sym, width))
+    if mode != "honor" and snap.get("sla_status"):
         lines.extend(_sla_section(snap, sty, sym, width))
         lines.append("")
 
@@ -394,9 +395,10 @@ def render_scorecard(snap: dict, sty: Style, sym: Symbols, width: int,
             lines.append("  " + sty.color(
                 f"{sym.up} +{delta} pts since the last grading pass", "ok", 1))
         else:
+            detail = (" — penalty: a scored setting was undone or a new issue introduced"
+                      if has_hardening else " since the last grading pass")
             lines.append("  " + sty.color(
-                f"{sym.down} {delta} pts — penalty: a scored setting was "
-                "undone or a new issue introduced", "bad", 1))
+                f"{sym.down} {delta} pts{detail}", "bad", 1))
 
     stamps = []
     computed_at = snap.get("computed_at")
@@ -419,12 +421,15 @@ def render_scorecard(snap: dict, sty: Style, sym: Symbols, width: int,
         lines.append("")
         lines.append("  " + "  ·  ".join(stamps))
     if hints:
-        lines.append(sty.color(
-            "  try: huitz watch  ·  huitz forensics  ·  huitz grade", "muted"))
+        commands = ["huitz watch"]
+        if snap.get("forensics"):
+            commands.append("huitz forensics")
+        commands.append("huitz grade")
+        lines.append(sty.color("  try: " + "  ·  ".join(commands), "muted"))
     return "\n".join(agent.term.truncate_ansi(l, width) for l in lines)
 
-def _board_sections(snap: dict, sty: Style, sym: Symbols, width: int) -> list:
-    """Honor board: fixed vulns, penalties, forensics (positive-only)."""
+def _hardening_sections(snap: dict, sty: Style, sym: Symbols, width: int) -> list:
+    """Fixed vulnerabilities and incurred penalties."""
     lines = []
 
     fixed = snap.get("fixed") or []
@@ -458,7 +463,10 @@ def _board_sections(snap: dict, sty: Style, sym: Symbols, width: int) -> list:
     else:
         lines.append("      none")
     lines.append("")
+    return lines
 
+def _forensics_section(snap: dict, sty: Style, sym: Symbols, width: int) -> list:
+    lines = []
     forensics = snap.get("forensics") or []
     if forensics:
         earned = int(snap.get("forensics_earned") or 0)
@@ -508,15 +516,10 @@ def _sla_section(snap: dict, sty: Style, sym: Symbols, width: int) -> list:
     if sla:
         lines.append("")
         lines.append("  " + sty.bold("SLA STATUS"))
-        svc = snap.get("service_points")
-        if isinstance(svc, int):
-            lines.append(sty.color(
-                f"  service accrual {svc} pts is uptime, separate from the "
-                f"{snap.get('max_possible', 0)}-pt hardening board", "muted"))
         for s in sla:
             state = str(s.get("state", "?")).upper()
             colored = (sty.color(state, "ok", 1) if state == "UP"
-                       else sty.color(state, "bad", 1))
+                       else sty.color(state, "bad" if state == "DOWN" else "muted"))
             cid = agent.term.ellipsize(str(s.get("check_id", "")), 30, sym)
             line = (f"  {cid:<30}  {colored}  "
                     + f"accrued {s.get('accrued_points', 0)}")

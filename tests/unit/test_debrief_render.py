@@ -44,6 +44,19 @@ def test_pdf_carries_team_name(tmp_path):
     assert name.encode("latin-1") in text
 
 
+def test_pdf_shows_configured_forensics_at_zero_without_other_components(tmp_path):
+    digest = _digest(tmp_path)
+    digest["team"]["score"].update(scoring=["forensics"], hardening_points=0,
+                                   service_points=0, forensics_points=0, total=0)
+    digest["team"]["services"] = []
+    out = tmp_path / "debrief.pdf"
+    render_pdf(digest, out)
+    text = _pdf_text(out.read_bytes())
+    assert b"Forensics points" in text
+    assert b"Check points" not in text
+    assert b"Service uptime" not in text
+
+
 def test_pdf_splits_caught_and_missed(tmp_path):
     digest = _digest(tmp_path)
     checks = digest["team"]["checks"]

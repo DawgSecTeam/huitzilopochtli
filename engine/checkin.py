@@ -16,7 +16,7 @@ from common.matchers import evaluate_matcher
 from common.schema import (
     Bundle, Category, CheckinResponse, CheckResult, CollectorStatus,
     Directive, Rubric, SCHEMA_VERSION, SLA_HISTORY_MAX, ScoreBreakdown,
-    SlaStatus,
+    SlaStatus, scoring_component,
 )
 from common.version import AGENT_VERSION
 from engine import scenario as scenario_mod
@@ -43,15 +43,8 @@ def _forensics_check_ids(rubric: Optional[Rubric]) -> set:
     prefix is author convention, not contract -- discriminate on the matcher tag."""
     if rubric is None:
         return set()
-    out = set()
-    for entry in rubric.entries:
-        matcher = entry.matcher
-        if not isinstance(matcher, dict):
-            continue
-        tag = matcher.get("tag")
-        if tag == "answer_equals" or (tag is None and "answer_equals" in matcher):
-            out.add(entry.check_id)
-    return out
+    return {entry.check_id for entry in rubric.entries
+            if scoring_component(entry.matcher, entry.sla) == "forensics"}
 
 
 def _redact_for_box(score, evidence_by_check_id: dict,

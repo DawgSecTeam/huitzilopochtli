@@ -85,28 +85,31 @@ def _score_section(pdf: FPDF, digest: dict) -> None:
     pdf.cell(0, 8, text=_ascii("How this run went"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.ln(1)
 
-    total = team.get("score", {}).get("total", 0)
-    hardening = team.get("score", {}).get("hardening_points")
-    forensics = team.get("score", {}).get("forensics_points")
-    service = team.get("score", {}).get("service_points")
-    max_total = team.get("score", {}).get("max_total")
+    score = team.get("score", {})
+    scoring = score.get("scoring")
+    max_total = score.get("max_total")
     rank = team.get("rank")
     rank_total = team.get("rank_total")
 
-    rows = [("Final score", _fmt_num(total))]
-    if hardening is not None:
-        rows.append(("Check points", _fmt_num(hardening)))
-    if forensics:
-        rows.append(("Forensics points", _fmt_num(forensics)))
-    if service is not None:
-        rows.append(("Service uptime points", _fmt_num(service)))
+    rows = [("Final score", _fmt_num(score.get("total", 0)))]
+    for component, key, label in (
+        ("hardening", "hardening_points", "Check points"),
+        ("forensics", "forensics_points", "Forensics points"),
+        ("services", "service_points", "Service uptime points"),
+    ):
+        points = score.get(key)
+        enabled = (component in scoring if scoring is not None
+                   else component != "forensics" and points is not None)
+        if enabled or points:
+            rows.append((label, _fmt_num(points)))
     if max_total:
         rows.append(("Best possible on this scenario", _fmt_num(max_total)))
     if rank is not None and rank_total is not None:
         rows.append(("Field position", f"{rank} of {rank_total} teams"))
-    rows.append(("Checks solved",
-                 f"{_solved_count(team.get('checks', []))}"
-                 f" of {len(team.get('checks', []))}"))
+    checks = team.get("checks") or []
+    if checks:
+        label = ("Forensics solved" if scoring == ["forensics"] else "Checks solved")
+        rows.append((label, f"{_solved_count(checks)} of {len(checks)}"))
 
     for label, value in rows:
         pdf.set_font("Helvetica", "", 10)

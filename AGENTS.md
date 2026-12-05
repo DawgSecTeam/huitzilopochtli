@@ -45,9 +45,9 @@ shell running boxbuilder — it otherwise silently falls back to `http://127.0.0
 - **The adversary is a closed allowlist with no network egress.** No scenario
   can author a callback, structurally — there is no code path for one (§2.7, §12).
 - **Ranked competition boxes are a separate lineage.** Honor boxes cannot be
-  converted: a competition box is built from a ranked scenario with scored
-  services and red-team exposure, carries no rubric/token, and is bound to a
-  player by `huitz join` — on a Windows box by its Desktop joiner
+  converted: a competition box is built from a ranked scenario, carries no
+  rubric/token, and is bound to a player by `huitz join` — on a Windows box
+  by its Desktop joiner
   (`packaging/huitz-join-win.pyw`, which imports the same `agent/join.py`;
   there is no `huitz` command and no PATH shim there). Do not add an
   honor→ranked shortcut.

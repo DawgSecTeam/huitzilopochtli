@@ -401,9 +401,9 @@ def test_first_boot_enroll_restart_and_crash_recovery(tmp_path):
         )
 
         report_html = report_path.read_text()
-        assert "data-tabs" in report_html
-        assert "Configuration &amp; forensics" in report_html
-        assert "Service uptime" in report_html
+        assert "Vulnerabilities Fixed" in report_html
+        assert 'data-tabs' not in report_html
+        assert "Scored service uptime" not in report_html
         assert 'class="event-bar"' not in report_html
 
         proc2 = _run_agent(str(config_path))

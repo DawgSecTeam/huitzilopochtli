@@ -59,6 +59,11 @@ def build_snapshot(score, manifest, *, mode: str, agent_version: str,
         "total": None if awaiting_engine else b.total,
         "max_possible": b.max_possible,
         "progress_pct": b.progress_pct,
+        "scoring": [name for name, enabled in (
+            ("hardening", b.has_hardening),
+            ("forensics", b.forensics),
+            ("services", mode == "ranked" and b.services),
+        ) if enabled],
         "fixed": [{"title": v.title, "points": v.points} for v in b.fixed],
         "vulns_fixed": b.vulns_fixed,
         "vulns_total": b.vulns_total,
@@ -123,7 +128,7 @@ def build_snapshot(score, manifest, *, mode: str, agent_version: str,
                 "accrued_points": s.accrued_points,
                 "history": list(getattr(s, "history", None) or []),
             }
-            for s in (score.sla_status or [])
+            for s in b.services
         ]
         snap["rank"] = rank
         snap["rank_total"] = rank_total
@@ -211,6 +216,10 @@ def _validate_snapshot(data: dict, path: str) -> None:
     if data.get("awaiting_engine") is not None and not isinstance(
             data.get("awaiting_engine"), bool):
         bad("awaiting_engine must be a boolean")
+    scoring = data.get("scoring")
+    if scoring is not None and (not isinstance(scoring, list)
+                                or any(not isinstance(s, str) for s in scoring)):
+        bad("scoring must be a list of strings")
 
     def check_list(key, fields):
         rows = data.get(key)

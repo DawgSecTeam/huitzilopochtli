@@ -111,6 +111,26 @@ def test_multi_box_row_totals_are_sums(store):
     assert all(s["state"] == "PENDING" for s in row["services"])
 
 
+def test_empty_board_combines_scoring_options_from_each_box(store):
+    hardening = _rubric("BoxA", 10)
+    hardening["entries"] = hardening["entries"][:1]
+    services = _rubric("BoxB", 20)
+    services["entries"] = services["entries"][1:]
+    services["entries"][0]["display_title"] = "Private rubric title"
+    scenario_mod.save_scenario_record(store, hardening, {})
+    scenario_mod.save_scenario_record(store, services, {})
+    comp = _comp(store, [("BoxA", 1), ("BoxB", 1)])
+    player = _seat(store, comp, "Waiting", {})
+
+    board = competition.leaderboard_payload(store, comp)
+    assert board["competition"]["scoring"] == ["hardening", "services"]
+    assert board["leaderboard"] == []
+    rows = competition.service_rows(store, comp, player=player)
+    assert [(r["scenario"], r["display"], r["state"]) for r in rows] == [
+        ("BoxB", "svc_web", "PENDING")
+    ]
+
+
 def test_partially_bound_seat_counts_only_bound_boxes(store):
     comp = _comp(store, [("BoxA", 1), ("BoxB", 1)])
     _seat(store, comp, "Half", {"BoxA": "bA1"})

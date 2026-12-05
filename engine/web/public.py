@@ -91,21 +91,27 @@ def _join_box(comp: dict, viewer_comp: Optional[CompetitionRecord] = None) -> st
     return f'<span class="muted small">{esc(reason)}</span>'
 
 
-def _leader_row(r: dict) -> str:
+def _leader_row(r: dict, scoring: Optional[list], show_services: bool) -> str:
+    services = (f'<td data-th="Services up">{_service_dots(r.get("services"))}</td>'
+                if show_services else "")
     return f"""<tr>
 <td class="rank" data-th="#">{esc(r['rank'])}</td>
 <td data-th="Player"><div class="pname"><strong>{esc(r['name'])}</strong>{player_badge(r['status'])}</div></td>
-<td class="r" data-th="Score">{_score_cell(r)}</td>
-<td data-th="Services up">{_service_dots(r.get("services"))}</td>
+<td class="r" data-th="Score">{_score_cell(r, scoring)}</td>
+{services}
 <td class="num r" data-th="Time">{_time_cell(r)}</td></tr>"""
 
 
-def _board_table(rows: list, empty: str = "No players yet.") -> str:
-    body_rows = "".join(_leader_row(r) for r in rows) \
-        or f'<tr><td colspan="5" class="empty" data-th="">{esc(empty)}</td></tr>'
+def _board_table(rows: list, empty: str = "No players yet.", *,
+                 scoring: Optional[list] = None) -> str:
+    show_services = ("services" in scoring if scoring is not None
+                     else any(r.get("services") for r in rows))
+    service_heading = '<th scope="col">Services up</th>' if show_services else ""
+    body_rows = "".join(_leader_row(r, scoring, show_services) for r in rows) \
+        or f'<tr><td colspan="{5 if show_services else 4}" class="empty" data-th="">{esc(empty)}</td></tr>'
     return (f'<div class="table-wrap"><table><thead><tr>'
             f'<th class="r" scope="col">#</th><th scope="col">Player</th><th class="r" scope="col">Score</th>'
-            f'<th scope="col">Services up</th><th class="r" scope="col">Time</th></tr></thead>'
+            f'{service_heading}<th class="r" scope="col">Time</th></tr></thead>'
             f'<tbody>{body_rows}</tbody></table></div>')
 
 
@@ -148,7 +154,7 @@ def competition_page(data: dict, *, refresh: int = 5,
                                  "Standings are hidden by the organizers.")
     else:
         board_body = _board_table(
-            rows,
+            rows, scoring=comp.get("scoring"),
             empty=("No scored runs. Only teams that bound a box appear here."
                    if comp["status"] == "ended" else "No players yet."))
     shot_btn = ('' if comp.get("leaderboard_hidden") else
@@ -174,12 +180,15 @@ def competition_page(data: dict, *, refresh: int = 5,
 def display_page(data: dict) -> str:
     comp = data["competition"]
     rows = data["leaderboard"][:10]
+    scoring = comp.get("scoring")
+    show_services = ("services" in scoring if scoring is not None
+                     else any(r.get("services") for r in rows))
     board = "".join(f"""<div class="display-row{' top' if i < 3 else ''}">
 <span class="rank">{esc(r['rank'])}</span>
 <span class="name">{esc(r['name'])}</span>
 <span class="score">{esc(r['total'])}</span>
 <span class="time">{_time_cell(r)}</span>
-<span class="svcs-cell">{_service_dots(r.get('services'))}</span>
+{f'<span class="svcs-cell">{_service_dots(r.get("services"))}</span>' if show_services else ''}
 </div>""" for i, r in enumerate(rows)) or '<p class="empty">Waiting for players…</p>'
     if comp.get("leaderboard_hidden"):
         board = '<p class="empty muted">Standings are hidden by the organizers.</p>'
@@ -190,7 +199,7 @@ def display_page(data: dict) -> str:
 <div class="title-line"><h1>{esc(comp['name'])}</h1>{comp_badge(comp['status'])}</div>
 <div class="display-clock">{esc(len(rows))} on the board{end_line}</div>
 </section>
-<section class="display-board">{board}</section>
+<section class="display-board{' no-services' if not show_services else ''}">{board}</section>
 </div>"""
     accent = (comp.get("theme") or {}).get("accent")
     return layout(comp["name"], body, refresh=5, body_class="display", accent=accent, chrome=False)

@@ -197,5 +197,5 @@ All unauthenticated write endpoints validate cheap state in SQLite **before** ac
 
 ## 18. Reporting, CLI & Debrief
 
-- **Unified Score Breakdown:** Every player-facing surface (`report.html`, `huitz score`/`watch`, ranked player dashboard, public leaderboard, and debrief PDFs) displays all three additive components—**Hardening**, **Forensics**, and **Services**—so displayed category totals always sum to the headline score (prior to penalties/zero-flooring). Accurate countdown rules are shown without phantom early-stop offsets.
+- **Unified Score Breakdown:** Player-facing reports, the CLI, the ranked dashboard, the public leaderboard, and debrief PDFs show the configured score components (**Hardening**, **Forensics**, **Services**). Each category can be omitted from the scenario. Competition views use the categories configured across the lineup. The headline total and countdown remain available when a category is omitted.
 - **Debrief (`debrief/`):** Reads the engine SQLite store read-only across single- and multi-box (`run_slots`) competitions (including archived runs), maps check IDs to human rubric titles, excludes administrative `wall_message` directives from red-team attack counts, computes final standings (`rank`/`rank_total`), and sanitizes output filenames within `--out`.

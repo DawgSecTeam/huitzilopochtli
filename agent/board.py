@@ -47,6 +47,7 @@ class Board:
     total: int
     max_possible: int
     progress_pct: int               # 0-100
+    has_hardening: bool = False
     fixed: list = field(default_factory=list)       # list[FixedVuln]
     vulns_fixed: int = 0
     vulns_total: int = 0
@@ -160,6 +161,7 @@ def build_board(score, manifest, evidence=None) -> Board:
     checks = _manifest_checks(manifest)
     lookup = {
         _check_field(c, "id"): {
+            "type": _check_field(c, "type"),
             "display_title": _check_field(c, "display_title") or _check_field(c, "id"),
             "display_max_points": _check_field(c, "display_max_points", 0) or 0,
             "category": _category_str(_check_field(c, "category")),
@@ -190,15 +192,20 @@ def build_board(score, manifest, evidence=None) -> Board:
 
     # Manifest denominators: results only carry checks that ran; SLA entries
     # are engine-scored and never in results.
+    hardening_checks = [
+        info for cid, info in lookup.items()
+        if cid not in forensics_ids and info["type"] != "forensics_answer"
+        and not info["is_sla"]
+    ]
+    has_hardening = bool(hardening_checks)
     vulns_total = 0
     max_possible = 0
-    for cid, info in lookup.items():
-        if cid in forensics_ids or info["is_sla"]:
-            continue
+    for info in hardening_checks:
         if info["category"] == "vuln":
             vulns_total += 1
             max_possible += int(info["display_max_points"] or 0)
     if not lookup:
+        has_hardening = any(r.check_id not in forensics_ids for r in score.results or [])
         vulns_total = sum(
             1 for r in score.results or []
             if _category_str(r.category) == "vuln" and r.check_id not in forensics_ids
@@ -255,7 +262,8 @@ def build_board(score, manifest, evidence=None) -> Board:
     manifest_services = getattr(manifest, "services", None)
     if manifest_services is None and isinstance(manifest, dict):
         manifest_services = manifest.get("services")
-    service_titles = {}
+    service_titles = {cid: info["display_title"] for cid, info in lookup.items()
+                      if info["is_sla"]}
     for svc in manifest_services or []:
         cid = _sla_field(svc, "check_id", "")
         disp = _sla_field(svc, "display", "")
@@ -263,8 +271,10 @@ def build_board(score, manifest, evidence=None) -> Board:
             service_titles[str(cid)] = str(disp)
 
     services = []
+    observed = set()
     for s in sla_status:
         check_id = str(_sla_field(s, "check_id", "") or "")
+        observed.add(check_id)
         try:
             accrued = int(_sla_field(s, "accrued_points", 0) or 0)
         except (TypeError, ValueError):
@@ -281,6 +291,8 @@ def build_board(score, manifest, evidence=None) -> Board:
             accrued_points=accrued,
             history=_sla_history(s),
         ))
+    services.extend(ServiceEntry(cid, title, "PENDING", 0)
+                    for cid, title in service_titles.items() if cid not in observed)
     services_clean = sum(1 for s in services if s.state == "UP")
 
     return Board(
@@ -292,6 +304,7 @@ def build_board(score, manifest, evidence=None) -> Board:
         total=score.total,
         max_possible=max_possible,
         progress_pct=pct,
+        has_hardening=has_hardening,
         fixed=fixed,
         vulns_fixed=vulns_fixed,
         vulns_total=vulns_total,

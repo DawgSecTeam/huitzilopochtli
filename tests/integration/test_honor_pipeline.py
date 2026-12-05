@@ -12,6 +12,9 @@ import json
 import os
 import subprocess
 
+import pytest
+import yaml
+
 from authoring.compile import compile_scenario
 from common.crypto.signing import keypair
 
@@ -146,6 +149,31 @@ def test_happy_path_end_to_end_report(tmp_path):
     assert 'id="countdown"' in html
     assert "Next check in" in html
     assert 'class="progress"' in html
+
+
+@pytest.mark.parametrize("forensics", [False, True])
+def test_honor_without_hardening_checks(tmp_path, forensics):
+    config = {"scenario": {"name": "Optional", "version": 1, "mode": "honor",
+                           "hosts": ["localhost"]}}
+    if forensics:
+        config["forensics"] = [{"id": "fq-color", "question": "What color is the label?",
+                                "points": 7, "answer": "Blue",
+                                "path": str(tmp_path / "questions.txt")}]
+    source = tmp_path / "scenario.yaml"
+    source.write_text(yaml.safe_dump(config), encoding="utf-8")
+    private, _ = keypair()
+    outputs = compile_scenario(str(source), str(tmp_path / "compiled"), private)
+    report_path = tmp_path / "report.html"
+    config_path = _write_agent_config(
+        tmp_path, outputs["manifest"], outputs["rubric"], report_path,
+        authoring_public_key_path=outputs["authoring_public_key"])
+    result = _run_agent(config_path)
+    assert result.returncode == 0, result.stderr
+    report = report_path.read_text(encoding="utf-8")
+    assert "Total: 0" in report
+    assert "Vulnerabilities Fixed" not in report
+    assert 'role="progressbar"' not in report
+    assert ("What color is the label?" in report) == forensics
 
 
 def test_encoded_rubric_end_to_end(tmp_path):

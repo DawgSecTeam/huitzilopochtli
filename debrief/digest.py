@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from common.evaluator import evaluate
-from common.schema import Evidence
+from common.schema import Evidence, scoring_component
 
 _TABLE_COLS_CACHE: dict[int, dict[str, frozenset[str]]] = {}
 _TABLE_COLS_CACHE_MAX = 32
@@ -354,6 +354,7 @@ def _team_facts(conn, player: dict, comp: dict,
     hardening_pts = 0
     service_pts = 0
     forensics_pts = 0
+    scoring = set()
     ungraded_cnt = 0
     max_total_sum = 0
     has_rubric = False
@@ -376,7 +377,8 @@ def _team_facts(conn, player: dict, comp: dict,
         key = (s_name, s_ver)
         if key not in maxes_cache:
             maxes_cache[key] = _rubric_meta(conn, s_name, s_ver)
-        maxes, titles = maxes_cache[key]
+        maxes, titles, components = maxes_cache[key]
+        scoring.update(components)
         if maxes:
             has_rubric = True
             max_total_sum += _max_total(maxes)
@@ -407,6 +409,8 @@ def _team_facts(conn, player: dict, comp: dict,
             all_adv.append(ar)
         all_pool.extend(_feedback_pool(results, adv, maxes, titles, prefix=prefix))
 
+    if all_sla:
+        scoring.add("services")
     run_minutes = (
         round((max_received - min_received) / 60, 1)
         if checkin_count and min_received is not None and max_received is not None
@@ -427,6 +431,7 @@ def _team_facts(conn, player: dict, comp: dict,
                 "hardening_points": hardening_pts,
                 "service_points": service_pts,
                 "forensics_points": forensics_pts,
+                "scoring": sorted(scoring),
                 "max_total": max_total_sum if has_rubric else None,
             },
             "checks": all_checks,
@@ -438,30 +443,32 @@ def _team_facts(conn, player: dict, comp: dict,
 
 
 def _rubric_meta(conn, scenario_name: Optional[str],
-                 version: Optional[int]) -> tuple[dict, dict]:
-    """(maxes, titles) from the stored scenario record."""
+                 version: Optional[int]) -> tuple[dict, dict, set]:
+    """Point maxima, titles and score components from the stored scenario."""
     if not scenario_name or version is None:
-        return {}, {}
+        return {}, {}, set()
     row = conn.execute(
         "SELECT rubric_json FROM scenarios"
         " WHERE scenario_name = ? AND scenario_version = ?",
         (scenario_name, version),
     ).fetchone()
     if row is None:
-        return {}, {}
+        return {}, {}, set()
     maxes = {}
     titles = {}
+    scoring = set()
     for entry in _json(row["rubric_json"]).get("entries") or []:
         cid = entry.get("check_id")
         if not cid:
             continue
+        scoring.add(scoring_component(entry.get("matcher"), entry.get("sla")))
         points = entry.get("points", 0)
         if isinstance(points, int) and points > 0:
             maxes[cid] = points
         dt = entry.get("display_title")
         if isinstance(dt, str) and dt.strip():
             titles[cid] = dt.strip()
-    return maxes, titles
+    return maxes, titles, scoring
 
 
 def _rubric_maxes(conn, scenario_name: Optional[str],

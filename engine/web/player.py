@@ -27,16 +27,14 @@ def _run_clock(comp: CompetitionRecord, player: PlayerRecord,
     return time_block, end_note, competition_ends, remaining
 
 
-def _run_score_block(row: dict, player: PlayerRecord, big_class: str) -> str:
+def _run_score_block(row: dict, player: PlayerRecord, big_class: str,
+                     scoring: Optional[list] = None) -> str:
     joined = bool(player.started_at or player.box_id)
     if row:
-        for_pts = row.get("forensics_points", 0) or 0
-        for_span = f'<span>forensics {esc(for_pts)}</span>' if for_pts else ""
+        parts = "".join(f"<span>{part}</span>" for part in _score_parts(row, scoring))
+        split = f'<div class="scoresplit">{parts}</div>' if parts else ""
         return (f'<div class="{big_class}">{esc(row.get("total", 0))}</div>'
-                f'<div class="scoresplit"><span>hardening {esc(row.get("hardening_points", 0))}</span>'
-                f'{for_span}'
-                f'<span>services {esc(row.get("service_points", 0))}</span></div>'
-                + _ungraded_note(row))
+                f'{split}{_ungraded_note(row)}')
     if joined and player.status == "disqualified":
         return (f'<div class="{big_class} muted">off-board</div>'
                 '<div class="muted small">Disqualified: the box keeps '
@@ -153,21 +151,28 @@ def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
                           admin: bool = False,
                           team_members=None,
                           team_url: str = "",
-                          boxes=None, recovery_code: str = "") -> str:
+                          boxes=None, recovery_code: str = "",
+                          scoring: Optional[list] = None) -> str:
     row = board_row or {}
     rows = board_rows or []
     services = (services if services is not None
                 else (row.get("services") or []))
     joined = comp.max_players if player_count is None else player_count
     time_block, end_note, competition_ends, _remaining = _run_clock(comp, player)
-    score_block = _run_score_block(row, player, "stat-big")
+    score_block = _run_score_block(row, player, "stat-big", scoring)
+    service_strip = service_card = ""
+    if services:
+        service_strip = ('<div class="rs-svc"><div class="rs-label">Services</div>'
+                         f'{_service_dots(services)}</div>')
+        service_card = card("Service uptime", _service_history(services),
+                            meta="last 10 check-ins", cls="home-card")
     if row:
         board_total = row.get("board_total") or len(rows)
         rank_line = (f'Rank {esc(row.get("rank"))} of {esc(board_total)} on the board'
                      if row.get("rank") and board_total else "On the board")
     else:
         rank_line = "Not on the board yet"
-    board = (_board_table(rows[:8]) if rows and not comp.leaderboard_hidden
+    board = (_board_table(rows[:8], scoring=scoring) if rows and not comp.leaderboard_hidden
              else ('<p class="empty muted">Standings are hidden by the '
                    'organizers.</p>' if comp.leaderboard_hidden else
                    '<p class="empty">No scores on the board yet.</p>'))
@@ -201,13 +206,13 @@ def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
 <div aria-live="polite">{boxes_block}<p id="claim-feedback" class="error" hidden></p></div>
 <div id="run" data-poll="15000" data-live="score" data-comp="{esc(comp.id)}" data-fragment-url="/c/{esc(comp.slug)}/me">
 {disqualified}
-<section class="run-strip" aria-label="Your run">
+<section class="run-strip{' no-services' if not services else ''}" aria-label="Your run">
 <div class="rs-score"><div class="rs-label">Your score <span class="muted">{esc(rank_line)}</span></div>{score_block}</div>
 <div class="rs-clock"><div class="rs-label">Run clock {player_badge(player.status)}</div><div class="stat-clock">{time_block}</div>{end_line}</div>
-<div class="rs-svc"><div class="rs-label">Services</div>{_service_dots(services)}</div>
+{service_strip}
 </section>
 <section class="run-cols"><div>
-{card("Service uptime", _service_history(services), meta="last 10 check-ins", cls="home-card")}
+{service_card}
 <section class="card home-card home-board"><div class="card-head"><h2>Leaderboard</h2>
 <a class="small" href="/c/{esc(comp.slug)}">Full board →</a></div>
 {board}</section>

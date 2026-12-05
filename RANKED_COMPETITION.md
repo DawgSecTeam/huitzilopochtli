@@ -57,6 +57,11 @@ ranked:
 - **Scored services** compile to `svc_<id>` checks with SLA parameters; the
   box probes itself, so uptime is self-reported, not independent network
   verification.
+- **Scoring categories are optional.** Omit `checks` and `ranked.checks` for
+  a box without hardening scoring. Omit `ranked.services` (or top-level
+  `services` in a ranked-only file) and any legacy inline SLA checks for a
+  box without uptime scoring. Forensics can run on its own. The competition
+  pages show the categories enabled across the lineup.
 
 Compile the record and upload it (`--no-bundle` needs neither nakon nor
 vulndb; a scenario carrying a `pool:` block also needs the vars from §3.1):

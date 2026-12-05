@@ -22,10 +22,10 @@ _HONOR_INTERVAL_S = 70
 def _fmt_time(ts: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(ts))
 
-def _render_config_cards(b) -> str:
-    """Positive-only cards, shared by honor and ranked: only passed vulns
-    and incurred penalties are named — a failed check id/reason row is the
-    answer key, not a diagnostic."""
+def _render_hardening_cards(b) -> str:
+    """Show only passed findings and incurred penalties."""
+    if not b.has_hardening:
+        return ""
     def _li(title_esc: str, pts: int) -> str:
         if pts > 0:
             pts_html = f'<span class="pts pos">+{html.escape(str(pts))} pts</span>'
@@ -58,6 +58,24 @@ def _render_config_cards(b) -> str:
     else:
         remaining_html = ""
 
+    return f"""
+  <section class="card">
+    <h2><span class="icon ok">✓</span> Vulnerabilities Fixed — {b.vulns_fixed} of {b.vulns_total}</h2>
+    <ul>
+      {vuln_items}
+    </ul>
+    {remaining_html}
+  </section>
+  <section class="card penalties">
+    <h2><span class="icon warn">⚠</span> {pen_header}</h2>
+    <ul>
+      {pen_items}
+    </ul>
+  </section>"""
+
+
+def _render_config_cards(b) -> str:
+    hardening_cards = _render_hardening_cards(b)
     forensics_card = ""
     if b.forensics:
         def _forensics_li(f) -> str:
@@ -97,61 +115,43 @@ def _render_config_cards(b) -> str:
     <p class="muted remaining">Type your answers into Forensics-Questions.txt &mdash; they are re-graded automatically. &#10003; correct; &#10007; answered but not correct.</p>
   </section>"""
 
-    return f"""
-<div class="cards">
-  <section class="card">
-    <h2><span class="icon ok">✓</span> Vulnerabilities Fixed — {b.vulns_fixed} of {b.vulns_total}</h2>
-    <ul>
-      {vuln_items}
-    </ul>
-    {remaining_html}
-  </section>
-  <section class="card penalties">
-    <h2><span class="icon warn">⚠</span> {pen_header}</h2>
-    <ul>
-      {pen_items}
-    </ul>
-  </section>
-{forensics_card}
-</div>"""
+    if not (hardening_cards or forensics_card):
+        return ""
+    return f'<div class="cards">{hardening_cards}{forensics_card}</div>'
 
-def _render_honor_board(score: ScoreBreakdown, manifest, evidence=None) -> str:
+def _render_honor_board(score: ScoreBreakdown, b) -> str:
     """CyberPatriot-style honor board: positive-only, derived by board.py.
 
     Only passed vulns and incurred penalties surface; forensics get their own
     card, excluded from the vulns-fixed count."""
-    b = board_mod.build_board(score, manifest, evidence)
-
-    max_label = (
-        f" / {b.max_possible} max"
-        if b.max_possible and b.max_possible != b.total
-        else ""
-    )
-    fraction_label = (
-        f"{b.vulns_fixed} of {b.vulns_total} fixed"
-        if b.vulns_total
-        else f"{b.vulns_fixed} fixed"
-    )
+    fraction = progress = ""
+    if b.vulns_total:
+        max_label = (f" / {b.max_possible} max"
+                     if b.max_possible and b.max_possible != b.total else "")
+        fraction = (f'<div class="fraction">{b.vulns_fixed} of {b.vulns_total} fixed'
+                    f'{max_label}</div>')
+        progress = f"""
+<div class="progress" role="progressbar" aria-valuenow="{b.progress_pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Hardening progress">
+  <div class="fill" style="width: {b.progress_pct}%"></div>
+</div>"""
 
     return f"""
 <div class="score-header">
   <div>
     <div class="total">Total: {html.escape(str(b.total))}<span class="total-suffix"> pts</span></div>
-    <div class="fraction">{html.escape(fraction_label)}{html.escape(max_label)} &middot; {html.escape(str(b.total))} pts earned</div>
+    {fraction}
   </div>
   <div class="countdown-wrap">
     <div class="countdown-label">Next check in</div>
     <div id="countdown" class="countdown" role="timer">--:--</div>
   </div>
 </div>
-<div class="progress" role="progressbar" aria-valuenow="{b.progress_pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progress">
-  <div class="fill" style="width: {b.progress_pct}%"></div>
-</div>
+{progress}
 {_render_config_cards(b)}
-<p class="stamp honor-stamp">Last checked: {html.escape(_fmt_time(score.computed_at))} &middot; Honor mode — SLA not scored (untimed)</p>
+<p class="stamp honor-stamp">Last checked: {html.escape(_fmt_time(score.computed_at))} &middot; Honor mode</p>
 """
 
-def _render_delta_banner(score_delta) -> str:
+def _render_delta_banner(score_delta, has_hardening: bool) -> str:
     """One-run score-change banner ("" when None/0): the visual twin of the
     sound + toast, shown only on the run right after the change."""
     try:
@@ -166,11 +166,10 @@ def _render_delta_banner(score_delta) -> str:
             f'<div class="delta-banner up" role="status">&#9650; +'
             f"{html.escape(str(score_delta))} pts since the last grading pass</div>"
         )
-    return (
-        '<div class="delta-banner down" role="alert">&#9660; '
-        f"{html.escape(str(score_delta))} pts &mdash; penalty: a scored "
-        "setting was undone or a new issue introduced</div>"
-    )
+    detail = (" &mdash; penalty: a scored setting was undone or a new issue introduced"
+              if has_hardening else " since the last grading pass")
+    return ('<div class="delta-banner down" role="alert">&#9660; '
+            f"{html.escape(str(score_delta))} pts{detail}</div>")
 
 def _render_event_bar(rank, rank_total, run_ends_at,
                       last_confirmed_at) -> "tuple[str, str]":
@@ -252,17 +251,17 @@ def _render_service_ticks(service) -> str:
 
 def _render_uptime_panel(board) -> str:
     """Current service status + recent tick history (ranked tab 2)."""
-    services = list(getattr(board, "services", None) or [])
-    if not services:
-        return '<p class="muted">No scored services in this scenario.</p>'
-
+    services = board.services
     total = len(services)
     clean = board.services_clean
     if clean == total:
         pill = '<span class="status-pill up">Clean</span>'
         summary = ("The scored service is up." if total == 1
                    else f"All {total} scored services are up.")
-    elif clean:
+    elif not any(s.state in ("UP", "DOWN") for s in services):
+        pill = '<span class="status-pill">Pending</span>'
+        summary = "Waiting for service checks."
+    elif clean or any(s.state != "DOWN" for s in services):
         pill = '<span class="status-pill down">Degraded</span>'
         summary = f"{clean} of {total} scored services are up."
     else:
@@ -299,17 +298,25 @@ def _render_uptime_panel(board) -> str:
 </div>
 <p class="muted small">Each block is one engine-scored check-in &mdash;
 left is oldest, right is the latest. Uptime points accrue while a service
-stays up and are separate from the hardening score.</p>
+stays up.</p>
 """
 
-def _render_ranked_detail(board, config_html: str) -> str:
-    """Two-tab detail: configuration/forensics (positive-only) vs uptime."""
+def _render_ranked_detail(board, config_html: str, uptime_html: str) -> str:
+    """Show two tabs when both panels have content."""
+    if not uptime_html:
+        return config_html
+    if not config_html:
+        return f'<section class="card">{uptime_html}</section>'
+    if board.has_hardening and board.forensics:
+        config_label = "Configuration &amp; forensics"
+    else:
+        config_label = "Configuration" if board.has_hardening else "Forensics"
     return f"""
 <div class="tabs" data-tabs>
   <div class="tablist" role="tablist" aria-label="Ranked score detail">
     <button type="button" class="tab" role="tab" id="tab-config"
             aria-controls="panel-config" aria-selected="true" tabindex="0">
-      Configuration &amp; forensics</button>
+      {config_label}</button>
     <button type="button" class="tab" role="tab" id="tab-uptime"
             aria-controls="panel-uptime" aria-selected="false" tabindex="-1">
       Service uptime</button>
@@ -320,7 +327,7 @@ def _render_ranked_detail(board, config_html: str) -> str:
   </section>
   <section class="tabpanel" id="panel-uptime" role="tabpanel"
            aria-labelledby="tab-uptime" tabindex="0" hidden>
-    {_render_uptime_panel(board)}
+    {uptime_html}
   </section>
 </div>
 """
@@ -362,10 +369,10 @@ def render_report(score: ScoreBreakdown, mode: Mode,
             '<div class="pending">submitted &mdash; awaiting engine</div>'
         )
     else:
+        board = board_mod.build_board(score, manifest, evidence)
+        delta_html = _render_delta_banner(score_delta, board.has_hardening)
         if is_honor:
-            body_main = _render_delta_banner(score_delta) + _render_honor_board(
-                score, manifest, evidence
-            )
+            body_main = delta_html + _render_honor_board(score, board)
             interval = honor_interval_s if honor_interval_s is not None else _HONOR_INTERVAL_S
             try:
                 interval = int(interval)
@@ -378,8 +385,8 @@ def render_report(score: ScoreBreakdown, mode: Mode,
         else:
             # Ranked is positive-only too: never render the per-check result
             # table — a failed check row is the answer key.
-            _rb = board_mod.build_board(score, manifest, evidence)
-            config_html = _render_config_cards(_rb)
+            config_html = _render_config_cards(board)
+            uptime_html = _render_uptime_panel(board) if board.services else ""
             stamp_html = ""
             if last_confirmed_at is not None:
                 stamp_html = (
@@ -408,26 +415,18 @@ def render_report(score: ScoreBreakdown, mode: Mode,
                        'your score is excluded from the leaderboard; you may '
                        'keep working until your clock ends.</div>'
                        if disqualified else "")
-            # Total = hardening + service accrual, both derived once in
-            # agent/board.py (ranked_split) — never re-split here.
-            split_html = ""
-            if _rb.hardening_points is not None and _rb.service_points is not None:
-                if _rb.forensics_points:
-                    split_html = (
-                        '<div class="total-split">{h} pts hardening'
-                        ' &middot; {f} pts forensics'
-                        ' &middot; {s} pts service uptime</div>'.format(
-                            h=html.escape(str(_rb.hardening_points)),
-                            f=html.escape(str(_rb.forensics_points)),
-                            s=html.escape(str(_rb.service_points))))
-                else:
-                    split_html = (
-                        '<div class="total-split">{h} pts hardening'
-                        ' &middot; {s} pts service uptime</div>'.format(
-                            h=html.escape(str(_rb.hardening_points)),
-                            s=html.escape(str(_rb.service_points))))
+            split = [
+                f"{html.escape(str(points))} pts {label}"
+                for label, enabled, points in (
+                    ("hardening", board.has_hardening, board.hardening_points),
+                    ("forensics", board.forensics, board.forensics_points),
+                    ("service uptime", board.services, board.service_points),
+                ) if enabled and points is not None
+            ]
+            split_html = ('<div class="total-split">' + " &middot; ".join(split)
+                          + '</div>' if split else "")
             body_main = f"""
-{_render_delta_banner(score_delta)}
+{delta_html}
 {dq_html}
 {event_bar_html}
 <div class="score-header">
@@ -438,10 +437,11 @@ def render_report(score: ScoreBreakdown, mode: Mode,
   {rank_countdown_block}
 </div>
 {stamp_html}
-{_render_ranked_detail(_rb, config_html)}
+{_render_ranked_detail(board, config_html, uptime_html)}
 """
             body_suffix_html = (
-                rank_countdown_script + event_countdown_script + tabs_script()
+                rank_countdown_script + event_countdown_script
+                + (tabs_script() if config_html and uptime_html else "")
             )
 
     body_html = f"""{masthead}

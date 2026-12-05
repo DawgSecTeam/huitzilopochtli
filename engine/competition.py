@@ -15,7 +15,7 @@ from typing import Optional
 
 from common import canon
 from common.crypto import signing
-from common.schema import SCHEMA_VERSION
+from common.schema import SCHEMA_VERSION, scoring_component
 from common.version import AGENT_VERSION
 from engine import scenario as scenario_mod
 from engine import verify_gate
@@ -453,6 +453,13 @@ def public_competition_payload(store: Store, comp: CompetitionRecord,
     waiting = store.count_waiting_players(comp.id)
     if lineup is None:
         lineup = store.get_competition_scenarios(comp.id)
+    scoring = set()
+    for name, version in lineup or [(comp.scenario_name, comp.scenario_version)]:
+        try:
+            rubric, _ = scenario_mod.load_scenario(store, name, version)
+        except scenario_mod.ScenarioError:
+            continue
+        scoring.update(scoring_component(e.matcher, e.sla) for e in rubric.entries)
     theme = {}
     if comp.theme_json:
         try:
@@ -475,6 +482,7 @@ def public_competition_payload(store: Store, comp: CompetitionRecord,
         # 1 for every competition that predates lineups; >1 for a multi-box
         # competition (pages use it to pick their rendering).
         "box_count": max(1, len(lineup)),
+        "scoring": sorted(scoring),
         "started_at": comp.started_at,
         "ended_at": comp.ended_at,
         "scheduled_end_at": getattr(comp, "scheduled_end_at", None),

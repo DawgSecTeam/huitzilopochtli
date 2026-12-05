@@ -451,7 +451,7 @@ def evaluate(facts: dict, exp: Expectations) -> list:
         checks.append(_check("report.state", not problems,
                              "report is valid" if not problems else "; ".join(problems)))
         if isinstance(report.get("total"), int) and isinstance(report.get("max_possible"), int):
-            checks.append(_check("report.max", report["max_possible"] > 0,
+            checks.append(_check("report.max", report["max_possible"] >= 0,
                                  f"max_possible={report['max_possible']}"))
 
     per_user = facts.get("user_artifacts") or {}

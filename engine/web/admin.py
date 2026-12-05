@@ -552,11 +552,15 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
     pool = pool or {"status": "unknown"}
     players = [p for p in players if p.status != "removed"]
     rows = []
+    scoring = (board.get("competition") or {}).get("scoring")
     board_by_player = {r["player_id"]: r for r in board.get("leaderboard", [])}
+    show_services = ("services" in scoring if scoring is not None
+                     else any(r.get("services") for r in board_by_player.values()))
+    service_heading = '<th scope="col">Services up</th>' if show_services else ""
     for p in players if tab in ("teams", "all") else []:
         row = board_by_player.get(p.player_id, {})
         if row:
-            score = _score_cell(row)
+            score = _score_cell(row, scoring)
         elif p.status == "invited":
             score = '<span class="small muted">not started</span>'
         else:
@@ -627,10 +631,12 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
             team_note += (f'<div class="muted small">{got}/{box_count} '
                           f'boxes joined</div>')
         status_label, status_color = _PLAYER_STATUS.get(p.status, (p.status.title(), "muted"))
+        services = (f'<td data-th="Services">{_service_dots(row.get("services"))}</td>'
+                    if show_services else "")
         rows.append(f"""<tr><td class="admin-identity" data-th=""><strong>{esc(p.display_name)}</strong>{team_note}{claim_note}</td>
 <td data-th="Status"><span class="tag {esc(status_color)}">{esc(status_label)}</span></td>
 <td class="r" data-th="Score">{score}</td>
-<td data-th="Services">{_service_dots(row.get('services'))}</td>
+{services}
 <td class="num r" data-th="Check-in">{checkin}</td>
 <td class="r" data-th="">{actions_cell}</td></tr>""")
     header_control = ""
@@ -789,7 +795,7 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
             board_block = f"""<section class="card board">
 <div class="card-head"><div><h2>Leaderboard</h2><p class="meta">{board_note}</p></div>
 <div class="row-actions">{button("Player view", kind="ghost", href=f"/c/{comp.slug}")}{csv_btn}</div></div>
-<div id="board" data-poll="15000" data-live="score" data-comp="{esc(comp.id)}">{_board_table(board_rows, empty_board)}</div>
+<div id="board" data-poll="15000" data-live="score" data-comp="{esc(comp.id)}">{_board_table(board_rows, empty_board, scoring=scoring)}</div>
 </section>"""
             if comp.status == "ended":
                 overview = board_block
@@ -822,9 +828,12 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
         elif t == "teams":
             roster_empty = ("No teams yet. Share the join link from the Overview tab."
                             if comp.status != "ended" else "No teams joined this competition.")
+            roster_rows = "".join(rows) or (
+                f'<tr><td colspan="{6 if show_services else 5}" class="empty" data-th="">'
+                f'{roster_empty}</td></tr>')
             inner = f"""<div id="roster" data-poll="15000" data-live="score" data-comp="{esc(comp.id)}">
     <section class="admin-list"><div class="card-head"><h2>Team roster</h2><span class="meta">{_players_joined(n_players, comp.max_players)}</span></div>
-    <div class="table-wrap"><table class="roster"><thead><tr><th scope="col">Team</th><th scope="col">Status</th><th class="r" scope="col">Score</th><th scope="col">Services up</th><th class="r" scope="col">Last check-in</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>{''.join(rows) or f'<tr><td colspan="6" class="empty" data-th="">{roster_empty}</td></tr>'}</tbody></table></div></section>
+    <div class="table-wrap"><table class="roster"><thead><tr><th scope="col">Team</th><th scope="col">Status</th><th class="r" scope="col">Score</th>{service_heading}<th class="r" scope="col">Last check-in</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>{roster_rows}</tbody></table></div></section>
     </div>"""
         elif t == "boxes":
             inner = ((warm_block + pool_manage_card) if warm_block else empty_state(

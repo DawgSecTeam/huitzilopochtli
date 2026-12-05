@@ -197,7 +197,7 @@ class TestRankedSplit:
         frame = cli.render_scorecard(
             snap, term.Style(term.NONE), term.Symbols(False),
             100, hints=False)
-        assert "10 hardening  +  30 service uptime" in frame
+        assert "10 hardening  +  0 forensics  +  30 service uptime" in frame
 
 
 class TestBoard:

@@ -342,13 +342,22 @@ def _ungraded_note(row: dict) -> str:
             'required software missing</span>')
 
 
-def _score_cell(row: dict) -> str:
-    for_pts = row.get("forensics_points", 0) or 0
-    for_part = f" · forensics {esc(for_pts)}" if for_pts else ""
+def _score_parts(row: dict, scoring: Optional[list] = None) -> list:
+    parts = []
+    for label, key in (("hardening", "hardening_points"),
+                       ("forensics", "forensics_points"),
+                       ("services", "service_points")):
+        points = row.get(key, 0)
+        if points or (label in scoring if scoring is not None else label != "forensics"):
+            parts.append(f"{label} {esc(points)}")
+    return parts
+
+
+def _score_cell(row: dict, scoring: Optional[list] = None) -> str:
+    parts = _score_parts(row, scoring)
+    split = f'<span class="muted small">{" · ".join(parts)}</span>' if parts else ""
     return (f'<div class="score-cell"><span class="score">{esc(row.get("total", 0))}</span>'
-            f'<span class="muted small">hardening {esc(row.get("hardening_points", 0))}'
-            f'{for_part} · services {esc(row.get("service_points", 0))}</span>'
-            f'{_ungraded_note(row)}</div>')
+            f'{split}{_ungraded_note(row)}</div>')
 
 
 def _time_cell(row: dict) -> str:

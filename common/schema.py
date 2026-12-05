@@ -198,6 +198,16 @@ class RubricEntry:
         )
 
 
+def scoring_component(matcher: dict, sla) -> str:
+    if sla is not None:
+        return "services"
+    if isinstance(matcher, dict):
+        tag = matcher.get("tag")
+        if tag == "answer_equals" or (tag is None and "answer_equals" in matcher):
+            return "forensics"
+    return "hardening"
+
+
 # --- §6.4 Manifest (signed, shipped to box) ---------------------------------
 
 @dataclass
@@ -255,6 +265,7 @@ class Manifest:
                 )
                 for f in d.get("forensics") or []
             ] or None,
+            services=d.get("services") or None,
         )
 
 

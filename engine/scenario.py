@@ -126,6 +126,18 @@ def load_services(store: Store, scenario_name: str,
     except (ValueError, TypeError):
         return []
     result = data if isinstance(data, list) else []
+    # Older scenarios can define SLA checks inline without public display names.
+    known = {svc.get("check_id") for svc in result if isinstance(svc, dict)}
+    try:
+        entries = json.loads(record["rubric_json"]).get("entries") or []
+    except (AttributeError, ValueError, TypeError):
+        entries = []
+    result.extend(
+        {"check_id": entry["check_id"], "id": entry["check_id"]}
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("sla"), dict)
+        and entry.get("check_id") and entry["check_id"] not in known
+    )
     with _CACHE_LOCK:
         if len(_SERVICES_CACHE) >= _CACHE_MAX:
             _SERVICES_CACHE.pop(next(iter(_SERVICES_CACHE)))
@@ -283,10 +295,15 @@ def _scan_box_folder() -> tuple:
         except (OSError, yaml.YAMLError) as exc:
             errors.append(f"{source}: {exc}")
             continue
-        if not isinstance(parsed, dict) or not parsed.get("ranked"):
+        if not isinstance(parsed, dict):
+            continue
+        scenario = parsed.get("scenario") or {}
+        if not isinstance(scenario, dict):
+            errors.append(f"{source}: 'scenario' must be a mapping")
+            continue
+        if not parsed.get("ranked") and scenario.get("mode") != "ranked":
             continue
         parsed = pool_config.apply_overrides(parsed, pool_overrides)
-        scenario = parsed.get("scenario") or {}
         name = scenario.get("name")
         if isinstance(name, str) and name:
             declared.add(name)

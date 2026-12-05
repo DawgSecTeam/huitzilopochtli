@@ -184,11 +184,9 @@ def validate_scenario_yaml(parsed_yaml: dict, source_path: str) -> list:
     if "pool" in ranked:
         errors.extend(_validate_pool(ranked.get("pool"), source_path))
 
-    checks = parsed_yaml.get("checks")
+    checks = parsed_yaml.get("checks", [])
     check_by_id = {}
-    if checks is None:
-        errors.append(f"{source_path}: missing required top-level key 'checks'")
-    elif not isinstance(checks, list):
+    if not isinstance(checks, list):
         errors.append(f"{source_path}: 'checks' must be a list")
         checks = []
     else:
@@ -210,10 +208,8 @@ def validate_scenario_yaml(parsed_yaml: dict, source_path: str) -> list:
     services = ranked.get("services") or parsed_yaml.get("services") or []
     if services:
         errors.extend(_validate_services(services, all_checks, source_path))
-    if not all_checks and not parsed_yaml.get("forensics") and not services:
-        errors.append(
-            f"{source_path}: scenario has no checks, services, or forensics questions"
-        )
+    if not isinstance(services, list):
+        services = []
 
     if "adversary" in ranked or "adversary" in parsed_yaml:
         adversary = ranked.get("adversary") or parsed_yaml.get("adversary")

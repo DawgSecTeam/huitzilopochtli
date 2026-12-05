@@ -121,6 +121,13 @@ leak into an honor manifest or rubric — structurally.
   scenario names no deployment specifics.
 - `services` / `adversary` / `pool` belong under `ranked:`; a ranked-only file
   (`scenario.mode: ranked`) may also carry them at top level.
+- Omit `checks` and any `ranked.checks` to run without hardening (CCS)
+  scoring. Omit services to run without uptime scoring, and omit any inline
+  checks with `expect.sla` in older configs. Either category can be omitted
+  independently. Forensics questions are optional and can score on their own.
+  If another block references a check or service you remove, remove that
+  reference too. Box lint still requires a check or forensics question for
+  primary planted artifacts.
 - A check may carry `requires: [<binary|absolute path>, ...]`: the software the
   check grades only if it is installed. Bare names are resolved on the box's
   `PATH`; absolute paths must exist. When any entry is missing the agent runs
@@ -334,8 +341,8 @@ discipline, and warnings do not fail it — they are the review list. For each b
 - **errors** when the build inputs do not validate for either target, when a
   configuration's primary planted artefact (its `FILE_PATH`, `DIR`,
   `TARGET_FILE` or `LIB_PATH` var) is named by no check, when a theme asset
-  (`wallpaper` / `readme` / `logo`) is missing, or when a scenario has no checks
-  or duplicate check ids;
+  (`wallpaper` / `readme` / `logo`) is missing, or when a scenario has duplicate
+  check ids;
 - **warns** for pairings it cannot prove mechanically — a configuration that
   plants identifying values none of the checks names, a check that scores a path
   under a writable data root that nothing plants, and configurations that exist

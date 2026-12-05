@@ -107,7 +107,7 @@ class PublicRoutesMixin:
         self._send_html(200, web.home_competition_page(
             comp, view_player, row, rows, csrf=csrf,
             player_count=data["competition"]["player_count"],
-            services=services, admin=admin,
+            services=services, admin=admin, scoring=data["competition"]["scoring"],
             boxes=boxes,
             **self._team_context(comp, player)))
 

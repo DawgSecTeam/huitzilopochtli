@@ -183,7 +183,7 @@ def test_ranked_is_positive_only():
     assert "ok reason" not in out
     assert "Point-in-time results" not in out
     assert "Category" not in out and "Reason" not in out
-    assert "Configuration &amp; forensics" in out
+    assert "Configuration</button>" in out
     assert "Service uptime" in out
 
 
@@ -304,6 +304,8 @@ def _ranked_services_score(histories, states=None, total=40):
 
 def _ranked_manifest():
     return {"checks": [
+        {"id": "ssh-root", "category": "vuln", "display_title": "SSH setting",
+         "display_max_points": 10},
         {"id": "svc_0", "category": "vuln", "display_title": "Web service",
          "display_max_points": 0, "is_sla": True},
         {"id": "svc_1", "category": "vuln", "display_title": "DNS service",
@@ -341,7 +343,7 @@ def test_ranked_detail_is_two_tabs_with_uptime_history():
         score, Mode.RANKED, 1700000000.0, manifest=_ranked_manifest(),
         rank=2, rank_total=6, run_ends_at=1700003725.0)
     assert 'class="tabs" data-tabs' in out
-    assert "Configuration &amp; forensics" in out
+    assert "Configuration</button>" in out
     assert "Service uptime" in out
     assert 'id="panel-config"' in out and 'id="panel-uptime"' in out
     assert 'aria-selected="true"' in out
@@ -362,12 +364,13 @@ def test_ranked_uptime_all_clean_shows_clean_pill():
     assert "All 2 scored services are up." in out
 
 
-def test_ranked_uptime_without_services_says_so():
+def test_ranked_report_without_services_has_no_uptime_tab():
     score = ScoreBreakdown(
         scenario_name="S", scenario_version=1, total=10, results=[],
         sla_status=[], computed_at=1700000000.0)
     out = render_report(score, Mode.RANKED, 1700000000.0)
-    assert "No scored services in this scenario." in out
+    assert 'id="panel-uptime"' not in out
+    assert "No scored services in this scenario." not in out
 
 
 def test_ranked_event_bar_omitted_when_engine_sends_no_facts():
