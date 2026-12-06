@@ -28,6 +28,11 @@ from test_multi_competition import _Portal, _free_port, _http, _scenario_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "mcp-test-admin"
+#: A SIGTERM drains work already in the air before the port is released, so a
+#: stop initiated while a portal call is in flight takes up to the drain budget.
+#: Pin that budget low for the lab and wait past it rather than racing it.
+DRAIN_BUDGET_S = 1
+STOP_WAIT_S = 15
 EXTERNAL = {"code": "EXT", "name": "external", "available": 1, "total": 1,
             "config": {"template_vm_id": 174, "dispenser": True, "private": True,
                        "template_vm_access_method": "ssh"}}
@@ -40,6 +45,7 @@ ADMIN_ACTIONS = {
         "open-join": "set_joins", "close-join": "set_joins", "extend": "extend_competition",
         "leaderboard-visibility": "set_leaderboard_visibility",
         "toggle-auto-end": "set_auto_end", "schedule-end": "set_scheduled_end",
+        "pause": "pause_competition", "resume": "resume_competition",
         "warm": "warm_competition",
         "pool": {"pin", "override", "reset_override", "clear"},
     },
@@ -112,6 +118,7 @@ def lab(tmp_path):
         "HUITZILOPOCHTLI_WORKSHOP_SECRET": "test-workshop-secret",
         "HUITZILOPOCHTLI_SWEEP_INTERVAL_S": "5",
         "HUITZILOPOCHTLI_AUTOWARM": "0",
+        "HUITZILOPOCHTLI_DRAIN_TIMEOUT_S": str(DRAIN_BUDGET_S),
     }
     processes = []
 
@@ -148,7 +155,7 @@ def lab(tmp_path):
         for proc in processes:
             if proc.poll() is None:
                 proc.terminate()
-                proc.wait(timeout=5)
+                proc.wait(timeout=STOP_WAIT_S)
         portal.shutdown()
         portal.server_close()
 
@@ -352,7 +359,7 @@ def test_deployment_failure_and_engine_restart(lab):
                                  settings=settings("restart", "Second"), warm_count=1)
             assert await asyncio.to_thread(portal.provision_seen.wait, 5)
             proc.terminate()
-            await asyncio.to_thread(proc.wait, 5)
+            await asyncio.to_thread(proc.wait, STOP_WAIT_S)
             portal.ready.set()
             await asyncio.to_thread(start_engine)
             status = await call(session, "get_operation_status", operation_id=pending["operation_id"])

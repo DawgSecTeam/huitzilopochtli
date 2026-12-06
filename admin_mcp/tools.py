@@ -163,6 +163,25 @@ def server_for(client: EngineClient, profile: str = "admin") -> FastMCP:
         return comp_action(competition_id, "schedule-end", ends_at=ends_at or "")
 
     @admin_tool
+    def pause_competition(competition_id: str) -> dict[str, Any]:
+        """Freeze a live competition: scoring, SLA, adversary, claims and sweeps stop.
+
+        The engine freeze lands before the portal is touched, so a portal
+        failure leaves the event safely unscored and retryable (``cut_failed``).
+        This is a scoring/access freeze, not a run-clock pause."""
+        return comp_action(competition_id, "pause")
+
+    @admin_tool
+    def resume_competition(competition_id: str) -> dict[str, Any]:
+        """Resume a paused competition, giving the paused interval back as overtime.
+
+        Resume restores pool VMs first, then applies the exact paused interval
+        on the engine receipt clock (run deadlines, scheduled end, SLA credits).
+        A second resume is refused, and scheduling an end while paused is
+        refused until resumed."""
+        return comp_action(competition_id, "resume")
+
+    @admin_tool
     def warm_competition(competition_id: str, count: WarmCount) -> dict[str, Any]:
         """Queue pre-deployment of boxes for each lineup entry."""
         return client.post(f"{comp_path(competition_id)}/warm", {"count": count},
