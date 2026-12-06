@@ -87,6 +87,14 @@ if [[ -d "$SRC_DIR/boxes" ]]; then
 else
   echo "WARNING: bundle has no boxes/ folder; the admin picker will be empty" >&2
 fi
+# Build identity. /health and the admin dashboard report this file's commit, so
+# leaving the previous build's copy in place makes a fresh deploy read as the
+# old build -- and a missing one reads as unknown.
+if [[ -f "$SRC_DIR/build_info.json" ]]; then
+  install -m 644 -o root -g root "$SRC_DIR/build_info.json" "$APP_DIR/build_info.json"
+else
+  echo "WARNING: bundle has no build_info.json; /health cannot report the build" >&2
+fi
 chown -R root:root /opt/huitzilopochtli
 # cp -a preserves the source's modes, and a brand-new module carried in at 0600
 # makes the unit fail to import as huitz — the one way a code copy really can
