@@ -10,6 +10,11 @@ Group=huitz
 WorkingDirectory=/opt/huitzilopochtli/engine
 EnvironmentFile=/etc/huitzilopochtli/engine.env
 Environment=PYTHONDONTWRITEBYTECODE=1
+# stdout is a journal pipe here, so Python would block-buffer it: the engine's
+# own lines — the listen line, scenario sync errors, why a stop did not settle —
+# would sit unflushed while its stderr (tracebacks) arrived immediately, which
+# reads like a half-logging service. The test harnesses already set this.
+Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 -m engine.server
 Restart=on-failure
 RestartSec=3

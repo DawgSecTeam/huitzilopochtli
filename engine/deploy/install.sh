@@ -50,9 +50,19 @@ rollback_hint() {
   echo "  tar xzf $SNAPSHOT -C /opt && chmod -R a-w /opt/huitzilopochtli && systemctl restart $UNIT" >&2
 }
 
-apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-  python3 python3-yaml ca-certificates curl ufw qemu-guest-agent chrony >/dev/null
+# apt is for provisioning a fresh host, not for upgrading code. On an upgrade it
+# is a hazard: `apt-get install python3` pulls whatever is pending, so a routine
+# code reload can swap the interpreter under a live engine (this host had 31
+# upgrades queued, 3 of them python/glibc). Upgrades get the packages they
+# already have and say so; run the apt line yourself when you want it.
+if [[ -f "$APP_DIR/engine/server.py" ]]; then
+  echo "upgrade: leaving packages alone (python3=$(python3 -V 2>&1));" \
+       "run apt-get manually if this host still needs provisioning" >&2
+else
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    python3 python3-yaml ca-certificates curl ufw qemu-guest-agent chrony >/dev/null
+fi
 
 id -u huitz >/dev/null 2>&1 || useradd --system --home "$STATE_DIR" --shell /usr/sbin/nologin huitz
 install -d -o root -g root -m 755 /opt/huitzilopochtli

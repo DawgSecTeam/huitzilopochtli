@@ -57,7 +57,10 @@ Generated admin credentials are written to
 restart the service.
 
 `install.sh` is idempotent for code-only upgrades: it re-copies the bundle,
-keeps an existing `engine.env`, and restarts the unit.
+keeps an existing `engine.env`, and restarts the unit. On an upgrade it does
+**not** run `apt-get` — pulling 31 pending upgrades (3 of them python/glibc)
+while a field is live would swap the interpreter under the running engine. Run
+the package step yourself when provisioning a fresh host.
 
 ## Reloading a live engine
 
