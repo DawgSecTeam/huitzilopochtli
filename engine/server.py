@@ -2,6 +2,7 @@
 and admin token issuance behind stdlib http.server. Handlers stay small; all
 logic lives in the modules above."""
 import base64
+import contextlib
 import dataclasses
 import datetime
 import hmac
@@ -202,7 +203,37 @@ class _Flash:
 
 
 
-class Handler(ApiRoutesMixin, PublicRoutesMixin, AdminRoutesMixin, BaseHTTPRequestHandler):
+class DispatchCounted:
+    """Count a connection as *serving* only between reading a request line and
+    finishing the response.
+
+    ``ThreadingHTTPServer`` runs one thread per connection, so a thread — and a
+    connection slot — exists for every idle socket. On HTTP/1.0 an idle
+    connection parks inside ``readline()`` until its timeout, so counting open
+    connections as work in flight makes a reload wait on clients that sent
+    nothing. Cloudflare keeps idle origin connections open by design, which is
+    precisely why every production reload used to burn its whole drain budget on
+    a socket carrying no request. Mix this in before BaseHTTPRequestHandler."""
+
+    def parse_request(self):
+        note = getattr(self.server, "request_dispatching", None)
+        if note is not None and not getattr(self, "_counted", False):
+            self._counted_cm = note()
+            self._counted_cm.__enter__()
+            self._counted = True
+        return super().parse_request()
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        finally:
+            if getattr(self, "_counted", False):
+                self._counted = False
+                self._counted_cm.__exit__(None, None, None)
+
+
+class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+          AdminRoutesMixin, BaseHTTPRequestHandler):
     store: Store = None
     server_secret: bytes = b""
     admin_token: str = ""
@@ -969,25 +1000,36 @@ class _EngineHTTPServer(ThreadingHTTPServer):
         self._slots = threading.BoundedSemaphore(max_conns)
         self.event_slots = threading.BoundedSemaphore(
             min(max_conns - 1, max(1, max_conns // 4)))
+        # Requests being dispatched right now — the thing a stop waits for. Not
+        # the same as open connections: ThreadingHTTPServer keeps one thread per
+        # *connection*, and a connection that has said nothing parks in readline()
+        # for its whole 30 s timeout holding a slot. Cloudflare holds idle origin
+        # connections open as a matter of course, so counting slots made every
+        # production reload wait out its full budget on sockets carrying no work.
+        self._busy = 0
+        self._busy_cv = threading.Condition()
         self.ctx = ctx
         super().__init__(addr, handler)
 
-    def _slots_idle(self) -> bool:
-        """Try to take every connection slot, then put them straight back.
+    @contextlib.contextmanager
+    def request_dispatching(self):
+        """Mark a connection as actively serving a request."""
+        with self._busy_cv:
+            self._busy += 1
+        try:
+            yield
+        finally:
+            with self._busy_cv:
+                self._busy -= 1
+                self._busy_cv.notify_all()
 
-        A request holds its slot from the moment it is accepted until its handler
-        thread finishes, so holding them all is the same thing as nothing being
-        served. Meaningful only once the accept loop has stopped, because
-        otherwise a new connection could take a slot back between the two
-        halves."""
-        held = 0
-        for _ in range(self.max_conns):
-            if not self._slots.acquire(blocking=False):
-                break
-            held += 1
-        for _ in range(held):
-            self._slots.release()
-        return held >= self.max_conns
+    def requests_idle(self) -> bool:
+        with self._busy_cv:
+            return self._busy == 0
+
+    def requests_in_flight(self) -> int:
+        with self._busy_cv:
+            return self._busy
 
     def drain_inflight(self, timeout: float, also_idle=None) -> bool:
         """Wait until nothing is being served, then give up.
@@ -996,8 +1038,8 @@ class _EngineHTTPServer(ThreadingHTTPServer):
         for portal work running in threads that already answered their request
         (a claim started from the join page keeps going after the browser is
         redirected). Waiting on both in one loop matters: a request that has
-        finished can leave a portal call in the air, and slots alone would look
-        idle while it was still running.
+        finished can leave a portal call in the air, and the request count alone
+        would look idle while it was still running.
 
         Returns True when both went quiet within ``timeout``. False means the
         engine exits anyway: whatever that work had not yet written is picked up
@@ -1005,7 +1047,7 @@ class _EngineHTTPServer(ThreadingHTTPServer):
         """
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
-            if self._slots_idle() and (also_idle is None or also_idle()):
+            if self.requests_idle() and (also_idle is None or also_idle()):
                 return True
             if time.monotonic() >= deadline:
                 return False
@@ -1183,6 +1225,8 @@ def _portal_busy() -> dict:
 
 
 def _work_idle() -> bool:
+    """Portal work outstanding. Request dispatch is the other half of the drain's
+    quiet test and is counted by the server itself."""
     busy = _portal_busy()
     return not (busy["operations"] or busy["cleaning"] or busy["sweeps"])
 
@@ -1216,7 +1260,9 @@ def _drain(httpd, store, *, timeout: float, on_report=None) -> dict:
             pass
     else:
         drained = True
-    report = {"drained": drained, "busy": _portal_busy(),
+    report = {"drained": drained,
+              "requests": httpd.requests_in_flight() if httpd is not None else 0,
+              "busy": _portal_busy(),
               "seconds": round(time.monotonic() - started, 3)}
     if on_report is not None:
         try:

@@ -66,14 +66,17 @@ shell running boxbuilder — it otherwise silently falls back to `http://127.0.0
   state (pool, clock, board, locks) must never be globalized.
 - **An engine reload must not disrupt a live run.** A stop (SIGTERM — what
   `systemctl stop` *and* `restart` send) drains: the sweep loop stops, live SSE
-  pages close, and work still in the air is finished before the port is released
-  — including a portal call a request already handed to a worker thread (the
-  join page answers the browser first), which is why the drain watches the
-  `portal_operation` counters and not just connection slots. Nothing may
-  destroy, release, or re-provision pool state at start or stop: teardown stays
-  an explicit End action, an interrupted one is resumed from the store, and the
-  first sweep runs immediately so a reload does not stall claims or a due
-  scheduled end. Do not reintroduce a "refuse to deploy while live" gate.
+  pages close, and work still in the air is finished before the port is released.
+  "In the air" means a **request being dispatched** plus the portal calls worker
+  threads left running (`portal_operation` counters, sweep threads) — never open
+  connections. `ThreadingHTTPServer` holds a thread per connection and an idle
+  socket parks in `readline()` for its full timeout, so counting connections
+  makes every reload wait out its budget on clients that sent nothing; that was
+  the production stall behind `DispatchCounted`. Nothing may destroy, release, or
+  re-provision pool state at start or stop: teardown stays an explicit End
+  action, an interrupted one is resumed from the store, and the first sweep runs
+  immediately so a reload does not stall claims or a due scheduled end. Do not
+  reintroduce a "refuse to deploy while live" gate.
 - **Competition run clocks are per-player** (one team clock per seat, started
   at the seat's first box bind — at its join for a single-box competition —
   fixed duration, no pause) and all scoring timestamps remain engine receipt

@@ -105,7 +105,11 @@ claim, release or cleanup is resumed from stored state by the next sweep —
 which now runs immediately at start rather than after a whole interval. The one
 long thing a reload should not cut is an End-time teardown or a pause/resume cut
 in progress; those hold a portal operation the drain waits for, and both are
-retried if it runs out of time. A stop that found work still running, or any
+retried if it runs out of time. Only *work* is waited for — a dispatched request
+or a portal call — never an open connection: `ThreadingHTTPServer` keeps a thread
+per connection and an idle socket parks in `readline()` for its whole timeout, so
+counting connections would make every reload behind a proxy wait out its budget on
+clients that sent nothing. A stop that found work still running, or any
 competition live, writes `engine_start` / `engine_stop` to the audit log (and
 the console's **Audit** page) with the live list and whether the drain settled —
 `"drained": false` means something was cut and the next sweep is picking it up.

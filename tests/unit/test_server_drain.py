@@ -13,7 +13,7 @@ from engine import server as srv
 from engine.events import EventBus
 
 
-class _GateHandler(BaseHTTPRequestHandler):
+class _GateHandler(srv.DispatchCounted, BaseHTTPRequestHandler):
     """`/slow` parks a connection until the test lets it go; `/events` behaves
     like the SSE endpoint — a slot held open for a browser that never asks for
     anything."""
@@ -123,6 +123,25 @@ def test_drain_waits_for_a_request_still_being_served():
     assert httpd.drain_inflight(2.0) is True
 
 
+def test_an_idle_connection_does_not_hold_the_drain():
+    # ThreadingHTTPServer keeps a thread per connection, so a socket that has
+    # said nothing parks in readline() for its whole timeout. Counting those as
+    # work is why every reload behind Cloudflare used to burn the full budget on
+    # clients that never sent a request.
+    import socket as _socket
+    httpd = _serve(max_conns=4)
+    idle = _socket.create_connection(httpd.server_address, timeout=5)
+    try:
+        assert httpd.requests_in_flight() == 0
+        httpd.shutdown()
+        started = time.monotonic()
+        assert srv._drain(httpd, None, timeout=5.0)["drained"] is True
+        assert time.monotonic() - started < 1.0, "the drain waited on an idle socket"
+    finally:
+        idle.close()
+        httpd.server_close()
+
+
 def test_a_client_arriving_when_slots_are_gone_gets_an_answer():
     # The drain's "no more work" state is this same exhaustion path, so a client
     # that arrives during a reload reads a 503 and retries instead of a
@@ -178,7 +197,7 @@ def test_drain_waits_for_portal_work_a_finished_request_handed_off():
                               daemon=True)
     worker.start()
     assert ready.wait(5)
-    assert httpd._slots_idle(), "the claim thread should hold no slot"
+    assert httpd.requests_idle(), "the claim thread should be holding no request"
     started = time.monotonic()
     assert srv._drain(httpd, None, timeout=5.0)["drained"] is True
     assert time.monotonic() - started >= 1.0, "the drain did not wait for the call"
@@ -277,3 +296,23 @@ def test_health_advertises_the_drain_and_the_process_identity():
     # guard.py warns when the engine it is about to interrupt cannot drain.
     assert srv.GRACEFUL_STOP is True
     assert isinstance(srv.engine_build.STARTED_AT, float)
+
+
+def test_quiet_is_repolled_not_sampled_once():
+    # A connection that becomes a request after the drain started must still be
+    # waited for: the loop re-checks, it does not trust its first look.
+    httpd = _serve(max_conns=4)
+    _GateHandler.release.clear()
+    thread, box = _start_request(httpd, "/slow")
+    assert _GateHandler.entered.wait(5)
+    httpd.shutdown()
+    result = {}
+    watcher = threading.Thread(target=lambda: result.update(
+        drained=srv._drain(httpd, None, timeout=5.0)["drained"]))
+    watcher.start()
+    time.sleep(0.3)
+    assert watcher.is_alive(), "the drain gave up on a request it was serving"
+    _GateHandler.release.set()
+    watcher.join(8)
+    thread.join(5)
+    assert result.get("drained") is True and box.get("status") == 200
