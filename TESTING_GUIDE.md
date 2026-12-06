@@ -38,7 +38,9 @@ pytest -m proxmox          # opt-in live tier; needs tests/proxmox/.env
 plus a server verify of the vendored pure-Python implementation, so the ranked
 suite takes minutes even though each test is short (`test_ranked_loopback.py`
 alone is ~70s). Leave it running. One unit test (the root-write symlink guard)
-skips unless you run as root.
+only runs as root, and three others skip once you are root because they assert
+non-root file semantics — so `pytest` as yourself and once as root, and read the
+skip reasons. See [`tests/README.md`](tests/README.md#unit-tier).
 
 ## 2. Honor mode, by hand
 

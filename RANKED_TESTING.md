@@ -93,7 +93,11 @@ These describe the code as it stands; each maps to current behavior.
    §3; engine-side probing is a product decision, not a bug fix.
 2. **Idle connections hold `MAX_CONNS` slots for 30s.** `Handler.timeout` is
    hardcoded, not env-tunable. Bounded under the friendly-leaderboard threat
-   model; worth a knob if ranked is ever exposed to hostile networks.
+   model; worth a knob if ranked is ever exposed to hostile networks. They do
+   *not* hold a reload: the drain counts a request being dispatched, not an
+   open socket (see `AGENTS.md`, and `DispatchCounted` in `engine/server.py`),
+   so a field behind an edge with idle origin connections still restarts in
+   well under its budget.
 3. **Chunked request bodies read as empty** and become a generic 400. Not
    smuggle-able (HTTP/1.0-style, connection closed per response) and the agent
    never sends chunked bodies, but the error is unhelpful.
