@@ -152,22 +152,29 @@ Two shells: the engine in one, everything else in the other.
 **Shell 1 — start the engine:**
 
 ```bash
+mkdir -p "$MANUAL/ranked/boxes/manual-ranked"
 HUITZILOPOCHTLI_DB_PATH="$MANUAL/ranked/engine.db" \
+HUITZILOPOCHTLI_BOXES_DIR="$MANUAL/ranked/boxes" \
 HUITZILOPOCHTLI_PORT=8080 HUITZILOPOCHTLI_ADMIN_TOKEN=devtoken \
 HUITZILOPOCHTLI_CHECKIN_INTERVAL_S=5 python3 -m engine.server
 ```
 
-(mkdir `$MANUAL/ranked` first.) Expected: `huitzilopochtli engine listening on
-http://127.0.0.1:8080 (...)` plus a no-TLS warning (fine locally). The default
-bind is loopback; set `HUITZILOPOCHTLI_BIND=0.0.0.0` for boxes on a network.
+Expected: `huitzilopochtli engine listening on http://127.0.0.1:8080 (...)`
+plus a no-TLS warning (fine locally). The default bind is loopback; set
+`HUITZILOPOCHTLI_BIND=0.0.0.0` for boxes on a network.
+
+The engine serves exactly what the box folder holds: it parses every
+`<boxes>/<box>/scenario.yaml` itself and re-syncs at start, so the scenario
+must live there before the engine starts (an upload is not a serving path —
+see the token step below).
 
 **Shell 2 — compile a ranked scenario.** The base is the honor box; the
 `ranked:` block adds the engine and any ranked-only content.
 
 ```bash
-mkdir -p "$MANUAL/ranked/box"
+mkdir -p "$MANUAL/ranked/box" "$MANUAL/ranked/boxes/manual-ranked"
 echo "SECURE_BANNER" > "$MANUAL/ranked/box/banner.txt"
-cat > "$MANUAL/ranked/scenario.yaml" <<EOF
+cat > "$MANUAL/ranked/boxes/manual-ranked/scenario.yaml" <<EOF
 scenario:
   name: "ManualRankedTest"
   version: 1
@@ -194,27 +201,32 @@ sys.path.insert(0, '.')
 from authoring.compile import compile_scenario
 from common.crypto import signing
 priv, pub = signing.keypair()
-compile_scenario('$MANUAL/ranked/scenario.yaml', '$MANUAL/ranked/box', priv,
+compile_scenario('$MANUAL/ranked/boxes/manual-ranked/scenario.yaml', '$MANUAL/ranked/box', priv,
                  mode='ranked')
 "
 ```
 
-Upload the record (cache seed only — the picker reads the engine's boxes/
-folder) and mint an enrollment token:
+The engine reads that same `boxes/manual-ranked/scenario.yaml` itself, so it
+needs a restart (Ctrl-C, rerun the shell-1 command) if you started it before
+writing the file. Confirm the scenario is served, then mint an enrollment
+token:
 
 ```bash
-curl -s -X POST localhost:8080/admin/scenarios \
-  -H "Content-Type: application/json" \
-  -H "X-HUITZILOPOCHTLI-Admin-Token: devtoken" \
-  -d @"$MANUAL/ranked/box/engine_record.json"; echo
+curl -s localhost:8080/admin/api/scenarios \
+  -H "X-HUITZILOPOCHTLI-Admin-Token: devtoken"; echo
 curl -s -X POST localhost:8080/admin/tokens \
   -H "Content-Type: application/json" \
   -H "X-HUITZILOPOCHTLI-Admin-Token: devtoken" \
   -d '{"scenario_name": "ManualRankedTest", "ttl_s": 3600}'
 ```
 
-Expected: `{"ok": true, ...}`, then a JSON blob with a `"token"` — paste it
-below. Write the ranked config and run the agent (it loops until stopped):
+Do **not** seed the scenario with `POST /admin/scenarios` instead: the engine
+serves only what the box folder declares, so the next sync purges an uploaded
+name and the box's check-ins then fail `409 no engine record`.
+
+Expected: `{"scenarios": [{"name": "ManualRankedTest", "version": 1}]}` from
+the folder, then a JSON blob with a `"token"` — paste it below. Write the
+ranked config and run the agent (it loops until stopped):
 
 ```bash
 cat > "$MANUAL/ranked/box/agent_config.json" <<EOF
