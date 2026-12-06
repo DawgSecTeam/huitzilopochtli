@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -315,23 +316,37 @@ def test_drop_inert_artifact_refuses_group_writable_base(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() != 0, reason="needs root")
-def test_forensics_template_as_root_does_not_follow_planted_symlink(tmp_path):
+def test_forensics_template_as_root_does_not_follow_planted_symlink():
+    import tempfile
+
     import agent.__main__ as agent_main
 
-    home = tmp_path / "home"
-    home.mkdir()
-    os.chown(home, 65534, 65534)
-    victim = tmp_path / "victim"
-    victim.write_text("root-owned")
-    (home / "Forensics-Questions.txt.tmp").symlink_to(victim)
-    os.lchown(home / "Forensics-Questions.txt.tmp", 65534, 65534)
-    tmp_path.chmod(0o755)
+    # The write happens in a child dropped to the file owner's uid, so every
+    # directory above the target must be traversable by that user. tmp_path
+    # cannot be used: it sits under pytest's basetemp, which is 0700 root, so
+    # the child fails with EACCES before it ever reaches the symlink. This is
+    # why the test never passed anywhere -- it is skipped on every non-root
+    # run, and as root it failed on the fixture rather than on the guard.
+    base = Path(tempfile.mkdtemp(prefix="huitz-root-write-"))
+    base.chmod(0o755)
+    try:
+        home = base / "home"
+        home.mkdir()
+        os.chown(home, 65534, 65534)
+        victim = base / "victim"
+        victim.write_text("root-owned")
+        (home / "Forensics-Questions.txt.tmp").symlink_to(victim)
+        os.lchown(home / "Forensics-Questions.txt.tmp", 65534, 65534)
 
-    agent_main._write_forensics_template(str(home / "Forensics-Questions.txt"),
-                                         [(1, "q?")])
-    assert victim.read_text() == "root-owned"
-    assert os.stat(victim).st_uid == 0
-    assert os.stat(home / "Forensics-Questions.txt").st_uid == 65534
+        agent_main._write_forensics_template(str(home / "Forensics-Questions.txt"),
+                                             [(1, "q?")])
+        assert victim.read_text() == "root-owned"
+        assert os.stat(victim).st_uid == 0
+        written = home / "Forensics-Questions.txt"
+        assert os.stat(written).st_uid == 65534
+        assert os.stat(written).st_mode & 0o666 == 0o666
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX")
