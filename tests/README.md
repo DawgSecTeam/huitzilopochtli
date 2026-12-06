@@ -35,6 +35,17 @@ targets, and compare ranked output with the engine's box-folder loader. Keep
 scenario-specific tests for relationships the shared checks cannot infer,
 such as a forensic answer agreeing with its source data.
 
+**A root run is not a superset of an ordinary one.** One test only runs as
+root — the forensics-template symlink guard in `test_review_hardening.py` — and
+three assert non-root semantics and skip when euid is 0: the two file-mode
+cases in `test_engine_pool_config.py` ("root ignores file modes") and
+`test_forensics_template_provision.py` ("needs non-root"). So run the tier
+both ways before a release: as a normal user for the mode assertions, as root
+for the symlink guard. Each skip prints its own reason, so the counts tell you
+which direction you are missing. The engine VM carries PyYAML only (no pip),
+so a root run there needs pytest and fpdf2 shipped beside the tree —
+`PYTHONPATH` pointing at a copied `--target` install is enough.
+
 ## Integration tier
 
 Real subprocesses (`python3 -m agent`, `python3 -m engine.server`), real
