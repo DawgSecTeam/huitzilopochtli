@@ -4,6 +4,7 @@ pass, or pass for free). Severities: `error` = a planted value scored
 nowhere, or inputs that don't validate; `warning` = a scored path nothing
 plants, a missing theme asset, or a catalog-only config.
 """
+import fnmatch
 import json
 import os
 import re
@@ -104,6 +105,13 @@ def _mentioned(value: str, blobs: list) -> bool:
             pattern = re.compile(re.escape(ancestor) + r"(?![A-Za-z0-9._/-])")
             if any(pattern.search(blob) for _, blob in blobs):
                 return True
+        if any(
+            fnmatch.fnmatch(needle, pat)
+            for _, blob in blobs
+            for pat in _absolute_paths(blob)
+            if "*" in pat or "?" in pat
+        ):
+            return True
         return False
     tokens = [t for t in needle.replace(":", "/").replace("\\", "/").split("/")
               if len(t) >= 6]
@@ -327,7 +335,10 @@ def lint_box(spec, seed_dir: str = None, catalog: bool = False,
             said.add(token)
             if not token.startswith(("/opt/", "/home/", "/srv/", "/var/backups/", "/var/media/")):
                 continue
-            if any(token in value or value in token for value in planted_values):
+            if any(
+                token in value or value in token or fnmatch.fnmatch(value, token)
+                for value in planted_values
+            ):
                 continue
             if any(token in blob for blob in seed_text):
                 continue  # a bundled seed hardcodes this artefact
@@ -386,7 +397,8 @@ def _absolute_paths(blob: str) -> list:
     """Absolute paths mentioned anywhere in a check blob."""
     found, seen = [], set()
     for token in blob.replace('"', " ").replace("\\", " ").split():
-        if token.startswith("/") and len(token) > 3 and token not in seen:
-            seen.add(token)
-            found.append(token.rstrip(".,'\")"))
+        cleaned = token.rstrip(".,'\"();:]")
+        if cleaned.startswith("/") and len(cleaned) > 3 and cleaned not in seen:
+            seen.add(cleaned)
+            found.append(cleaned)
     return found

@@ -91,7 +91,7 @@ def test_file_regex_missing_extract_param_returns_clear_error():
 
 
 def test_file_regex_oversized_file_not_evaluated(tmp_path, monkeypatch):
-    # BUG-A4: a huge file can amplify a sloppy pattern; cap the read.
+    # A huge file can amplify a sloppy pattern; cap the read.
     from agent.checks import file_regex as fr
 
     monkeypatch.setattr(fr, "_CONTENT_LIMIT", 16)

@@ -2,14 +2,13 @@
 import dataclasses
 import hmac
 import json
-import os
-import re
 import time
 from typing import Optional
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 from common.scenario_record import validate_pool_spec
-from engine import admin_operations, auth, claims, competition, leaderboard, scenario as scenario_mod, web, workshop
+from engine import admin_operations, auth, claims, competition, scenario as scenario_mod, web, workshop
+from engine import pools, warmer
 
 
 class AdminRoutesMixin:
@@ -24,7 +23,7 @@ class AdminRoutesMixin:
         payload["competition"].update({
             "auto_end": comp.auto_end, "max_team_members": comp.max_team_members,
             "scenarios": [{"name": name, "version": version} for name, version in
-                          claims.lineup_of(self.store, comp)],
+                          pools.lineup_of(self.store, comp)],
         })
         members = self.store.team_members_by_competition(comp.id)
         slots = self.store.list_run_slots_for_competition(comp.id)
@@ -75,7 +74,7 @@ class AdminRoutesMixin:
                     details = json.loads(raw) if raw else None
                 except ValueError:
                     details = None
-                # The legacy reissue event stores its join code in the audit row.
+                # Older audit rows can contain plaintext join codes.
                 if row.action == "player_reissue" and isinstance(details, dict):
                     details.pop("code", None)
                 entry["details"] = details
@@ -125,11 +124,11 @@ class AdminRoutesMixin:
         for comp in comps:
             if comp.status == "ended":
                 continue
-            if claims.predeploy_blocker(self.store, comp, check_pin=False):
-                pool_warn[comp.id] = claims.POOL_SOURCE_MISSING_SHORT
+            if pools.predeploy_blocker(self.store, comp, check_pin=False):
+                pool_warn[comp.id] = pools.POOL_SOURCE_MISSING_SHORT
         self._send_html(200, web.admin_dashboard_page(
             comps, counts, session.csrf_token, pool_warn=pool_warn,
-            pool_counts=claims.portal_pool_counts()))
+            pool_counts=pools.portal_pool_counts()))
 
     _AUDIT_LIMIT_DEFAULT = 200
     _AUDIT_LIMIT_MAX = 1000
@@ -191,12 +190,12 @@ class AdminRoutesMixin:
         board = competition.leaderboard_payload(self.store, comp,
                                                 include_hidden=True)
         players = self.store.list_players(comp.id)
-        pool = claims.live_pool_status(comp, self.store)
-        pool_info = (claims.pool_details(self.store, comp)
+        pool = pools.live_pool_status(comp, self.store)
+        pool_info = (pools.pool_details(self.store, comp)
                      if tab in ("boxes", "all") else None)
         self._send_html(200, web.admin_competition_page(
             comp, board, players, session.csrf_token, msg, error,
-            warm=claims.warm_status(comp.id),
+            warm=warmer.warm_status(comp.id),
             team_members=self.store.team_members_by_competition(comp.id),
             slots_by_player=self.store.list_run_slots_for_competition(comp.id),
             lineup=[name for name, _version in
@@ -204,7 +203,7 @@ class AdminRoutesMixin:
                      [(comp.scenario_name, comp.scenario_version)])],
             pool=pool,
             pool_details=pool_info,
-            predeploy_warn=claims.predeploy_blocker(
+            predeploy_warn=pools.predeploy_blocker(
                 self.store, comp, pool=pool) or "",
             public_base=self._public_base(),
             tab=tab,
@@ -290,8 +289,6 @@ class AdminRoutesMixin:
                 session, "Players, members and duration must be numbers.",
                 values=submitted)
             return
-        # The picker is a multi-select lineup; one value is a one-entry lineup,
-        # so nothing downstream can tell the difference for a single box.
         scen_vals = [str(v) for v in raw_form.get("scenario", [])]
         lineup, seen_names = [], set()
         for val in scen_vals:
@@ -315,9 +312,7 @@ class AdminRoutesMixin:
                 session, "Pick a scenario from the list.",
                 values=submitted)
             return
-        # The picker only offers the box folder's current versions, so a
-        # mismatch here is a stale form: competitions migrate forward, never
-        # back-compatible. Enforced per lineup entry.
+        # A stale form must not start a competition on an outdated scenario version.
         sync_errors = scenario_mod.sync_box_scenarios(self.store)
         if sync_errors:
             self._render_admin_new_competition(
@@ -410,7 +405,7 @@ class AdminRoutesMixin:
                     minutes,
                     actor=actor,
                     remote_addr=self.client_address[0] if self.client_address else None,
-                    extend_pool_fn=claims.extend_pool_expiry,
+                    extend_pool_fn=pools.extend_pool_expiry,
                 )
             except competition.ExtendRefused as exc:
                 message = ("Competition is not live." if comp.status != "live"
@@ -561,9 +556,7 @@ class AdminRoutesMixin:
                         "Only ended competitions can be rerun.",
                         f"/admin/competitions/{comp.id}", admin=True))
                 return
-            # A rerun pins the old scenario version; if the box folder has
-            # moved on for any lineup entry, refuse rather than silently run a
-            # stale rubric.
+            # Check every lineup entry against the committed scenario version.
             lineup = self.store.get_competition_scenarios(comp.id) or \
                 [(comp.scenario_name, comp.scenario_version)]
             for s_name, s_ver in lineup:
@@ -624,7 +617,7 @@ class AdminRoutesMixin:
                 count = int(form.get("count", "0"))
             except (TypeError, ValueError):
                 count = 0
-            result = claims.start_warm(self.store, comp, count)
+            result = warmer.start_warm(self.store, comp, count)
             if result.get("status") == "error":
                 message = result.get("error") or "Could not start pre-deploy."
                 if session is None:
@@ -653,7 +646,7 @@ class AdminRoutesMixin:
                     self._render_admin_competition(session, comp.id,
                                                    error=message, tab="boxes")
                 return
-            lineup = claims.lineup_of(self.store, comp)
+            lineup = pools.lineup_of(self.store, comp)
             versions = dict(lineup)
             multi = len(lineup) > 1
             raw_scen = str(form.get("scenario_name", "")).strip()
@@ -676,7 +669,7 @@ class AdminRoutesMixin:
 
             if mode == "pin":
                 try:
-                    res = claims.pin_existing_pool(
+                    res = pools.pin_existing_pool(
                         self.store, comp, target_scen, pool_code)
                 except (ValueError, workshop.WorkshopError) as exc:
                     message = str(exc)
@@ -709,7 +702,7 @@ class AdminRoutesMixin:
                 return
 
             if mode == "override":
-                base_eff = claims.effective_pool_spec(
+                base_eff = pools.effective_pool_spec(
                     self.store, comp, target_scen,
                     versions.get(target_scen, comp.scenario_version)) or {}
                 spec = {}
@@ -774,7 +767,7 @@ class AdminRoutesMixin:
                 self.store.set_competition_pool_spec(comp.id, target_scen, spec)
                 cleared_pin = False
                 if str(form.get("reprovision", "")).strip().lower() in ("1", "on", "true"):
-                    cleared_pin = claims.retire_pool(self.store, comp, target_scen)
+                    cleared_pin = pools.retire_pool(self.store, comp, target_scen)
                 audit_detail = {
                     k: v for k, v in spec.items() if k != "template_vm_password"
                 }
@@ -824,11 +817,11 @@ class AdminRoutesMixin:
                 return
 
             for s_name in ([raw_scen] if raw_scen else versions):
-                if not claims.retire_pool(self.store, comp, s_name):
+                if not pools.retire_pool(self.store, comp, s_name):
                     self._send_json(409, {"error": "pool changes are unavailable during cleanup"})
                     return
             comp = self.store.get_competition(comp.id)
-            back = claims._back_url(comp, self._public_base())
+            back = pools._back_url(comp, self._public_base())
             claimed = 0
             for p in self.store.list_players(comp.id):
                 slots = self.store.list_run_slots(p.player_id)
@@ -864,7 +857,7 @@ class AdminRoutesMixin:
                 else:
                     self._render_admin_competition(session, comp.id, error=message)
                 return
-            pool_stats = claims.cleanup_pool(self.store, comp)
+            pool_stats = pools.cleanup_pool(self.store, comp)
             released = pool_stats["released"]
             if pool_stats["destroy_pending"] or self.store.has_pool_cleanup(comp.id):
                 message = "VM cleanup is still pending. The competition can be removed after cleanup."
@@ -919,7 +912,7 @@ class AdminRoutesMixin:
             return
         if action == "end":
             admin_operations.end_competition(self.store, comp.id, actor, remote_addr)
-            pool = claims.cleanup_pool(self.store, self.store.get_competition(comp.id))
+            pool = pools.cleanup_pool(self.store, self.store.get_competition(comp.id))
             if pool["destroy_pending"]:
                 self.store.add_audit("system", "competition_pool_cleanup_pending", comp.id)
             if session is None:
@@ -1044,7 +1037,7 @@ class AdminRoutesMixin:
                     f"/admin/competitions/{comp.id}" if comp else "/admin",
                     admin=True))
                 return
-            base, secret = claims.config()
+            base, secret = pools.config()
             if comp and base and secret:
                 uids = []
                 if slots:
@@ -1055,7 +1048,7 @@ class AdminRoutesMixin:
                     try:
                         workshop.push_prebind(
                             base, uid, code, secret=secret,
-                            back_url=claims._back_url(comp, self._public_base()))
+                            back_url=pools._back_url(comp, self._public_base()))
                     except workshop.WorkshopError:
                         pass
             self.store.add_audit(actor, "player_reissue", comp.id if comp else None,
@@ -1074,7 +1067,7 @@ class AdminRoutesMixin:
             if player.status not in ("invited", "running") or not has_unbound_slot:
                 self._send_json(409, {"error": "only an unbound slot can claim a VM"})
                 return
-            back = (claims._back_url(comp, self._public_base())
+            back = (pools._back_url(comp, self._public_base())
                     if comp else "")
             if slots and len(slots) > 1:
                 results = [
@@ -1110,8 +1103,7 @@ class AdminRoutesMixin:
                 self._send_json(409, {"error": "only a disqualified player "
                                                "can be reinstated"})
                 return
-            # Restore the status the seat actually had before the DQ; a blind
-            # "running" once resurrected a never-ran seat with a NULL clock.
+            # Restore the original status so an unstarted seat keeps its pending join.
             if player.finished_at is not None:
                 prior = "finished"
             elif has_any_bound and player.started_at is not None:
@@ -1120,15 +1112,15 @@ class AdminRoutesMixin:
                 prior = "invited"
             self.store.set_player_status(player.player_id, prior)
         elif action == "remove":
-            with claims.portal_operation(player.competition_id) as allowed:
-                with claims._player_lock(player.player_id):
+            with pools.portal_operation(player.competition_id) as allowed:
+                with pools._player_lock(player.player_id):
                     self.store.remove_player(player.player_id)
                 if allowed:
                     count, _pending = claims.drain_workshop_releases(
                         self.store, player.competition_id)
                     released = count > 0
         elif action == "release_box":
-            with claims.portal_operation(player.competition_id) as allowed:
+            with pools.portal_operation(player.competition_id) as allowed:
                 count, pending = (claims.release_seat_claims(self.store, player, bound_only=True)
                                   if allowed else (0, True))
             if pending:

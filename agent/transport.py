@@ -11,6 +11,8 @@ import ssl
 import urllib.error
 import urllib.request
 
+from typing import TYPE_CHECKING
+
 from common.canon import canonicalize
 from common.crypto import signing
 from common.version import AGENT_VERSION
@@ -26,12 +28,10 @@ from common.schema import (
     SlaStatus,
 )
 
-# Per-request timeout. The engine verifies a check-in's signature with a pure
-# Python Ed25519 implementation, and under a full field (dozens of boxes) the
-# verify gate can hold a request past 10 s. A 10 s client timeout then times
-# out, re-queues the bundle, and the next cycle times out on the same queue
-# head -- a self-reinforcing backlog. 30 s rides out a busy engine while still
-# failing a genuinely hung connection.
+if TYPE_CHECKING:
+    from agent.identity import Identity
+
+# Allow time for engine verification before retrying the queued check-in.
 _TIMEOUT_S = 30
 
 # Engine request bodies are capped at 1 MiB. Leave headroom for the canonical
@@ -128,6 +128,24 @@ class FatalTransportError(Exception):
     """A configuration error (bad TLS certificate) that retrying cannot fix."""
 
 
+def build_ssl_context(ca_cert_path=None) -> ssl.SSLContext:
+    """Build the TLS context for outbound engine requests.
+
+    Uses ``ca_cert_path`` when configured, else ``$HUITZILOPOCHTLI_CA_CERT``,
+    else the system trust store. Raises ``FatalTransportError`` if a custom CA
+    bundle cannot be loaded.
+    """
+    path = ca_cert_path or os.environ.get("HUITZILOPOCHTLI_CA_CERT", "").strip() or None
+    if not path:
+        return ssl.create_default_context()
+    try:
+        return ssl.create_default_context(cafile=path)
+    except (OSError, ssl.SSLError) as e:
+        raise FatalTransportError(
+            f"failed to load engine CA bundle {path!r}: {e}"
+        ) from e
+
+
 class _NetworkFailure(Exception):
     """Internal marker: a send attempt failed for transient/network reasons."""
 
@@ -154,14 +172,15 @@ class PermanentRejection(Exception):
 
 
 class TransportClient:
-    def __init__(self, engine_url: str, identity: "agent.identity.Identity",
-                 queue_path: str):
+    def __init__(self, engine_url: str, identity: "Identity",
+                 queue_path: str, ca_cert_path=None):
         """queue_path is an append-only local file used to persist signed
         bundles that failed to send, preserving seq/evidence, for retry on
         the next cycle (§9.5)."""
         self.engine_url = engine_url.rstrip("/")
         self.identity = identity
         self.queue_path = queue_path
+        self.ca_cert_path = ca_cert_path
         self._fail_path = queue_path + ".fail"
         self._dead_path = queue_path + ".dead"
 
@@ -341,8 +360,9 @@ class TransportClient:
             headers=headers,
             method="POST",
         )
+        ctx = build_ssl_context(self.ca_cert_path)
         try:
-            with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+            with urllib.request.urlopen(req, context=ctx, timeout=_TIMEOUT_S) as resp:
                 status = resp.status
                 resp_body = resp.read()
         except urllib.error.HTTPError as e:

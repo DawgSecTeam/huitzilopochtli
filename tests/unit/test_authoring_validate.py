@@ -303,3 +303,75 @@ def test_pool_block_rejects_unknown_keys_and_an_empty_block():
     parsed["pool"] = {}
     errors = validate_scenario_yaml(parsed, "x.yaml")
     assert any("'pool' must be a non-empty mapping" in e for e in errors)
+
+
+def test_type_aware_validation_catches_unknown_raw_field_and_type_mismatch():
+    parsed = _base()
+    parsed["checks"] = [
+        {
+            "id": "svc-bad-field",
+            "type": "service_state",
+            "category": "vuln",
+            "display": "Service active",
+            "max_points": 5,
+            "collect": {"service": "sshd"},
+            # Forgot field: active -> defaults to 'matched', which service_state does not emit
+            "expect": {"points": 5, "equals": True},
+        },
+        {
+            "id": "http-bad-type",
+            "type": "http_uptime",
+            "category": "vuln",
+            "display": "HTTP 200",
+            "max_points": 5,
+            "collect": {"url": "http://127.0.0.1/"},
+            # status is int, not str
+            "expect": {"points": 5, "field": "status", "equals": "200"},
+        },
+        {
+            "id": "wrong-data-matcher",
+            "type": "tcp_port",
+            "category": "vuln",
+            "display": "TCP open",
+            "max_points": 5,
+            "collect": {"host": "127.0.0.1", "port": 22},
+            "expect": {"points": 5, "data_equals": True, "field": "open"},
+        },
+        {
+            "id": "regex-on-bool",
+            "type": "package",
+            "category": "vuln",
+            "display": "Pkg regex",
+            "max_points": 5,
+            "collect": {"package": "ufw"},
+            "expect": {"points": 5, "field": "installed", "regex": "^true$"},
+        },
+    ]
+    errors = validate_scenario_yaml(parsed, "x.yaml")
+    assert any("targets raw field 'matched'" in e for e in errors)
+    assert any("compares http_uptime.status" in e for e in errors)
+    assert any("uses 'data_equals'" in e for e in errors)
+    assert any("uses 'regex' against non-string field package.installed" in e for e in errors)
+
+
+def test_type_aware_validation_recurses_into_combinators():
+    parsed = _base()
+    parsed["checks"] = [
+        {
+            "id": "combo-bad",
+            "type": "service_state",
+            "category": "vuln",
+            "display": "Service active+enabled",
+            "max_points": 5,
+            "collect": {"service": "sshd"},
+            "expect": {
+                "points": 5,
+                "all_of": [
+                    {"field": "active", "equals": True},
+                    {"field": "enabled", "equals": "yes"},
+                ],
+            },
+        },
+    ]
+    errors = validate_scenario_yaml(parsed, "x.yaml")
+    assert any("compares service_state.enabled" in e for e in errors)

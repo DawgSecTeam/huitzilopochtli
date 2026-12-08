@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "release/**"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install dev dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint all boxes
+        run: python3 -m boxbuilder lint --all
+
+      - name: Build agent zipapp smoke check
+        run: python3 packaging/build_zipapp.py
+
+      - name: Run unit tests
+        run: pytest tests/unit -q
+
+      - name: Run integration tests
+        run: pytest tests/integration -q

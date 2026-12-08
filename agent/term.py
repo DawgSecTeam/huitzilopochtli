@@ -315,12 +315,6 @@ class Style:
     def italic(self, text: str) -> str:
         return self.color(text, 3)
 
-    def dim(self, text: str) -> str:
-        return self.color(text, 2)
-
-    def reverse(self, text: str) -> str:
-        return self.color(text, 7)
-
 class Symbols:
     """Unicode when the stream can take it, ASCII otherwise."""
 
@@ -375,11 +369,6 @@ def ellipsize(text: str, width: int, symbols: Symbols) -> str:
     if width == 1:
         return ""
     return text[: width - 1] + symbols.ellipsis
-
-def pad(text: str, width: int) -> str:
-    if len(text) >= width:
-        return text[:width]
-    return text + " " * (width - len(text))
 
 def rule(width: int, symbols: Symbols) -> str:
     return symbols.hline * max(0, width)

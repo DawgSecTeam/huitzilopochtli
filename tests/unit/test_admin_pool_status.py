@@ -2,12 +2,13 @@
 
 The main web-page suite pins the rest of the admin comp page; these cover the
 portal-snapshot counter and the full-URL copy, which read data the page
-handler passes in (claims.live_pool_status, the server's public base).
+handler passes in (pools.live_pool_status, the server's public base).
 """
 import time
 
 from engine.store import CompetitionRecord
 from engine import web
+from engine import pools
 
 
 def _admin_page(*a, **k):

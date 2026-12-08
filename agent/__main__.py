@@ -1,62 +1,15 @@
-"""Agent entrypoint. See architecture.md §15."""
+"""Agent and scoring CLI entry point."""
 import os
-import subprocess  # noqa: F401 — re-exported for compat with tests
 import sys
-import time  # noqa: F401 — re-exported for compat with tests
 
 import agent.cli
 import agent.config
 import agent.platform.detect
 from agent.manifest import load_manifest
-from agent.runtime import (  # noqa: F401 — re-exported for compat with tests
-    _BOOT_ID_PATH,
-    _WallClock,
-    _cached_ranked_response,
-    _enrolled_marker_path,
-    _ensure_enrolled,
-    _executed_directives_path,
-    _grant_windows_write_acl,
-    _honor_interval_s,
-    _load_executed_directives,
-    _load_rubric,
-    _mark_enrolled,
-    _non_root_dir_owner,
-    _primary_desktop_dir,
-    _read_boot_id,
-    _run_directives,
-    _ranked_loop,
-    _run_honor,
-    _save_executed_directives,
-    _sync_desktop_copies,
-    _theme_title,
-    _warn_if_plain_http,
-    _write_forensics_template,
-    _write_ranked_placeholder,
-    _write_text_atomic,
-    honor_grade,
-    prepare_forensics,
-    run_ranked,
-)
-from common.schema import (  # noqa: F401 — re-exported for compat with tests
-    CheckSpec,
-    Manifest,
-    Mode,
-    Rubric,
-    RubricEntry,
-    SlaParams,
-)
+from agent.runtime import _run_honor, prepare_forensics, run_ranked
+from common.schema import Mode
 
 _DEFAULT_CONFIG_PATH = "agent_config.json"
-
-# Compatibility aliases for callers/tests importing legacy private names.
-_load_manifest = load_manifest
-_prepare_forensics = prepare_forensics
-_run_ranked = run_ranked
-_check_spec_from_dict = CheckSpec.from_dict
-_manifest_from_dict = Manifest.from_dict
-_sla_params_from_dict = SlaParams.from_dict
-_rubric_entry_from_dict = RubricEntry.from_dict
-_rubric_from_dict = Rubric.from_dict
 
 
 def main() -> None:

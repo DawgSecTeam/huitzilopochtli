@@ -1,16 +1,11 @@
-"""Multi-box claims, binds, and teardown (phase 2c).
-
-The fake-portal idioms match tests/unit/test_claims.py. The invariant under
-test is the plan's core promise: a single-scenario competition's claims,
-pools, bind behavior and teardown are byte-identical to v1.1, and a
-lineup's extra entries ride the same machinery per (competition, scenario).
-"""
+"""Claim, bind, and release VMs for each scenario in a lineup."""
 import time
 
 import pytest
 
 from common.schema import SCHEMA_VERSION
-from engine import claims, competition, scenario as scenario_mod
+from engine import claims, competition, scenario as scenario_mod, sweeper
+from engine import pools
 from engine.store import Store
 
 
@@ -47,7 +42,7 @@ def portal_snapshot(monkeypatch):
 
 
 def _pin(store, comp, scenario_name, code, multi):
-    name = claims.scenario_pool_name(comp.slug, scenario_name, multi)
+    name = pools.scenario_pool_name(comp.slug, scenario_name, multi)
     store.pin_competition_pool(comp.id, scenario_name, code, name)
 
 
@@ -147,11 +142,11 @@ def test_ensure_pool_provisions_per_entry_names(monkeypatch, store):
         return {"job_id": "j", "pool_code": f"P{len(provided)}"}
 
     monkeypatch.setattr(claims.workshop, "provision_pool", fake_provision)
-    pool, err = claims.ensure_pool(store, c, ("MB-B", 1))
+    pool, err = pools.ensure_pool(store, c, ("MB-B", 1))
     assert err is None and pool == "P1"
-    assert provided == [(claims.managed_pool_name(c, "MB-B"), 202)]
-    pool, err = claims.ensure_pool(store, c, ("MB-A", 1))
-    assert provided[1] == (claims.managed_pool_name(c, "MB-A"), 201)
+    assert provided == [(pools.managed_pool_name(c, "MB-B"), 202)]
+    pool, err = pools.ensure_pool(store, c, ("MB-A", 1))
+    assert provided[1] == (pools.managed_pool_name(c, "MB-A"), 201)
 
 
 def test_start_gate_checks_each_entry_against_its_own_template(
@@ -165,11 +160,11 @@ def test_start_gate_checks_each_entry_against_its_own_template(
                 "templates": {"CODEA": 201, "CODEB": 999}}
     monkeypatch.setattr("engine.pools.live_pool_status",
                         lambda c, s=None: dict(snapshot))
-    reason = claims.start_template_blocker(store, comp)
+    reason = pools.start_template_blocker(store, comp)
     assert reason and "CODEB clones template 999" in reason
     assert "MB-B's 202" in reason
     snapshot["templates"] = {"CODEA": 201, "CODEB": 202}
-    assert claims.start_template_blocker(store, comp) is None
+    assert pools.start_template_blocker(store, comp) is None
 
 
 def test_multi_box_binds_start_one_clock_and_keep_the_code(store, multi):
@@ -255,7 +250,7 @@ def test_sweep_retries_unbound_slot_of_a_running_seat(monkeypatch, store,
 
     monkeypatch.setattr(claims.workshop, "claim_vm", fake_claim)
     stats = {}
-    claims._sweep_one(store, store.get_competition(comp.id), SECRET,
+    sweeper._sweep_one(store, store.get_competition(comp.id), SECRET,
                       now + 10, stats.setdefault("s", {
                           "retried": 0, "polled": 0, "rotated": 0,
                           "cleaned": 0, "auto_ended": 0, "deferred": 0,
@@ -267,7 +262,7 @@ def test_sweep_retries_unbound_slot_of_a_running_seat(monkeypatch, store,
 def test_cleanup_tears_down_every_pool(monkeypatch, store, multi):
     comp, player, _code = multi
     released, destroyed, deleted = [], [], []
-    pools = [
+    portal_pools = [
         {"code": "CODEA", "name": "huitz-ranked-multi-comp-mb-a",
          "count": 1, "total": 1, "available": 0, "in_use": 1,
          "config": {"template_vm_id": 201}},
@@ -276,7 +271,7 @@ def test_cleanup_tears_down_every_pool(monkeypatch, store, multi):
          "config": {"template_vm_id": 202}},
     ]
     monkeypatch.setattr(claims.workshop, "list_pools",
-                        lambda *a, **k: pools)
+                        lambda *a, **k: portal_pools)
     gone = set()
     monkeypatch.setattr(claims.workshop, "release_vm",
                         lambda base, uid: released.append(uid))
@@ -293,7 +288,7 @@ def test_cleanup_tears_down_every_pool(monkeypatch, store, multi):
         [] if code in gone else ([900] if code == "CODEA" else [901]))
     for slot in store.list_run_slots(player.player_id):
         store.update_run_slot(slot.slot_id, claim_uid=f"u-{slot.scenario_name}")
-    stats = claims.cleanup_pool(store, comp)
+    stats = pools.cleanup_pool(store, comp)
     assert stats["destroyed"] == 2 and stats["deleted"] is True
     assert set(deleted) == {"CODEA", "CODEB"}
     assert sorted(released) == ["u-MB-A", "u-MB-B"]
@@ -305,12 +300,12 @@ def test_cleanup_tears_down_every_pool(monkeypatch, store, multi):
 
 def test_cleanup_keeps_only_the_failed_pin(monkeypatch, store, multi):
     comp, _player, _code = multi
-    pools = [
+    portal_pools = [
         {"code": "CODEA", "name": "huitz-ranked-multi-comp-mb-a", "count": 1},
         {"code": "CODEB", "name": "huitz-ranked-multi-comp-mb-b", "count": 1},
     ]
     monkeypatch.setattr(claims.workshop, "list_pools",
-                        lambda *a, **k: pools)
+                        lambda *a, **k: portal_pools)
     monkeypatch.setattr(claims.workshop, "release_vm", lambda *a, **k: None)
 
     def flaky_destroy(base, password, vmids):
@@ -327,7 +322,7 @@ def test_cleanup_keeps_only_the_failed_pin(monkeypatch, store, multi):
         return [900] if expected else []
 
     monkeypatch.setattr("engine.pools._pool_vmids", vmids)
-    stats = claims.cleanup_pool(store, comp)
+    stats = pools.cleanup_pool(store, comp)
     rows = dict((n, c) for n, c, _nm in
                 store.list_competition_pools(comp.id))
     assert rows["MB-A"] is None, "the cleaned pin is gone"

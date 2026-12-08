@@ -534,7 +534,7 @@ def build_proxmox_template(
             f"({'install-only' if no_bundle else 'plant+install'})")
         return plan
 
-    # Step 0: compile locally BEFORE touching Proxmox (fail fast).
+    # Validate and compile before allocating a VM.
     log(f"[proxmox-build] compiling {scenario_name} ({spec.mode}) locally...")
     compile_res = compile_box(
         spec,
@@ -545,7 +545,6 @@ def build_proxmox_template(
         log=log,
     )
 
-    # Step 1: full clone + boot + wait for agent & IP.
     new_vmid = client.next_vmid()
     cand_name = f"huitz-build-{new_vmid}"
     log(f"[proxmox-build] full-cloning {from_vmid} ({source_vm.get('name')}) -> "
@@ -602,7 +601,6 @@ def build_proxmox_template(
         log(f"[proxmox-build] waiting for SSH on {ip}:{ssh_port}...")
         wait_tcp(ip, ssh_port, timeout_s=ssh_timeout_s)
 
-        # Step 2: plant (if full build) + install.
         plant_res = None
         if not no_bundle:
             log(f"[proxmox-build] planting vulnerabilities on {ip}...")
@@ -619,7 +617,6 @@ def build_proxmox_template(
             log=log,
         )
 
-        # Step 3: verify + seal-prepare.
         log(f"[proxmox-build] verifying and running seal-prepare on {ip}...")
         provider, handle = _resolve_provider(spec.provider, None, log)
         try:
@@ -641,7 +638,6 @@ def build_proxmox_template(
                 + (seal_prep.get("reason") or "verify failed")
             )
 
-        # Step 4: drop snapshot, shutdown, convert to template, rename.
         previous_renamed = None
         if seal:
             if snapshot:
@@ -678,7 +674,6 @@ def build_proxmox_template(
                 log(f"[proxmox-build] warning: could not stamp the template description: {exc}")
             log(f"[proxmox-build] sealed template {new_vmid} ({final_name})")
 
-        # Step 5: optionally update pools.yaml.
         pools_updated = None
         if pools_file:
             pools_updated = update_pools_file(

@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 import pytest
 
-import agent.__main__ as agent_main
+import agent.runtime as runtime
+from agent.manifest import load_manifest
 import agent.identity
 from common.canon import canonicalize
 from common.crypto import signing
@@ -50,13 +51,13 @@ def test_load_manifest_fails_closed_without_key(tmp_path, keypair):
     priv, pub = keypair
     path = _signed_manifest(priv, tmp_path)
     with pytest.raises(ValueError, match="UNVERIFIED"):
-        agent_main._load_manifest(path, None)
+        load_manifest(path, None)
 
 
 def test_load_manifest_allows_unsigned_opt_out(tmp_path, keypair, capsys):
     priv, pub = keypair
     path = _signed_manifest(priv, tmp_path)
-    manifest = agent_main._load_manifest(path, None, allow_unsigned=True)
+    manifest = load_manifest(path, None, allow_unsigned=True)
     assert manifest.scenario_name == "sc"
     assert "SKIPPED" in capsys.readouterr().err
 
@@ -64,7 +65,7 @@ def test_load_manifest_allows_unsigned_opt_out(tmp_path, keypair, capsys):
 def test_load_manifest_verifies_signature(tmp_path, keypair):
     priv, pub = keypair
     path = _signed_manifest(priv, tmp_path)
-    manifest = agent_main._load_manifest(path, _key_file(pub, tmp_path))
+    manifest = load_manifest(path, _key_file(pub, tmp_path))
     assert manifest.scenario_name == "sc"
 
 
@@ -75,7 +76,7 @@ def test_load_manifest_rejects_tampered_body(tmp_path, keypair):
     data["scenario_name"] = "evil"
     open(path, "w").write(json.dumps(data))
     with pytest.raises(ValueError, match="FAILED signature verification"):
-        agent_main._load_manifest(path, _key_file(pub, tmp_path))
+        load_manifest(path, _key_file(pub, tmp_path))
 
 
 def test_load_manifest_rejects_malformed_base64_signature(tmp_path, keypair):
@@ -85,7 +86,7 @@ def test_load_manifest_rejects_malformed_base64_signature(tmp_path, keypair):
     data["_signature"] = "!!!not-base64!!!"
     open(path, "w").write(json.dumps(data))
     with pytest.raises(ValueError):
-        agent_main._load_manifest(path, _key_file(pub, tmp_path))
+        load_manifest(path, _key_file(pub, tmp_path))
 
 
 def _identity_file(tmp_path, priv=None, pub=None, box_id="box-1", last_seq=0):
@@ -179,11 +180,11 @@ def test_ensure_enrolled_does_not_write_marker_on_consumed_409(tmp_path, monkeyp
     identity = agent.identity.Identity(
         box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
 
-    confirmed = agent_main._ensure_enrolled(config, _FakeManifest(), identity)
+    confirmed = runtime._ensure_enrolled(config, _FakeManifest(), identity)
 
     assert confirmed is False
     import os
-    assert not os.path.exists(agent_main._enrolled_marker_path(config.identity_path))
+    assert not os.path.exists(runtime._enrolled_marker_path(config.identity_path))
 
 
 def test_ensure_enrolled_reports_fresh_enrollment(tmp_path, monkeypatch):
@@ -192,17 +193,17 @@ def test_ensure_enrolled_reports_fresh_enrollment(tmp_path, monkeypatch):
     identity = agent.identity.Identity(
         box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
 
-    assert agent_main._ensure_enrolled(config, _FakeManifest(), identity) is True
+    assert runtime._ensure_enrolled(config, _FakeManifest(), identity) is True
     import os
-    assert not os.path.exists(agent_main._enrolled_marker_path(config.identity_path))
+    assert not os.path.exists(runtime._enrolled_marker_path(config.identity_path))
 
 
 def test_marker_written_after_confirmed_checkin(tmp_path, monkeypatch):
     import os
     config = _FakeConfig(tmp_path)
-    agent_main._mark_enrolled(config.identity_path)
-    assert os.path.exists(agent_main._enrolled_marker_path(config.identity_path))
-    agent_main._mark_enrolled(config.identity_path)
+    runtime._mark_enrolled(config.identity_path)
+    assert os.path.exists(runtime._enrolled_marker_path(config.identity_path))
+    runtime._mark_enrolled(config.identity_path)
 
 
 class _FakeResponse:
@@ -261,20 +262,20 @@ def test_ranked_loop_survives_bad_directive_and_honors_next_checkin_s(
         if len(sleeps) >= 2:
             raise _StopLoop
 
-    monkeypatch.setattr(agent_main.agent.transport, "TransportClient", _FakeClient)
-    monkeypatch.setattr(agent_main.time, "sleep", _fake_sleep)
-    monkeypatch.setattr(agent_main.agent.collector, "run_all", lambda checks, ctx: [])
+    monkeypatch.setattr(runtime.agent.transport, "TransportClient", _FakeClient)
+    monkeypatch.setattr(runtime.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(runtime.agent.collector, "run_all", lambda checks, ctx: [])
     monkeypatch.setattr("agent.runtime._ensure_enrolled", lambda *a: False)
 
     identity = agent.identity.Identity(
         box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
-    monkeypatch.setattr(agent_main.agent.identity, "load_or_create",
+    monkeypatch.setattr(runtime.agent.identity, "load_or_create",
                         lambda path: identity)
 
     with pytest.raises(_StopLoop):
-        agent_main._run_ranked(config, manifest, ctx=None)
+        runtime.run_ranked(config, manifest, ctx=None)
 
-    assert sleeps[0] == 123
+    assert 123 <= sleeps[0] <= 128
     assert (tmp_path / "report.html").exists()
 
 
@@ -330,17 +331,17 @@ def test_run_over_response_is_rendered_before_exit(tmp_path, monkeypatch):
                          host_id="localhost", status=CollectorStatus.OK,
                          raw={"answer": "x"}, reason="answer recorded for Q1",
                          collected_monotonic=0.0, collected_wall_claim=0.0)]
-    monkeypatch.setattr(agent_main.agent.transport, "TransportClient", _OverClient)
-    monkeypatch.setattr(agent_main.time, "sleep", _fail_sleep)
-    monkeypatch.setattr(agent_main.agent.collector, "run_all",
+    monkeypatch.setattr(runtime.agent.transport, "TransportClient", _OverClient)
+    monkeypatch.setattr(runtime.time, "sleep", _fail_sleep)
+    monkeypatch.setattr(runtime.agent.collector, "run_all",
                         lambda checks, ctx: evidence)
     monkeypatch.setattr("agent.runtime._ensure_enrolled", lambda *a: False)
     identity = agent.identity.Identity(
         box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
-    monkeypatch.setattr(agent_main.agent.identity, "load_or_create",
+    monkeypatch.setattr(runtime.agent.identity, "load_or_create",
                         lambda path: identity)
 
-    agent_main._run_ranked(config, manifest, ctx=None)
+    runtime.run_ranked(config, manifest, ctx=None)
 
     snap = _json.loads((tmp_path / "report.json").read_text())
     assert snap["mode"] == "ranked"
@@ -542,7 +543,7 @@ def test_load_rubric_decodes_obfuscated_rubric(tmp_path):
     from common import rubric_codec
     path = tmp_path / ".score.rubric"
     path.write_bytes(rubric_codec.encode_rubric(_rubric_dict()))
-    rubric = agent_main._load_rubric(_RubricPathOnlyConfig(str(path)))
+    rubric = runtime._load_rubric(_RubricPathOnlyConfig(str(path)))
     assert rubric.scenario_name == "rubric-loader"
     assert rubric.scenario_version == 3
 
@@ -550,7 +551,7 @@ def test_load_rubric_decodes_obfuscated_rubric(tmp_path):
 def test_load_rubric_accepts_plain_json(tmp_path):
     path = tmp_path / "rubric.json"
     path.write_text(json.dumps(_rubric_dict()), encoding="utf-8")
-    rubric = agent_main._load_rubric(_RubricPathOnlyConfig(str(path)))
+    rubric = runtime._load_rubric(_RubricPathOnlyConfig(str(path)))
     assert rubric.scenario_name == "rubric-loader"
 
 
@@ -563,7 +564,7 @@ def _assert_actionable(excinfo, path):
 def test_load_rubric_missing_file_raises_actionable(tmp_path):
     path = tmp_path / "gone.rubric"
     with pytest.raises(ValueError) as excinfo:
-        agent_main._load_rubric(_RubricPathOnlyConfig(str(path)))
+        runtime._load_rubric(_RubricPathOnlyConfig(str(path)))
     _assert_actionable(excinfo, path)
 
 
@@ -571,7 +572,7 @@ def test_load_rubric_garbage_blob_raises_actionable(tmp_path):
     path = tmp_path / "rubric.bin"
     path.write_bytes(b"definitely-not-a-rubric")
     with pytest.raises(ValueError) as excinfo:
-        agent_main._load_rubric(_RubricPathOnlyConfig(str(path)))
+        runtime._load_rubric(_RubricPathOnlyConfig(str(path)))
     _assert_actionable(excinfo, path)
 
 
@@ -580,7 +581,7 @@ def test_load_rubric_structurally_bad_json_raises_actionable(tmp_path):
     path.write_text(json.dumps({"schema_version": SCHEMA_VERSION}),
                     encoding="utf-8")
     with pytest.raises(ValueError) as excinfo:
-        agent_main._load_rubric(_RubricPathOnlyConfig(str(path)))
+        runtime._load_rubric(_RubricPathOnlyConfig(str(path)))
     _assert_actionable(excinfo, path)
 
 
@@ -600,7 +601,7 @@ def test_honor_grade_fails_fast_before_collection(tmp_path):
     )
     with patch("agent.collector.run_all", _explode):
         with pytest.raises(ValueError, match="rubric"):
-            agent_main.honor_grade(config, manifest, ctx=None)
+            runtime.honor_grade(config, manifest, ctx=None)
 
 
 def _write_agent_config(tmp_path, **overrides):
@@ -631,7 +632,7 @@ def test_load_config_honor_with_rubric_path_loads(tmp_path):
 
 def test_plain_http_warning_fires_for_non_loopback_only(capsys):
     import types
-    from agent.__main__ import _warn_if_plain_http
+    from agent.runtime import _warn_if_plain_http
 
     def m(url):
         return types.SimpleNamespace(engine_url=url)
@@ -700,7 +701,7 @@ def test_plain_http_warning_is_printed_once_per_box(tmp_path, capsys):
     buries the lines that matter."""
     import types
 
-    from agent.__main__ import _warn_if_plain_http
+    from agent.runtime import _warn_if_plain_http
 
     marker = str(tmp_path / "identity.json.warned-plain-http")
     manifest = types.SimpleNamespace(engine_url="http://192.0.2.5:8080")

@@ -19,6 +19,7 @@ class AgentConfig:
     enrollment_token: Optional[str] = None  # consumed once on first boot
     allow_unsigned_manifest: bool = False  # dev escape hatch; fails closed when unset
     notifications: bool = True
+    ca_cert_path: Optional[str] = None  # optional PEM CA bundle for engine TLS
 
 
 def load_config(config_path: str) -> AgentConfig:
@@ -44,7 +45,7 @@ def load_config(config_path: str) -> AgentConfig:
     known = {"mode", "manifest_path", "rubric_path", "identity_path",
              "report_path", "checkin_interval_s", "authoring_public_key_path",
              "enrollment_token", "allow_unsigned_manifest", "notifications",
-             "engine_url"}
+             "engine_url", "ca_cert_path"}
     ignored = sorted(set(data) - known)
     if ignored:
         print(f"WARNING: config {config_path!r} carries keys the agent "
@@ -52,6 +53,14 @@ def load_config(config_path: str) -> AgentConfig:
               + (" (the signed manifest's engine_url is authoritative)"
                  if "engine_url" in ignored else ""),
               file=sys.stderr)
+
+    ca_cert_path = data.get("ca_cert_path")
+    if ca_cert_path is not None:
+        if not isinstance(ca_cert_path, str) or not ca_cert_path.strip():
+            raise ValueError(
+                f"config {config_path!r}: 'ca_cert_path' must be a non-empty string"
+            )
+        ca_cert_path = ca_cert_path.strip()
 
     config = AgentConfig(
         mode=Mode(data["mode"]),
@@ -64,6 +73,7 @@ def load_config(config_path: str) -> AgentConfig:
         enrollment_token=data.get("enrollment_token"),
         allow_unsigned_manifest=bool(data.get("allow_unsigned_manifest", False)),
         notifications=bool(data.get("notifications", True)),
+        ca_cert_path=ca_cert_path,
     )
 
     if config.mode == Mode.HONOR:

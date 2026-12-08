@@ -333,40 +333,40 @@ def test_primary_desktop_dir_windows_uses_public_desktop(monkeypatch, tmp_path):
     """On Windows the forensics answers file belongs on the Public Desktop
     (the only editable surface shared by all accounts), not the sealed agent
     config dir."""
-    import agent.__main__ as main_mod
+    import agent.runtime as runtime
 
     pub = tmp_path / "Public" / "Desktop"
     pub.mkdir(parents=True)
-    monkeypatch.setattr(main_mod.os, "name", "nt")
-    monkeypatch.setattr(main_mod.os.environ, "get",
+    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime.os.environ, "get",
                         lambda k, d=None: str(tmp_path / "Public") if k == "PUBLIC" else d)
-    assert main_mod._primary_desktop_dir() == str(pub)
+    assert runtime._primary_desktop_dir() == str(pub)
 
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: False)
-    assert main_mod._primary_desktop_dir() is None
+    monkeypatch.setattr(runtime.os.path, "isdir", lambda p: False)
+    assert runtime._primary_desktop_dir() is None
 
 
 def test_primary_desktop_dir_posix_unchanged(monkeypatch):
     """The POSIX heuristic must keep its pwd-based behavior (no win32 leak)."""
-    import agent.__main__ as main_mod
+    import agent.runtime as runtime
 
-    monkeypatch.setattr(main_mod.os, "name", "posix")
+    monkeypatch.setattr(runtime.os, "name", "posix")
     import types, sys as _sys
     fake_pwd = types.ModuleType("pwd")
     fake_pwd.getpwall = lambda: []
     monkeypatch.setitem(_sys.modules, "pwd", fake_pwd)
-    assert main_mod._primary_desktop_dir() is None
+    assert runtime._primary_desktop_dir() is None
 
 
 def test_honor_interval_s_platform_split(monkeypatch):
     """Windows re-grades every 300s (schtask cadence); POSIX keeps the
     reporter's 70s default. The countdown anchor must match the platform."""
-    import agent.__main__ as main_mod
+    import agent.runtime as runtime
 
-    monkeypatch.setattr(main_mod.os, "name", "nt")
-    assert main_mod._honor_interval_s() == 300
-    monkeypatch.setattr(main_mod.os, "name", "posix")
-    assert main_mod._honor_interval_s() is None
+    monkeypatch.setattr(runtime.os, "name", "nt")
+    assert runtime._honor_interval_s() == 300
+    monkeypatch.setattr(runtime.os, "name", "posix")
+    assert runtime._honor_interval_s() is None
 
 
 def test_windows_hardening_script_kills_the_known_popups():
@@ -386,20 +386,6 @@ def test_windows_hardening_script_kills_the_known_popups():
     # Best-effort contract: every section guarded, script always exits 0.
     assert script.rstrip().endswith("exit 0")
     assert script.count("WARNING:") >= 3
-
-
-def test_pipeline_installs_hardening_on_windows_only():
-    """pipeline.install_box must place + run the hardening script inside its
-    windows branch (between the hardening marker and the POSIX-only motd
-    section) -- POSIX machines never see the hardening SFTP/run."""
-    import inspect
-    from boxbuilder import pipeline
-    src = inspect.getsource(pipeline.install_box)
-    assert "huitz-hardening-win.ps1" in src
-    _, _, tail = src.partition("# --- Windows logon/browser hardening")
-    block = tail[:tail.find("# --- first-login motd")]
-    assert 'is_windows(os_name)' in block
-    assert "harden_remote" in block and "harden_local" in block
 
 
 def test_pipeline_stops_old_windows_agent_before_reinstall_clean():

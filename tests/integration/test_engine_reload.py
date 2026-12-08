@@ -282,10 +282,7 @@ def test_restart_over_a_live_competition_destroys_and_loses_nothing(field):
 
 
 def test_a_claim_in_the_air_lands_rather_than_being_cut(field):
-    # The join page answers the browser and keeps claiming in a detached thread,
-    # so the request is long finished by the time the portal answers. An abrupt
-    # stop used to lose the box the portal had just handed over — and with the
-    # sweep interval set to ten minutes here, nothing else could have covered it.
+    # The HTTP response completes while the claim still waits on the portal.
     engine = field(sweep_interval="600")
     db = engine.db
     _ReloadPortal.claim_delay = 3.0
@@ -309,9 +306,7 @@ def test_a_claim_in_the_air_lands_rather_than_being_cut(field):
 
 
 def test_the_reload_resumes_live_work_without_waiting_for_a_tick(field):
-    # The sweep loop used to sleep before its first tick, so a reload left every
-    # live competition stalled for a whole interval. The interval here is ten
-    # minutes: only a first tick that runs immediately can end this run.
+    # The scheduled End must run before the ten-minute sweep interval elapses.
     engine = field(sweep_interval="600")
     comp = engine.create("due", "Due To End")
     db = engine.db
@@ -343,10 +338,6 @@ def test_health_advertises_the_build_and_the_drain(field):
 
 
 def test_install_script_restarts_an_active_unit():
-    # `systemctl enable --now` is a no-op on a unit that is already running,
-    # which is how a code copy used to leave the OLD process serving the NEW
-    # tree. The deploy must restart explicitly and then prove a newer process
-    # is answering.
     script = os.path.join(REPO_ROOT, "engine", "deploy", "install.sh")
     with open(script, encoding="utf-8") as fh:
         text = fh.read()

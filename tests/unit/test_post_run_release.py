@@ -13,7 +13,8 @@ from common.crypto import signing
 from common.schema import Bundle, CollectorStatus, Directive, Evidence, \
     SCHEMA_VERSION
 from common.version import AGENT_VERSION
-from engine import claims, competition, scenario as scenario_mod
+from engine import claims, competition, scenario as scenario_mod, sweeper
+from engine import pools
 from engine.checkin import handle_checkin, _run_over_message
 from engine.store import Store
 
@@ -304,17 +305,17 @@ def released_vm(monkeypatch):
 def test_sweep_releases_box_after_grace(store, portal_env, released_vm):
     comp = _comp(store)
     p = _bound_player(store, comp, status="finished")
-    early = claims.sweep(store, b"k", now=T0 + 1200)
+    early = sweeper.sweep(store, b"k", now=T0 + 1200)
     assert released_vm == []
     assert early["released_boxes"] == 0
-    ontime = claims.sweep(store, b"k", now=T0 + 1801)
+    ontime = sweeper.sweep(store, b"k", now=T0 + 1801)
     assert ontime["released_boxes"] == 1
     assert released_vm == ["uid-1"]
     fresh = store.get_player(p.player_id)
     assert fresh.box_released_at is not None
     assert fresh.claim_uid is None and fresh.claim_url is None
     assert fresh.box_id == p.box_id
-    again = claims.sweep(store, b"k", now=T0 + 1900)
+    again = sweeper.sweep(store, b"k", now=T0 + 1900)
     assert again["released_boxes"] == 0
     assert released_vm == ["uid-1"]
 
@@ -325,7 +326,7 @@ def test_sweep_uses_ends_at_for_a_never_confirmed_expiry(
     p = _bound_player(store, comp, name="Grace", status="running",
                       ends_at=T0 - 3600, finished_at=None)
     monkeypatch.setenv("HUITZILOPOCHTLI_POST_RUN_GRACE_S", "60")
-    claims.sweep(store, b"k", now=T0 - 3500)
+    sweeper.sweep(store, b"k", now=T0 - 3500)
     assert released_vm == ["uid-1"]
     assert store.get_player(p.player_id).box_released_at is not None
 
@@ -337,7 +338,7 @@ def test_sweep_releases_disqualified_run_after_its_clock(
     # the window, the box goes back like any other finished run.
     p = _bound_player(store, comp, name="Dq", status="disqualified",
                       finished_at=None)
-    claims.sweep(store, b"k", now=p.ends_at + 1801)
+    sweeper.sweep(store, b"k", now=p.ends_at + 1801)
     assert released_vm == ["uid-1"]
     assert store.get_player(p.player_id).box_released_at is not None
 
@@ -352,12 +353,12 @@ def test_sweep_release_retries_after_a_portal_error(
         raise workshop_mod.WorkshopError("portal down")
 
     monkeypatch.setattr(claims.workshop, "release_vm", flaky)
-    borked = claims.sweep(store, b"k", now=T0 + 1801)
+    borked = sweeper.sweep(store, b"k", now=T0 + 1801)
     assert borked["release_errors"] == 1
     assert store.get_player(p.player_id).box_released_at is None
     monkeypatch.setattr(claims.workshop, "release_vm",
                         lambda base, uid, timeout=10.0: released_vm.append(uid))
-    claims.sweep(store, b"k", now=T0 + 1802)
+    sweeper.sweep(store, b"k", now=T0 + 1802)
     assert store.get_player(p.player_id).box_released_at is not None
     assert released_vm == ["uid-1"]
 
@@ -367,14 +368,14 @@ def test_running_with_live_clock_is_not_released(store, portal_env,
     comp = _comp(store)
     _bound_player(store, comp, name="Live", status="running",
                   ends_at=T0 + 3600, finished_at=None)
-    claims.sweep(store, b"k", now=T0 + 61)
+    sweeper.sweep(store, b"k", now=T0 + 61)
     assert released_vm == []
 
 
 def test_released_player_audit_trail(store, portal_env, released_vm):
     comp = _comp(store)
     p = _bound_player(store, comp, name="Audited", status="finished")
-    claims.sweep(store, b"k", now=T0 + 1801)
+    sweeper.sweep(store, b"k", now=T0 + 1801)
     audits = [a for a in store.list_audit(limit=50)
               if a.player_id == p.player_id]
     assert any(a.action == "player_box_released" for a in audits)
@@ -410,14 +411,14 @@ def test_auto_end_waits_for_the_access_window(store, portal_env, released_vm,
     closed = store.get_competition(comp.id)
 
     torn = []
-    monkeypatch.setattr(claims, "cleanup_pool",
+    monkeypatch.setattr(pools, "cleanup_pool",
                         lambda s, c: torn.append(c.slug) or
                         {"released": 0, "destroyed": 0, "deleted": True})
 
-    claims.sweep(store, b"k", now=T0 + 400)
+    sweeper.sweep(store, b"k", now=T0 + 400)
     assert store.get_competition(comp.id).status == "live"
     assert torn == []
 
-    claims.sweep(store, b"k", now=T0 + 1900)
+    sweeper.sweep(store, b"k", now=T0 + 1900)
     assert store.get_competition(comp.id).status == "ended"
     assert torn == ["post-run"]

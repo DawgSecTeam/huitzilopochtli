@@ -71,12 +71,9 @@ class CollectorStatus(str, Enum):
     OK = "ok"
     ERROR = "error"
     TIMEOUT = "timeout"
-    # Never collected: scores 0, neither solved nor failed. Compatible both
-    # ways — old agents never send it, requires-less checks never produce it.
+    # Missing prerequisites leave a check ungraded.
     UNAVAILABLE = "unavailable"
 
-
-# --- §6.1 CheckSpec (in Manifest — safe to ship to box) ---------------------
 
 @dataclass
 class CheckSpec:
@@ -108,8 +105,6 @@ class CheckSpec:
             requires=d.get("requires") or [],
         )
 
-
-# --- §6.2 Evidence (collector output — no verdict, no points) --------------
 
 @dataclass
 class Evidence:
@@ -152,8 +147,6 @@ class Evidence:
             collected_wall_claim=d.get("collected_wall_claim", 0.0),
         )
 
-
-# --- §6.3 RubricEntry (engine-only in ranked; on-box in honor) -------------
 
 @dataclass
 class SlaParams:
@@ -207,8 +200,6 @@ def scoring_component(matcher: dict, sla) -> str:
             return "forensics"
     return "hardening"
 
-
-# --- §6.4 Manifest (signed, shipped to box) ---------------------------------
 
 @dataclass
 class ForensicsQuestion:
@@ -269,8 +260,6 @@ class Manifest:
         )
 
 
-# --- §6.5 Rubric -------------------------------------------------------------
-
 @dataclass
 class Rubric:
     schema_version: int
@@ -289,8 +278,6 @@ class Rubric:
             entries=[RubricEntry.from_dict(e) for e in d.get("entries", [])],
         )
 
-
-# --- §6.6 Scoring result types (evaluator output) ---------------------------
 
 @dataclass
 class CheckResult:
@@ -324,8 +311,6 @@ class ScoreBreakdown:
     # without per-question results (§11.4); None from pre-split engines.
     forensics_points: Optional[int] = None
 
-
-# --- §9.4 Bundle (collector output assembled for transmission/evaluation) --
 
 @dataclass
 class Bundle:
@@ -370,8 +355,6 @@ class Bundle:
         )
 
 
-# --- §12 / §14.2 Directive + protocol response envelopes -------------------
-
 @dataclass
 class Directive:
     event_id: str
@@ -399,15 +382,6 @@ class CheckinResponse:
     # tells the box; scores stay excluded from the leaderboard.
     disqualified: bool = False
 
-
-@dataclass
-class EnrollResponse:
-    ok: bool
-    box_id: str
-    checkin_interval_s: int
-
-
-# --- §6.7 Validation ---------------------------------------------------------
 
 _REQUIRED_CHECK_SPEC_KEYS = (
     "id", "type", "category", "host_id", "collect_params",

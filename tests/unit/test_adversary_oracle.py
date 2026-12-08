@@ -167,9 +167,6 @@ def test_event_ids_are_stable_and_distinct_across_pool(make_store):
 
 
 def test_fire_time_is_stable_when_other_events_are_added_or_reordered(make_store):
-    """An event's fire time depends on its own id only: inserting another
-    event ahead of it in a re-uploaded pool must not reschedule it (it used to,
-    because one RNG stream was consumed in pool order -- round-3 S5 finding)."""
     existing = {"id": "e-existing", "action": "drop_inert_artifact",
                 "window_s": (100, 900), "params": {}}
     newcomer = {"id": "e-new", "action": "drop_inert_artifact",

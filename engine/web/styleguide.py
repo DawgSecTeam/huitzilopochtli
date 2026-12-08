@@ -1,8 +1,27 @@
-from engine.web.core import *  # noqa: F401,F403
-from engine.web import core as _core
-from engine.web.core import __all__ as _all
-globals().update({n: getattr(_core, n) for n in _all})
-from engine.web.public import _board_table, _stepper  # noqa
+from engine.web.core import (
+    _copy_btn,
+    _fmt_duration,
+    _rel_ts,
+    _service_dots,
+    _service_history,
+    _THEMES,
+    button,
+    callout,
+    card,
+    comp_badge,
+    comp_status_tag,
+    crumbs,
+    empty_state,
+    esc,
+    layout,
+    meter,
+    page_header,
+    player_badge,
+    stat,
+    stats,
+    tabs,
+)
+from engine.web.public import _board_table, _stepper
 
 
 def styleguide_page() -> str:

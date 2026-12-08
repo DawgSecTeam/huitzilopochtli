@@ -3,7 +3,6 @@
 ``collect_facts`` talks to the box once and returns raw facts; ``evaluate``
 is a pure function of (facts, expectations), unit-testable from a fixture;
 ``prepare_seal`` refuses to run unless verification passes."""
-import hashlib
 import json
 import os
 from dataclasses import dataclass, field
@@ -50,14 +49,6 @@ class Expectations:
     expected_key_sha: Optional[str] = None
     scenario_name: Optional[str] = None
 
-
-
-def _sha256_local(path: str) -> Optional[str]:
-    try:
-        with open(path, "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()
-    except OSError:
-        return None
 
 
 def _parse_kv_sections(stdout: str) -> dict:

@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-import agent.__main__ as agent_main
+import agent.runtime as runtime
 from agent import runlock
 from agent.config import load_config
 from agent.snapshot import build_snapshot, snapshot_path_for
@@ -65,7 +65,7 @@ def test_cached_ranked_response_survives_restart(tmp_path):
                           next_checkin_s=60)
     with open(snapshot_path_for(cfg.report_path), "w", encoding="utf-8") as f:
         json.dump(snap, f)
-    cached = agent_main._cached_ranked_response(cfg, manifest)
+    cached = runtime._cached_ranked_response(cfg, manifest)
     assert cached is not None
     assert cached.score.total == 42
     assert cached.next_checkin_s == 60
@@ -85,7 +85,7 @@ def test_cached_ranked_response_rejects_different_scenario(tmp_path):
                           next_checkin_s=60)
     with open(snapshot_path_for(cfg.report_path), "w", encoding="utf-8") as f:
         json.dump(snap, f)
-    assert agent_main._cached_ranked_response(cfg, manifest) is None
+    assert runtime._cached_ranked_response(cfg, manifest) is None
 
 
 def test_ranked_loop_holds_the_box_run_lock(tmp_path, monkeypatch):
@@ -106,11 +106,11 @@ def test_ranked_loop_holds_the_box_run_lock(tmp_path, monkeypatch):
 
     held = runlock.RunLock(cfg.identity_path + ".ranked.lock")
     assert held.acquire() is True
-    agent_main.run_ranked(cfg, manifest, ctx=None)
+    runtime.run_ranked(cfg, manifest, ctx=None)
     assert looped == []
 
     held.release()
-    agent_main.run_ranked(cfg, manifest, ctx=None)
+    runtime.run_ranked(cfg, manifest, ctx=None)
     assert looped == [1]
 
 
@@ -126,12 +126,12 @@ def test_ranked_placeholder_is_published_before_the_first_checkin(tmp_path):
         mode=Mode.RANKED, engine_url="http://127.0.0.1:9",
         hosts=["localhost"], checks=[],
     )
-    agent_main._write_ranked_placeholder(cfg, manifest)
+    runtime._write_ranked_placeholder(cfg, manifest)
     assert os.path.exists(cfg.report_path)
     with open(snapshot_path_for(cfg.report_path), encoding="utf-8") as f:
         snap = json.load(f)
     assert snap["awaiting_engine"] is True
-    assert agent_main._cached_ranked_response(cfg, manifest) is None
+    assert runtime._cached_ranked_response(cfg, manifest) is None
 
 
 def test_config_takes_the_engine_url_key_without_a_warning(tmp_path, capsys):
@@ -150,10 +150,7 @@ def test_config_still_warns_about_genuinely_unknown_keys(tmp_path, capsys):
 
 
 def test_ranked_loop_exits_when_the_first_checkin_never_lands(tmp_path, monkeypatch):
-    """A wedged first collection used to hold the box indefinitely, with the
-    platform unable to restart it (IgnoreNew on Windows, the loop never exits
-    elsewhere). Exiting is what makes the 5-minute trigger -- or systemd's
-    Restart= -- start a clean run."""
+
     import agent.identity
     import agent.transport
 
@@ -183,4 +180,4 @@ def test_ranked_loop_exits_when_the_first_checkin_never_lands(tmp_path, monkeypa
     monkeypatch.setattr(agent.transport, "TransportClient", _Rejecting)
 
     with pytest.raises(SystemExit):
-        agent_main.run_ranked(cfg, manifest, ctx=None)
+        runtime.run_ranked(cfg, manifest, ctx=None)

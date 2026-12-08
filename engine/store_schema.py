@@ -81,8 +81,6 @@ CREATE TABLE IF NOT EXISTS engine_meta (
     value TEXT NOT NULL
 );
 
--- Ranked competition mode (v1.1). All additive; legacy rows keep NULL
--- competition_id/player_id and retain the pre-competition behavior.
 CREATE TABLE IF NOT EXISTS competitions (
     id TEXT PRIMARY KEY,
     slug TEXT NOT NULL UNIQUE,
@@ -98,12 +96,7 @@ CREATE TABLE IF NOT EXISTS competitions (
     max_team_members INTEGER NOT NULL DEFAULT 10,
     duration_s INTEGER NOT NULL,
     workshop_pool_code TEXT,
-    -- The portal pool name this competition's entry provisioned. A pool the
-    -- engine creates is named huitz-ranked-<competition-id>-<lineup-entry-id>
-    -- (engine/pools.py:managed_pool_name); the legacy huitz-ranked-<slug>
-    -- form survives only when the engine adopts an operator-created pool.
-    -- Stored rather than derived so teardown ownership survives a slug change
-    -- and a sibling slug (demo vs demo-2) can never match by prefix.
+    -- Exact pool name used to match teardown ownership.
     workshop_pool_name TEXT,
     -- End automatically once joins are closed and every run has finished
     -- (multi-event hygiene: a forgotten live competition pins a whole pool).
@@ -158,8 +151,7 @@ CREATE TABLE IF NOT EXISTS players (
     -- seat's adversary schedule anchor (t0) on resume so suspended windows
     -- do not fire as a burst.
     pause_offset_s REAL NOT NULL DEFAULT 0,
-    -- v1.2 teams: long-lived per-seat link token so any member's browser can
-    -- reach the run (the one-time join code binds the box, not the people).
+    -- Long-lived browser link shared by members of a seat.
     team_token_hash TEXT,
     team_token_plain TEXT,
     UNIQUE (competition_id, display_name_norm)
@@ -168,9 +160,7 @@ CREATE TABLE IF NOT EXISTS players (
 CREATE TABLE IF NOT EXISTS team_members (
     player_id TEXT NOT NULL,
     handle TEXT NOT NULL,
-    -- Case-folded, whitespace-collapsed handle: self-serve joins dedup on
-    -- it, so "Anne D" and "anne d" are one member (the display form kept
-    -- in handle is whichever spelling joined first).
+    -- Lowercase handle with collapsed whitespace, unique within a seat.
     handle_norm TEXT NOT NULL,
     added_at REAL NOT NULL,
     PRIMARY KEY (player_id, handle_norm)
@@ -200,14 +190,7 @@ CREATE TABLE IF NOT EXISTS player_boxes (
     PRIMARY KEY (player_id, box_id)
 );
 
--- Multi-box competitions (v1.2). All three tables are additive: a
--- single-scenario competition has exactly one row in each, equal to the
--- mirror columns it also keeps (competitions.scenario_name/_version,
--- players.box_id/claim_*, competitions.workshop_pool_*), so every pre-v1.2
--- reader sees precisely what it saw before.
---
--- The lineup: which scenarios a competition hands out, position-ordered.
--- Entry 0 is the "primary" scenario whose mirrors the legacy columns carry.
+-- Position 0 is mirrored on the competition and player rows.
 CREATE TABLE IF NOT EXISTS competition_scenarios (
     competition_id TEXT NOT NULL,
     scenario_name TEXT NOT NULL,
@@ -243,11 +226,7 @@ CREATE TABLE IF NOT EXISTS run_slots (
 CREATE INDEX IF NOT EXISTS idx_run_slots_box ON run_slots(box_id);
 CREATE INDEX IF NOT EXISTS idx_run_slots_comp ON run_slots(competition_id);
 
--- Per-scenario pool pins. The pool NAME keeps the exact full stored string
--- as its teardown anchor (one pool per competition-scenario). The name is
--- whatever the pin was created with: managed pools are named
--- huitz-ranked-<competition-id>-<lineup-entry-id>, and the legacy
--- huitz-ranked-<slug> form appears only on an adopted operator pool.
+-- Teardown matches the stored pool identity exactly.
 CREATE TABLE IF NOT EXISTS competition_pools (
     competition_id TEXT NOT NULL,
     scenario_name TEXT NOT NULL,

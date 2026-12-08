@@ -199,15 +199,6 @@ class ProvisionQueue:
         if self._thread is not None:
             self._thread.join(timeout=5.0)
 
-    def reset_for_tests(self) -> None:
-        self.close()
-        with self._lock:
-            self._requests.clear()
-            self._fills.clear()
-            self._in_flight = 0
-            self._closed = False
-            self._thread = None
-
     # -- internals ---------------------------------------------------------
 
     def _submit(self, request: _Request) -> None:

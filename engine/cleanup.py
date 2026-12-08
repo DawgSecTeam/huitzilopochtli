@@ -10,7 +10,7 @@ import json
 import os
 import sys
 
-from engine import claims
+from engine import pools
 from engine.store import Store
 
 DEFAULT_DB = "/var/lib/huitzilopochtli/engine.db"
@@ -40,20 +40,20 @@ def main(argv=None) -> int:
                               "error": f"no competition {args.slug!r}"}))
             return 1
         if args.dry_run:
-            pools = store.list_competition_pools(comp.id)
+            pins = store.list_competition_pools(comp.id)
             print(json.dumps({
                 "ok": True, "dry_run": True, "slug": comp.slug,
                 "status": comp.status, "pool": comp.workshop_pool_code,
-                "pool_name": claims.pool_name_for(comp),
+                "pool_name": pools.pool_name_for(comp),
                 "pools": [{"scenario": n, "pool": c, "pool_name": nm}
-                          for n, c, nm in pools] if len(pools) > 1 else [],
+                          for n, c, nm in pins] if len(pins) > 1 else [],
                 "players": [p.display_name for p in store.list_players(comp.id)],
             }))
             return 0
         if comp.status != "ended":
             print(json.dumps({"ok": False, "error": "end this competition before cleaning up"}))
             return 1
-        stats = claims.cleanup_pool(store, comp)
+        stats = pools.cleanup_pool(store, comp)
         ok = not stats["destroy_pending"]
         print(json.dumps({"ok": ok, "slug": comp.slug, **stats}))
         return 0 if ok else 1
@@ -69,14 +69,14 @@ def main(argv=None) -> int:
             "competitions": [
                 {"slug": c.slug, "status": c.status,
                  "pool": c.workshop_pool_code,
-                 "pool_name": claims.pool_name_for(c),
+                 "pool_name": pools.pool_name_for(c),
                  "players": [p.display_name for p in store.list_players(c.id)]}
                 for c in targets],
         }))
         return 0
     results = []
     for comp in targets:
-        stats = claims.cleanup_pool(store, comp)
+        stats = pools.cleanup_pool(store, comp)
         results.append({"slug": comp.slug, **stats})
     ok = all(not r.get("destroy_pending") for r in results)
     print(json.dumps({"ok": ok, "competitions": results}))

@@ -100,6 +100,31 @@ def test_install_honor_agent_config_shape(tmp_path, fake_provider_factory):
     assert cfg["checkin_interval_s"] is None
 
 
+@pytest.mark.parametrize("os_name", ["windows", "posix"])
+def test_install_runs_windows_hardening_only_on_windows(
+        os_name, tmp_path, fake_provider, fake_provider_factory, monkeypatch):
+    start = fake_provider.start
+
+    def start_with_platform(config):
+        handle = start(config)
+        handle.os_name = os_name
+        handle.run_ps = handle.run
+        return handle
+
+    monkeypatch.setattr(fake_provider, "start", start_with_platform)
+    result = install_box(
+        _spec("honor"), artifacts_dir=str(tmp_path),
+        compile_result=_compile_result(tmp_path, "honor"),
+        provider_factory=fake_provider_factory, init_kind="none", log=lambda *a: None,
+    )
+    handle = fake_provider.last_handle
+    script = "huitz-hardening-win.ps1"
+    windows = os_name == "windows"
+    assert result["hardening"] is (True if windows else None)
+    assert any(remote.endswith(script) for _, remote, _ in handle.puts) == windows
+    assert any(script in command for command in handle.runs) == windows
+
+
 def test_install_ranked_places_files_without_rubric(tmp_path, fake_provider_factory,
                                                      fake_provider, monkeypatch):
     from boxbuilder import engine as eng_mod

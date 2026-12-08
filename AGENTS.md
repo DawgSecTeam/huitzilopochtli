@@ -71,8 +71,8 @@ shell running boxbuilder — it otherwise silently falls back to `http://127.0.0
   threads left running (`portal_operation` counters, sweep threads) — never open
   connections. `ThreadingHTTPServer` holds a thread per connection and an idle
   socket parks in `readline()` for its full timeout, so counting connections
-  makes every reload wait out its budget on clients that sent nothing; that was
-  the production stall behind `DispatchCounted`. Nothing may destroy, release, or
+  makes every reload wait out its budget on clients that sent nothing; see
+  `DispatchCounted` in `engine/http_support.py`. Nothing may destroy, release, or
   re-provision pool state at start or stop: teardown stays an explicit End
   action, an interrupted one is resumed from the store, and the first sweep runs
   immediately so a reload does not stall claims or a due scheduled end. Do not
@@ -190,11 +190,11 @@ password, VMID, bridge, or engine address — and never put one in `box.yaml`.
 - **Tests:** `pytest` runs unit + integration (Proxmox tier is deselected by
   default; opt in with `pytest -m proxmox` — it is a live tier whose targets
   and credentials come from the gitignored `tests/proxmox/.env`, never from
-  committed code or docs). The ranked suites take ~3min — that's the vendored
-  Ed25519 (~seconds per sign/verify), not a hang.
+  committed code or docs). Ranked suites using the pure-Python Ed25519 backend
+  can take several minutes.
   boxbuilder tests: `tests/unit/test_boxbuilder_*.py` and
   `tests/integration/boxbuilder/`. Hands-on walkthrough: `TESTING_GUIDE.md`;
-  ranked-mode coverage matrix (what is covered, known defects, backlog):
+  ranked-mode coverage matrix (what is covered, known limits and gaps):
   `RANKED_TESTING.md`; tier details: `tests/README.md`;
   install layout: `packaging/README.md`.
 - **`artifacts/` is gitignored and holds secrets** (authoring key, rubric) —

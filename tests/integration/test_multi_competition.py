@@ -1,11 +1,4 @@
-"""Two competitions live at once, over real HTTP + a fake workshop portal.
-
-The point of this test is isolation, not scoring: each competition provisions
-its own portal pool, and ending one must destroy only its own clones. The
-``demo`` / ``demo-2`` slug pair is deliberate -- End followed by Rerun creates
-exactly that, and the portal names clones ``<pool name>-<n>``, so a slug-prefix
-match used to destroy the sibling's running boxes.
-"""
+"""Verify pool isolation for concurrent competitions with overlapping slugs."""
 import base64
 import http.client
 import json

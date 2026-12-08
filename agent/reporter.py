@@ -1,16 +1,11 @@
-"""Static HTML report renderer. See architecture.md §13.
-
-Scoring/data-driven fragments only; the visual shell lives in
-agent/report_page.py, the derived facts in agent/board.py (shared with
-the huitz CLI and the report.json snapshot)."""
+"""Render the static HTML score report from the shared board model."""
 import html
 import math
 import time
 
 from agent import board as board_mod
-from agent.report_page import (
-    accent_css, countdown_script, masthead_html, page_shell, tabs_script,
-)
+from agent.report_page import countdown_script, tabs_script
+from common.html_shell import accent_css, masthead_html, page_shell
 from common.schema import Mode, SLA_HISTORY_MAX, ScoreBreakdown
 
 REFRESH_SECONDS = 15  # display refresh only, never a scoring input

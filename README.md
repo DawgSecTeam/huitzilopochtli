@@ -46,6 +46,7 @@ huitz score        # or: huitz watch / huitz forensics / huitz grade
 | `engine/` | Ranked-mode server: enrollment, check-in, SLA ledger, adversary scheduler, competitions, leaderboard. |
 | `authoring/` | Scenario compile + sign toolchain, run on the author's machine. |
 | `debrief/` | Post-competition team debrief reports: read-only over the store, one PDF per team. |
+| `admin_mcp/` | Stdio MCP bridge exposing admin competition workflows to AI agents. |
 | `boxbuilder/` | Practice-box factory: pairs nakon-planted vulns with huitz scoring checks. |
 | `packaging/` | Zipapp and engine bundles, init units, and re-arm/reset tooling. |
 | `tests/` | Unit, integration, and live-infrastructure test tiers. |

@@ -1,8 +1,37 @@
-from engine.web.core import *  # noqa: F401,F403
-from engine.web import core as _core
-from engine.web.core import __all__ as _all
-globals().update({n: getattr(_core, n) for n in _all})
-from engine.web.public import _players_joined, _board_table  # noqa
+import json
+import re
+import time
+from typing import Optional
+
+from engine.store import CompetitionRecord
+from engine.web.core import (
+    _competition_ends_line,
+    _copy_btn,
+    _countdown_span,
+    _fmt_dt_input,
+    _fmt_duration,
+    _fmt_short_ts,
+    _fmt_ts,
+    _PLAYER_STATUS,
+    _rel_ts,
+    _score_cell,
+    _service_dots,
+    button,
+    callout,
+    card,
+    comp_status_tag,
+    crumbs,
+    empty_state,
+    esc,
+    layout,
+    meter,
+    page_header,
+    sanitize_accent,
+    stat,
+    stats,
+    tabs,
+)
+from engine.web.public import _board_table, _players_joined
 
 
 def login_page(error: str = "", csrf: str = "") -> str:
@@ -403,7 +432,6 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
         has_override = bool(entry.get("has_override"))
         has_pw = bool(eff.get("has_password"))
 
-        # --- Pin existing pool form ---
         opts = ['<option value="">Select a workshop pool</option>']
         for p in portal_pools:
             pcode = p.get("code") or ""
@@ -459,7 +487,6 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
             '</div></div></details>'
         )
 
-        # --- Provisioning config override form ---
         tpl_val = esc(eff.get("template_vm_id", ""))
         acc_val = str(eff.get("template_vm_access_method") or "ssh").lower()
         user_val = esc(eff.get("template_vm_username", ""))

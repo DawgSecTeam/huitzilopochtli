@@ -288,10 +288,6 @@ def test_admin_tokens_and_scenarios_succeed_with_correct_token(engine, tmp_path)
 
 
 def test_admin_scenarios_rejects_invalid_rubric_with_400(engine, tmp_path):
-    """POST /admin/scenarios used to store body['rubric'] verbatim with no
-    validation, so a malformed rubric landed in the DB and later crashed
-    /checkin with an unhandled 500. The handler now runs validate_rubric and
-    rejects the upload with 400 + a details list."""
     base_url, admin_token, _db_path, _proc = engine
     bad_record = {
         "rubric": {

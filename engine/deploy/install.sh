@@ -18,20 +18,13 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
-# Report what is live before the code underneath it moves. This used to be a
-# refusal, because the swap killed the process mid-request; a reload now drains
-# in-flight work instead (engine/server.py) and a live competition's pools,
-# clocks, claims and scores all survive in SQLite and on the portal. So: a
-# report, not a gate. See engine/deploy/guard.py.
 PRE_FLIGHT=0
 if HEALTH=$(curl -fsS --max-time 3 "$HEALTH_URL" 2>/dev/null); then
   PRE_FLIGHT=1
   printf '%s' "$HEALTH" | python3 "$SRC_DIR/engine/deploy/guard.py" || true
 fi
 
-# Whether /health is answered by a process started after $1. A code copy that
-# never restarted the unit is exactly as healthy as a real upgrade, and keeps
-# serving the old tree -- so "200 OK" alone proves nothing.
+# Check the process start time to verify the new build is serving requests.
 health_is_newer_than() {
   python3 -c '
 import json, sys
@@ -50,11 +43,7 @@ rollback_hint() {
   echo "  tar xzf $SNAPSHOT -C /opt && chmod -R a-w /opt/huitzilopochtli && systemctl restart $UNIT" >&2
 }
 
-# apt is for provisioning a fresh host, not for upgrading code. On an upgrade it
-# is a hazard: `apt-get install python3` pulls whatever is pending, so a routine
-# code reload can swap the interpreter under a live engine (this host had 31
-# upgrades queued, 3 of them python/glibc). Upgrades get the packages they
-# already have and say so; run the apt line yourself when you want it.
+# Install system packages only when provisioning a fresh host.
 if [[ -f "$APP_DIR/engine/server.py" ]]; then
   echo "upgrade: leaving packages alone (python3=$(python3 -V 2>&1));" \
        "run apt-get manually if this host still needs provisioning" >&2
@@ -68,9 +57,6 @@ id -u huitz >/dev/null 2>&1 || useradd --system --home "$STATE_DIR" --shell /usr
 install -d -o root -g root -m 755 /opt/huitzilopochtli
 install -d -o root -g root -m 755 "$APP_DIR" "$APP_DIR/common" "$APP_DIR/engine" "$APP_DIR/deploy"
 install -d -o huitz -g huitz -m 700 "$STATE_DIR" "$BACKUP_DIR"
-# Snapshot the tree that is live right before it is replaced. If the new build
-# does not come back up, rollback is one printed command instead of an operator
-# reconstructing a half-copied /opt over live competitions.
 if [[ "$PRE_FLIGHT" = 1 && -d "$APP_DIR/engine" ]]; then
   SNAPSHOT="$BACKUP_DIR/pre-redeploy-$(date -u +%Y%m%dT%H%M%SZ)-opt.tgz"
   tar czf "$SNAPSHOT" -C /opt huitzilopochtli 2>/dev/null || SNAPSHOT=""
@@ -79,34 +65,24 @@ chmod -R u+w "$APP_DIR" 2>/dev/null || true
 cp -a "$SRC_DIR/common/." "$APP_DIR/common/"
 cp -a "$SRC_DIR/engine/." "$APP_DIR/engine/"
 cp -a "$SRC_DIR/engine/deploy/." "$APP_DIR/deploy/"
-# The engine serves exactly what boxes/ holds (admin picker), so the bundle
-# must carry it.
 if [[ -d "$SRC_DIR/boxes" ]]; then
   install -d -o root -g root -m 755 "$APP_DIR/boxes"
   cp -a "$SRC_DIR/boxes/." "$APP_DIR/boxes/"
 else
   echo "WARNING: bundle has no boxes/ folder; the admin picker will be empty" >&2
 fi
-# Build identity. /health and the admin dashboard report this file's commit, so
-# leaving the previous build's copy in place makes a fresh deploy read as the
-# old build -- and a missing one reads as unknown.
 if [[ -f "$SRC_DIR/build_info.json" ]]; then
   install -m 644 -o root -g root "$SRC_DIR/build_info.json" "$APP_DIR/build_info.json"
 else
   echo "WARNING: bundle has no build_info.json; /health cannot report the build" >&2
 fi
 chown -R root:root /opt/huitzilopochtli
-# cp -a preserves the source's modes, and a brand-new module carried in at 0600
-# makes the unit fail to import as huitz — the one way a code copy really can
-# take a live engine down. Normalize, then restore the read-only posture.
+# Make copied modules readable by the service account before restoring read-only permissions.
 chmod -R u+rwX,go+rX /opt/huitzilopochtli
 chmod -R a-w /opt/huitzilopochtli
 install -d -o root -g huitz -m 750 "$ETC_DIR"
 
 if [[ "$PRE_FLIGHT" = 1 ]]; then
-  # Prove the new tree is loadable BEFORE the live process is asked to hand
-  # over. The engine imports every one of its modules once at start, so what is
-  # checked here is what would run.
   unreadable=$(find "$APP_DIR" -name '*.py' ! -perm -o=r 2>/dev/null | head -5)
   if [[ -n "$unreadable" ]]; then
     echo "ERROR: the unit was NOT restarted; these files are not readable by" >&2
@@ -183,10 +159,7 @@ systemctl daemon-reload
 
 PRE_RESTART_EPOCH=$(date +%s)
 if systemctl is-active --quiet "$UNIT"; then
-  # `enable --now` is a no-op on an already-running unit, which is how a code
-  # copy used to leave the OLD process serving the NEW tree. A live engine is
-  # restarted explicitly: the stop drains, so in-flight check-ins and portal
-  # calls finish before the process handover.
+  # `enable --now` leaves an active unit running. Restart it to load the installed bundle.
   systemctl restart "$UNIT"
 else
   systemctl enable --now "$UNIT"
@@ -197,9 +170,6 @@ ufw allow 22/tcp >/dev/null || true
 ufw allow "${HUITZ_PORT:-8080}/tcp" >/dev/null || true
 ufw --force enable >/dev/null || true
 
-# serve_forever is up within a second, but a failed import leaves the unit
-# cycling under Restart=on-failure, so poll for a healthy *new* process rather
-# than sleeping once.
 echo "waiting for the engine to come back up…"
 HEALTH=""
 for _ in $(seq 1 60); do

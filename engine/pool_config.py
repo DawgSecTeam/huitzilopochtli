@@ -2,7 +2,6 @@
 gitignored map (mode 0600, never in the repository) keyed by scenario name,
 falling back to the committed ``${VAR}`` placeholders."""
 import os
-import threading
 
 import yaml
 

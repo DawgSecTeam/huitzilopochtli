@@ -4,7 +4,8 @@ import logging
 import threading
 import time
 
-from engine import claims, competition, scenario as scenario_mod, web
+from engine import competition, scenario as scenario_mod, web
+from engine import pools, warmer
 from engine.warmer import WARM_MAX
 
 
@@ -18,8 +19,6 @@ def create_draft(store, body):
             {c.slug for c in store.list_competitions()})
     scenario_name = str(body.get("scenario_name", ""))
     scenario_mod.sync_box_scenarios(store)
-    # An explicit ``scenarios`` array is the lineup; without it the legacy
-    # single-scenario parsing below runs verbatim.
     raw_scenarios = body.get("scenarios")
     lineup = None
     if isinstance(raw_scenarios, list) and raw_scenarios:
@@ -121,7 +120,7 @@ def start_competition(store, comp, actor, remote_addr, *, operation_id=None, war
                 "the current scenario (New competition on the admin console at /admin), then start that one."
             )
 
-    blocker = claims.start_template_blocker(store, comp) if comp.status == "draft" else None
+    blocker = pools.start_template_blocker(store, comp) if comp.status == "draft" else None
     with store.atomic():
         fresh = store.get_competition(comp.id)
         if fresh is None or fresh.status != "draft":
@@ -170,7 +169,7 @@ def operation_status(store, operation_id):
         competition_id = row["competition_id"]
         if (row["kind"] == "teardown" and row["status"] == "pending"
                 and not store.has_pool_cleanup(competition_id)
-                and claims.warm_status(competition_id).get("status") not in ("queued", "running")):
+                and warmer.warm_status(competition_id).get("status") not in ("queued", "running")):
             store.update_admin_operation(operation_id, "succeeded", "cleaned")
             row = store.get_admin_operation(operation_id)
         return {"operation_id": row["id"], **{
@@ -214,7 +213,7 @@ def _run_deployment(store, competition_id, operation_id, count, actor, remote_ad
         comp = store.get_competition(competition_id)
         if comp is None or comp.status != "draft":
             raise OperationConflict("Deployment requires a draft competition.")
-        result = claims.start_warm(store, comp, count)
+        result = warmer.start_warm(store, comp, count)
         if result["status"] == "error":
             raise OperationConflict(result.get("error") or "Could not warm the competition.")
         warm_job_id = result["job_id"]
@@ -225,7 +224,7 @@ def _run_deployment(store, competition_id, operation_id, count, actor, remote_ad
             comp = store.get_competition(competition_id)
             if comp is None or comp.status != "draft":
                 raise OperationConflict("Competition left draft while warming.")
-            result = claims.warm_status(competition_id)
+            result = warmer.warm_status(competition_id)
             if result.get("job_id") != warm_job_id:
                 raise OperationConflict("The warm job changed before start. Check warm status.")
         if result["status"] != "ready":

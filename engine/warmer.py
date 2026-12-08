@@ -1,4 +1,4 @@
-"""Pool pre-deployment and autowarm workers (extracted from engine/claims.py)."""
+"""Pool pre-deployment and autowarm workers."""
 import json
 import os
 import threading
@@ -6,25 +6,16 @@ import time
 from uuid import uuid4
 from typing import Optional
 
-from engine import (competition, pools as _pools_mod, provision_queue as _pqueue,
-                    scenario as scenario_mod, workshop)
+from engine import (pools as _pools_mod, provision_queue as _pqueue,
+                    workshop)
 from engine.pools import (
     DEFAULT_RUNTIME,
     _admin_password,
-    _pin_is_alive,
-    _pin_pool,
-    _pool_clear,
-    _pool_lock,
     _pool_pin,
     config,
-    enabled,
     ensure_pool,
     is_multi,
-    lineup_of,
-    live_pool_status,
-    pool_name_for,
     predeploy_blocker,
-    scenario_pool_name,
 )
 from engine.store import CompetitionRecord, Store
 
@@ -370,7 +361,7 @@ def _warm_one(store: Store, comp: CompetitionRecord, count: int, *,
                 "error": "the workshop admin password is not configured"}
     known, _ = _pool_pin(store, comp, scenario_name, multi)
     for attempt in range(31):
-        pool_code, error, provisioned = ensure_pool(
+        pool_code, error, _ = ensure_pool(
             store, comp, (scenario_name, scenario_version), minimum_boxes=count,
             report_provisioned=True)
         if pool_code or "already running" not in (error or "").lower() or attempt == 30:

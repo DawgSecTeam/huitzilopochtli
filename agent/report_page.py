@@ -1,23 +1,5 @@
-"""Shared presentation layer for the huitz HTML pages (report + README).
-
-Plain .py (no data files) so the zipapp bundles free and stays stdlib-only.
-Shell primitives live in common/html_shell.py and are re-exported here for
-compatibility with existing callers and tests."""
+"""Inline scripts for the static score report."""
 import json
-
-from common.html_shell import (  # noqa: F401
-    ACCENT_RE,
-    _FAVICON,
-    _INK,
-    _PAPER,
-    _STYLE,
-    _mix,
-    _readable_on_paper,
-    _rel_lum,
-    accent_css,
-    masthead_html,
-    page_shell,
-)
 
 
 def countdown_script(target_epoch_s: float, render_epoch_s: float,

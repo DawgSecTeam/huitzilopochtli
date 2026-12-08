@@ -163,3 +163,30 @@ def test_enrollment_rejects_small_order_public_key():
         assert e.status_code == 403
     else:
         raise AssertionError("small-order public key was accepted at enrollment")
+
+
+def test_native_and_pure_python_backends_are_byte_identical(monkeypatch):
+    from common.crypto import signing
+
+    seed = bytes(range(32))
+    msg = b"cross-backend parity check payload"
+
+    monkeypatch.setenv("HUITZILOPOCHTLI_PURE_PYTHON_CRYPTO", "1")
+    assert signing.backend_name() == "pure-python"
+    pub_py = signing.public_key_from_private(seed)
+    sig_py = signing.sign(seed, msg)
+    assert signing.verify(pub_py, msg, sig_py) is True
+
+    monkeypatch.delenv("HUITZILOPOCHTLI_PURE_PYTHON_CRYPTO", raising=False)
+    if signing._HAS_CRYPTOGRAPHY:
+        assert signing.backend_name() == "cryptography"
+        pub_nat = signing.public_key_from_private(seed)
+        sig_nat = signing.sign(seed, msg)
+        assert pub_nat == pub_py
+        assert sig_nat == sig_py
+        assert signing.verify(pub_nat, msg, sig_py) is True
+        # All 8 small-order points must be rejected as public keys and R components.
+        for pt in signing._SMALL_ORDER_POINTS:
+            assert signing.verify(pt, msg, sig_nat) is False
+            bad_sig = pt + sig_nat[32:]
+            assert signing.verify(pub_nat, msg, bad_sig) is False

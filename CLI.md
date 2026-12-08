@@ -6,14 +6,10 @@ Two command surfaces: `huitz`, the on-box terminal console, and `boxbuilder`, th
 
 `huitz` renders the same grade as the Desktop `report.html` from the same `report.json` snapshot. Nothing in `score`, `watch`, `readme`, or `forensics` re-scores the box; only `grade` does (honor mode, as root).
 
-**On a Windows box there is no `huitz` command** — no PATH shim — so the same verbs are
-`py C:\ProgramData\huitzilopochtli\agent.pyz score` (or `python`, if `py` is absent). The one
-verb that needs more than the right words is `join`: the box's key and the agent's scheduled
-task live in an admin-only folder, so joining from a plain PowerShell fails with access denied
-even when the command runs. Windows boxes therefore ship a click instead —
-**Join Competition Box** on the Desktop (`packaging/huitz-join-win.pyw`) opens a code prompt and
-raises the single UAC prompt the join needs. See
-[packaging/README.md](packaging/README.md#the-windows-joiner-ranked-boxes).
+On Windows, run CLI verbs from an elevated PowerShell with
+`py C:\ProgramData\huitzilopochtli\agent.pyz <verb>`.
+Use **Join Competition Box** on the Public Desktop to bind a ranked box.
+See [The Windows joiner](packaging/README.md#the-windows-joiner-ranked-boxes).
 
 | Command | What it does |
 |---|---|
@@ -63,13 +59,13 @@ A missing snapshot says how to produce one; a corrupt or newer-version snapshot 
 
 ### Installation
 
-boxbuilder's install step copies the zipapp to `/usr/local/bin/huitz` (`install -m 755`; a copy, not a symlink, because the install dir is sealed `0700`) and plants a first-login banner under `/etc/update-motd.d/`. If the copy is skipped, the box still grades; add the shim by hand:
+boxbuilder's install step copies the zipapp to `/usr/local/bin/huitz` (`install -m 755`; a copy, not a symlink, so players can invoke the console from a root-only honor install) and plants a first-login banner under `/etc/update-motd.d/`. If the copy is skipped, the box still grades; add the shim by hand:
 
 ```bash
 sudo install -m 755 /opt/.huitzilopochtli/agent.pyz /usr/local/bin/huitz
 ```
 
-On Windows, boxbuilder installs a `huitz.cmd` shim on `PATH` (or you can run the zipapp directly via `py C:\ProgramData\huitzilopochtli\agent.pyz score`). The zipapp enables VT processing and reads the Public Documents snapshot the scheduled task mirrors.
+The Windows scheduled task mirrors the snapshot to Public Documents.
 
 ## `boxbuilder`
 

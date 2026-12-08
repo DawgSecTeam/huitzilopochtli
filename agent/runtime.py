@@ -1,6 +1,7 @@
 """Honor and ranked agent runtime orchestration (stdlib-only)."""
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,18 @@ from common.schema import (
 from common.version import AGENT_VERSION
 
 _BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+
+
+def _checkin_sleep_s(interval: float) -> float:
+    """Apply bounded jitter to production check-in intervals to avoid
+    synchronized thundering herds when a field enrolls together.
+
+    Intervals below 5 s (used by fast local test fixtures) are left exact.
+    """
+    if interval < 5:
+        return float(interval)
+    cap = min(interval * 0.15, 5.0)
+    return float(interval) + random.uniform(0.0, cap)
 
 
 class _WallClock:
@@ -447,9 +460,12 @@ def _ensure_enrolled(config, manifest, identity) -> bool:
         )
 
     try:
+        ca_cert = getattr(config, "ca_cert_path", None)
+        enroll_kwargs = {"ca_cert_path": ca_cert} if ca_cert else {}
         agent.identity.enroll(
             manifest.engine_url, config.enrollment_token, identity,
             AGENT_VERSION, manifest.scenario_name, manifest.scenario_version,
+            **enroll_kwargs,
         )
     except agent.identity.EnrollmentTokenConsumed as e:
         print(
@@ -605,14 +621,7 @@ def run_ranked(config, manifest, ctx) -> None:
         lock.release()
 
 
-#: How long the ranked loop tolerates never having completed a check-in before
-#: it gives up and lets the platform start a clean one. A wedged first
-#: collection was observed holding the box for ~8 minutes with no report and no
-#: check-in, and the only cure was ending the process by hand; on Windows the
-#: task's 5-minute repetition does that automatically *once the process exits*,
-#: and on systemd `Restart=` does the same. Generous on purpose: one slow check
-#: behind a starting AD directory is normal, and the report placeholder is
-#: published before the first attempt either way.
+# Exit after repeated failed initial check-ins so the service can restart the agent.
 _FIRST_CHECKIN_DEADLINE_S = 900.0
 
 
@@ -647,9 +656,6 @@ def _ranked_loop(config, manifest, ctx) -> None:
         evidence = agent.collector.run_all(manifest.checks, ctx)
         collect_s = time.monotonic() - started
         if collect_s > 15:
-            # A slow check delays every check-in behind it, and the report is
-            # only written once one returns; name the cost so a stalled first
-            # check-in is visible in agent.log rather than a mystery.
             print(f"WARNING: collection took {collect_s:.1f}s for "
                   f"{len(manifest.checks)} checks", file=sys.stderr)
         bundle = Bundle(
@@ -667,8 +673,11 @@ def _ranked_loop(config, manifest, ctx) -> None:
         identity.last_seq = bundle.seq
         agent.identity.save(config.identity_path, identity)
 
+        ca_cert = getattr(config, "ca_cert_path", None)
+        client_kwargs = {"ca_cert_path": ca_cert} if ca_cert else {}
         client = agent.transport.TransportClient(
-            manifest.engine_url, identity, queue_path=queue_path
+            manifest.engine_url, identity, queue_path=queue_path,
+            **client_kwargs,
         )
         try:
             response = client.checkin(bundle)
@@ -794,4 +803,4 @@ def _ranked_loop(config, manifest, ctx) -> None:
                 interval = nxt
         if run_finished:
             interval = max(interval, 60)
-        time.sleep(interval)
+        time.sleep(_checkin_sleep_s(interval))

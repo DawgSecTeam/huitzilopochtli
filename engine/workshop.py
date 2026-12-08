@@ -107,11 +107,7 @@ def list_pools(base_url: str, admin_password: str, timeout: float = 10.0) -> lis
 
 
 def competition_pool_name(slug: str) -> str:
-    """The legacy per-competition pool name, and the reuse key for an
-    operator-created pool of that name. The engine names the pools it
-    provisions itself with engine.pools.managed_pool_name, which adds the
-    competition id and lineup-entry id so two live competitions of the same
-    scenario can never share (or steal) each other's pool."""
+    """Name used to find existing slug-based pools."""
     return f"huitz-ranked-{slug}"
 
 

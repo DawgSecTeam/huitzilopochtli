@@ -8,9 +8,10 @@ import sys
 import time
 
 from common.schema import Bundle
-from engine import checkin, competition, enrollment, scenario as scenario_mod
+from engine import competition, enrollment, scenario as scenario_mod
 from engine.checkin import CheckinError, handle_checkin
-from engine.enrollment import EnrollError, handle_enroll
+from engine.enrollment import EnrollError
+from engine.metrics import DEFAULT_METRICS
 
 
 def _jsonable(obj):
@@ -148,17 +149,20 @@ class ApiRoutesMixin:
             )
             return
 
+        t0 = time.monotonic()
         try:
             response = handle_checkin(
                 self.store, bundle, sig, None, self.server_secret, None,
                 next_checkin_s=self.next_checkin_s,
             )
         except CheckinError as e:
+            DEFAULT_METRICS.record_checkin(False, (time.monotonic() - t0) * 1000.0)
             self._send_json(
                 e.status_code, {"error": e.message, "last_seq": e.last_seq}
             )
             return
         except Exception as e:
+            DEFAULT_METRICS.record_checkin(False, (time.monotonic() - t0) * 1000.0)
             # The 500 body stays generic: the exception text can carry rubric
             # content (§2.4).
             print(f"ERROR: check-in for box {bundle.box_id!r} failed: {e!r}",
@@ -167,6 +171,7 @@ class ApiRoutesMixin:
                 500, {"error": "internal error during check-in", "last_seq": None}
             )
             return
+        DEFAULT_METRICS.record_checkin(True, (time.monotonic() - t0) * 1000.0)
         player = self.store.get_player_by_box(bundle.box_id)
         self._notify_score(
             player.competition_id if player is not None else None,

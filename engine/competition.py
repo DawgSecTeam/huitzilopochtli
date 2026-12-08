@@ -5,7 +5,6 @@ import base64
 import datetime
 import hashlib
 import hmac
-import html
 import json
 import math
 import re
@@ -14,8 +13,7 @@ import time
 from typing import Optional
 
 from common import canon
-from common.crypto import signing
-from common.schema import SCHEMA_VERSION, scoring_component
+from common.schema import scoring_component
 from common.version import AGENT_VERSION
 from engine import scenario as scenario_mod
 from engine import verify_gate
@@ -152,7 +150,7 @@ def effective_run_end(comp: Optional[CompetitionRecord],
 
 
 def _service_rows(store: Store, comp: CompetitionRecord,
-                  box_id: Optional[str], rubric_sla_ids: Optional[set] = None) -> list:
+                  box_id: Optional[str]) -> list:
     return _service_rows_for(store, comp, box_id,
                              comp.scenario_name, comp.scenario_version)
 
@@ -306,8 +304,7 @@ def _scored_players_with_boxes(store: Store, comp: CompetitionRecord,
     scored = []
     for p, boxes in players:
         status = p.status
-        # Lazy finish: past the effective end the run is over even before the
-        # sweeper persists it -- the clock is the truth, the row catches up.
+        # Use the receipt-clock deadline even when the sweeper has yet to persist the status.
         effective_end = effective_run_end(comp, p)
         if status == "running" and effective_end is not None and now >= effective_end:
             status = "finished"
@@ -316,14 +313,6 @@ def _scored_players_with_boxes(store: Store, comp: CompetitionRecord,
     scored.sort(key=lambda item: (
         -item[3], item[0].started_at or 0, item[0].player_id))
     return scored, scores_by_box
-
-
-def _scored_players(store: Store, comp: CompetitionRecord, now: float) -> list:
-    """(player, effective status, score, total) in scoreboard order: totals
-    first, then stable started_at/player_id ordering; equal totals share a rank
-    (1, 2, 2, 4) and a clock that has run out counts as finished."""
-    scored, _scores = _scored_players_with_boxes(store, comp, now)
-    return [(p, status, score, total) for p, status, score, total, _boxes in scored]
 
 
 def _shared_rank(scored: list, total: int) -> int:
@@ -479,16 +468,11 @@ def public_competition_payload(store: Store, comp: CompetitionRecord,
         "player_count": count,
         "waiting_count": waiting,
         "duration_s": comp.duration_s,
-        # 1 for every competition that predates lineups; >1 for a multi-box
-        # competition (pages use it to pick their rendering).
         "box_count": max(1, len(lineup)),
         "scoring": sorted(scoring),
         "started_at": comp.started_at,
         "ended_at": comp.ended_at,
         "scheduled_end_at": getattr(comp, "scheduled_end_at", None),
-        # Competition-wide pause: while paused, check-ins are not scored,
-        # sweeps are frozen and access is refused. paused_at is the receipt
-        # time the freeze began; the UI projects deadlines through it.
         "paused": paused(comp),
         "paused_at": getattr(comp, "paused_at", None),
         "pause_state": getattr(comp, "pause_state", "none") or "none",
@@ -781,8 +765,6 @@ def create_competition(store: Store, *, slug: str, name: str,
         raise ValueError("duration_s must be at least 60 seconds.")
     if store.get_competition_by_slug(slug) is not None:
         raise ValueError("That slug is already in use.")
-    # The lineup is one entry or an explicit ordered list; the
-    # competition-level scenario_* fields mirror entry 0 in both cases.
     lineup = [(scenario_name, int(scenario_version))] if scenarios is None \
         else [(n, int(v)) for n, v in scenarios]
     if not lineup:
@@ -790,9 +772,6 @@ def create_competition(store: Store, *, slug: str, name: str,
     if len(set(n for n, _ in lineup)) != len(lineup):
         raise ValueError("A lineup scenario may appear only once.")
     for entry_name, entry_version in lineup:
-        # The box folder holds exactly one current version per scenario;
-        # running anything else is refused -- competitions migrate forward,
-        # never back. Enforced per lineup entry.
         current = scenario_mod.current_box_scenario(entry_name)
         if current is not None and entry_version != current[0]:
             raise ValueError(
@@ -913,11 +892,6 @@ def extend_competition_with_pool(
 
 class PauseRefused(Exception):
     """The competition is not in a state that accepts pause/resume."""
-
-
-PAUSE_STATES = frozenset({
-    "none", "pausing", "paused", "cut_failed", "resuming", "resume_failed",
-})
 
 
 def paused(comp: Optional[CompetitionRecord]) -> bool:

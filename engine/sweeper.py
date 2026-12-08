@@ -1,24 +1,19 @@
-"""Background claim sweeper and competition auto-end (extracted from engine/claims.py)."""
+"""Background claim sweeper and competition auto-end."""
 import json
 import os
 import threading
 import time
 from typing import Optional
 
-from engine import competition, workshop
+from engine import competition
+from engine import pools
 from engine.pools import (
     DEFAULT_RUNTIME,
-    _admin_password,
     _back_url,
-    _pool_pin,
-    cleanup_pool,
     config,
     enabled,
-    lineup_of,
-    pool_name_for,
     post_run_grace_s,
     prune_competition_runtime,
-    scenario_pool_name,
 )
 from engine.warmer import autowarm_tick
 from engine.store import CompetitionRecord, PlayerRecord, Store
@@ -26,12 +21,10 @@ from engine.store import CompetitionRecord, PlayerRecord, Store
 RETRY_MIN_INTERVAL = 15.0
 MAX_RETRY_BACKOFF = 300.0
 CODE_TTL_S = 1800
-CODE_REFRESH_MARGIN = 600.0
 
 _SWEEP_BACKOFF = DEFAULT_RUNTIME.sweep_backoff
 _SWEEP_BACKOFF_LOCK = DEFAULT_RUNTIME.sweep_backoff_lock
 _SWEEP_CURSOR = DEFAULT_RUNTIME.sweep_cursor
-_SWEEP_CURSOR_LOCK = DEFAULT_RUNTIME.sweep_cursor_lock
 SWEEP_MAX_BACKOFF_S = 600.0
 SWEEP_BASE_BACKOFF_S = 30.0
 SWEEP_PLAYERS_PER_TICK = 200
@@ -94,7 +87,6 @@ def _has_pinned_pool(store: Store, comp: CompetitionRecord) -> bool:
 
 def _maybe_auto_end(store: Store, comp: CompetitionRecord, now: float,
                     stats: dict, *, portal_enabled: bool) -> None:
-    from engine import claims as _claims_mod
     with store.atomic():
         comp = store.get_competition(comp.id)
         if comp is None or comp.status != "live" or competition.paused(comp):
@@ -118,14 +110,13 @@ def _maybe_auto_end(store: Store, comp: CompetitionRecord, now: float,
         store.add_audit("system", "competition_auto_end", comp.id,
                         details_json=json.dumps({"grace_s": grace, "players": len(players)}))
     if portal_enabled:
-        _claims_mod.cleanup_pool(store, store.get_competition(comp.id))
+        pools.cleanup_pool(store, store.get_competition(comp.id))
     stats["auto_ended"] = stats.get("auto_ended", 0) + 1
 
 
 def _retry_pause_work(store: Store, comp: CompetitionRecord, now: float) -> None:
     """Advance a pending portal VM cut/resume. The engine freeze stays active
     in every state; a failed/slow portal call is retried on the next sweep."""
-    from engine import pools as _pools
     state = getattr(comp, "pause_state", "none")
     # The pool lock is an RLock on the live engine; it has no locked() probe.
     # pause/resume acquire it themselves, so an admin action already driving
@@ -146,7 +137,7 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
     from engine import claims as _claims_mod
     from engine.claims import poll, reclaim, rotate_code_if_needed, start
     if comp.status == "ended" and _has_pinned_pool(store, comp):
-        result = _claims_mod.cleanup_pool(store, comp)
+        result = pools.cleanup_pool(store, comp)
         if not result or not result.get("destroy_pending"):
             prune_competition_runtime(comp.id)
             stats["cleaned"] += 1
@@ -198,11 +189,11 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
     # Persist the release decision before contacting the portal. Overtime can
     # still resume other slots, and skips any slot already being reclaimed.
     base, _secret = config()
-    with _claims_mod.portal_operation(comp.id) as allowed:
+    with pools.portal_operation(comp.id) as allowed:
         if base and allowed:
             _claims_mod.drain_workshop_releases(store, comp.id)
             for p in store.list_players(comp.id):
-                with _claims_mod._player_lock(p.player_id):
+                with pools._player_lock(p.player_id):
                     with store.atomic():
                         fresh = store.get_player(p.player_id)
                         if fresh is None:
@@ -234,7 +225,6 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
 
 def sweep(store: Store, server_secret: bytes, *,
           now: Optional[float] = None) -> dict:
-    from engine import claims as _claims_mod
     """Background maintenance: retry claims, advance tickets, rotate join codes,
     release closed access windows, and tear down ended pools. Each competition is
     isolated (one failure is backed off, never skips the rest); never raises."""
@@ -254,7 +244,7 @@ def sweep(store: Store, server_secret: bytes, *,
             stats["deferred"] += 1
             continue
         try:
-            _claims_mod._sweep_one(store, comp, server_secret, now, stats)
+            _sweep_one(store, comp, server_secret, now, stats)
         except Exception as exc:
             _sweep_failed(comp.id, exc)
             continue
@@ -302,10 +292,9 @@ def sweep_in_flight() -> int:
 
 
 def _dispatch_one(store, comp, server_secret, now) -> None:
-    from engine import claims as _claims_mod
     try:
         keys = ("retried", "polled", "rotated", "cleaned", "released_boxes", "release_errors")
-        _claims_mod._sweep_one(store, comp, server_secret, now, dict.fromkeys(keys, 0))
+        _sweep_one(store, comp, server_secret, now, dict.fromkeys(keys, 0))
     except Exception as exc:
         _sweep_failed(comp.id, exc)
     else:

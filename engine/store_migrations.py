@@ -1,7 +1,7 @@
 """Schema migration mixin for engine.store.Store."""
 import json
-import sqlite3
-import time
+
+from engine.store_records import normalize_name
 
 
 class MigrationsMixin:
@@ -12,7 +12,7 @@ class MigrationsMixin:
         return {row["name"]: row for row in rows}
 
     def _migrate_schema(self) -> None:
-        """Bring a pre-1.0 database up to the current shape in place."""
+        """Upgrade an existing database in place."""
         tables = {
             row["name"] for row in self._conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
@@ -126,8 +126,6 @@ class MigrationsMixin:
                         f"ALTER TABLE {table} ADD COLUMN {column} {decl}"
                     )
 
-        # A team is still exactly one player seat: seats, clocks, pools and
-        # scoring are untouched; team_members is only the seat's named roster.
         for table, columns in (
             ("players", (
                 ("team_token_hash", "TEXT"),
@@ -150,8 +148,7 @@ class MigrationsMixin:
                         f"ALTER TABLE {table} ADD COLUMN {column} {decl}"
                     )
 
-        # Self-serve joins dedup on a normalized handle; rebuild the
-        # exact-string team_members shape in place, norms computed here.
+        # Backfill normalized handles for team-member uniqueness.
         tm_cols = self._table_columns("team_members")
         if tm_cols and "handle_norm" not in tm_cols:
             rows = self._conn.execute(
@@ -173,9 +170,7 @@ class MigrationsMixin:
                      normalize_name(row["handle"]), row["added_at"]),
                 )
 
-        # Every existing competition/player/pool fact is ALSO a one-entry
-        # lineup, one slot, one pin; written idempotently because this runs on
-        # every open.
+        # Backfill lineups, slots, and pool pins for existing single-scenario competitions.
         self._conn.execute(
             "INSERT INTO competition_scenarios "
             "(competition_id, scenario_name, scenario_version, position) "
@@ -209,8 +204,7 @@ class MigrationsMixin:
             " WHERE cp.competition_id = c.id)"
         )
 
-        # Earlier multi-box engines mirrored the first bound box alongside
-        # its lineup's primary claim. Restore the true primary VM mirror.
+        # Match the players mirror to the primary slot.
         self._conn.execute(
             "UPDATE players AS p SET box_id = ("
             "SELECT rs.box_id FROM run_slots rs JOIN competitions c ON c.id = rs.competition_id "

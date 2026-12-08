@@ -1,9 +1,4 @@
-﻿# Huitzilopochtli agent installer (Windows). Run once by boxbuilder's
-# install_init("windows") after the agent files are placed and ACL-sealed.
-# Registers the HuitzilopochtliAgent task as SYSTEM (RunLevel HIGHEST; startup +
-# every 5 minutes, the honor cadence pairing with the POSIX systemd timer) ->
-# huitz-agent-task.ps1, runs it once so a report exists, and installs the shim.
-# If both registration paths fail the script exits non-zero: the install fails loudly.
+﻿# Register the scoring task as SYSTEM. Honor installs run it immediately.
 
 param([switch]$Ranked)
 

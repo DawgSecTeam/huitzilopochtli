@@ -85,6 +85,11 @@ class EventBus:
             payload["competition_id"] = competition_id
         self.publish("score", payload, competition_id=competition_id)
 
+    def subscriber_count(self) -> int:
+        """Number of currently connected SSE clients."""
+        with self._lock:
+            return len(self._subs)
+
     def close(self) -> None:
         """Wake all subscribers with a None sentinel so SSE handlers exit."""
         with self._lock:

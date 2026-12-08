@@ -100,9 +100,10 @@ class EnrollmentRejected(Exception):
     """A permanent enrollment rejection (400/410): reprovisioning is required."""
 
 def enroll(engine_url: str, enrollment_token: str, identity: Identity,
-           agent_version: str, scenario_name: str, scenario_version: int) -> dict:
+           agent_version: str, scenario_name: str, scenario_version: int,
+           ca_cert_path=None) -> dict:
     """POST /enroll (signed by the box key) per §14.1. Returns the parsed
-    EnrollResponse-shaped dict, or raises on 400/409/410 (409 raises the more
+    Enrollment response, or raises on 400/409/410 (409 raises the more
     specific EnrollmentTokenConsumed)."""
     body = {
         "enrollment_token": enrollment_token,
@@ -129,7 +130,11 @@ def enroll(engine_url: str, enrollment_token: str, identity: Identity,
         },
     )
 
-    ctx = ssl.create_default_context()
+    from agent.transport import FatalTransportError, build_ssl_context
+    try:
+        ctx = build_ssl_context(ca_cert_path)
+    except FatalTransportError as e:
+        raise EnrollmentRejected(f"enrollment failed: {e}") from e
 
     try:
         with urllib.request.urlopen(request, context=ctx, timeout=_TIMEOUT_S) as resp:

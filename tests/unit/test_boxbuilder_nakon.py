@@ -122,9 +122,6 @@ def test_deploy_bundle_parses_outcome(tmp_path, monkeypatch):
 
 
 def test_deploy_bundle_handles_pretty_multiline_json(tmp_path, monkeypatch):
-    """Real nakon `cmd_deploy --json` (pre-fix) printed `json.dumps(outcomes_to_dict(...),
-    indent=2, sort_keys=True)` -- pretty, multi-line -- unlike `build`'s compact single
-    line."""
     deploy_json = {
         "bundle_id": "e3b66c7ba68065e4db456188c108d560eedc0a2e3bac5e5ca939bd5ff6714dfd",
         "failures": 0,

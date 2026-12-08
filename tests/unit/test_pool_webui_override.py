@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 import pytest
 
 from engine import claims, competition, server, web, workshop
+from engine import pools
 from engine.store import Store
 
 
@@ -64,18 +65,18 @@ def test_effective_pool_spec_merges_partial_override(tmp_path):
         store, slug="demo", name="Demo", scenario_name="demo",
         scenario_version=1, max_players=8, duration_s=3600,
     )
-    eff0 = claims.effective_pool_spec(store, comp, "demo", 1)
+    eff0 = pools.effective_pool_spec(store, comp, "demo", 1)
     assert eff0["template_vm_id"] == 132
     assert eff0["template_vm_password"] == "secret-base-password"
 
     store.set_competition_pool_spec(comp.id, "demo", {"template_vm_id": 199})
-    eff1 = claims.effective_pool_spec(store, comp, "demo", 1)
+    eff1 = pools.effective_pool_spec(store, comp, "demo", 1)
     assert eff1["template_vm_id"] == 199
     assert eff1["template_vm_username"] == "ubuntu"
     assert eff1["template_vm_password"] == "secret-base-password"
 
     store.set_competition_pool_spec(comp.id, "demo", None)
-    eff2 = claims.effective_pool_spec(store, comp, "demo", 1)
+    eff2 = pools.effective_pool_spec(store, comp, "demo", 1)
     assert eff2["template_vm_id"] == 132
 
 
@@ -88,9 +89,9 @@ def test_effective_pool_spec_unblocks_scenario_without_pool(tmp_path, monkeypatc
         store, slug="nopool", name="No Pool", scenario_name="nopool",
         scenario_version=1, max_players=8, duration_s=3600,
     )
-    assert claims.predeploy_blocker(store, comp) is not None
+    assert pools.predeploy_blocker(store, comp) is not None
     store.set_competition_pool_spec(comp.id, "nopool", _base_pool_spec(template_vm_id=224))
-    assert claims.predeploy_blocker(store, comp) is None
+    assert pools.predeploy_blocker(store, comp) is None
 
 
 def test_pin_existing_pool_marks_external_and_protects_on_cleanup(tmp_path, monkeypatch):
@@ -106,7 +107,7 @@ def test_pin_existing_pool_marks_external_and_protects_on_cleanup(tmp_path, monk
     monkeypatch.setattr(workshop, "list_pools", lambda *a, **k: [ext_pool])
     monkeypatch.setattr(workshop, "pool_snapshot", lambda *a, **k: ext_pool)
 
-    res = claims.pin_existing_pool(store, comp, "demo", "ext999")
+    res = pools.pin_existing_pool(store, comp, "demo", "ext999")
     assert res["pool_code"] == "EXT999"
     assert res["pool_name"] == "operator-shared-pool"
     assert res["template_mismatch"] is None
@@ -117,7 +118,7 @@ def test_pin_existing_pool_marks_external_and_protects_on_cleanup(tmp_path, monk
 
     # External admin-pinned pool must not block starting the competition.
     comp = store.get_competition(comp.id)
-    assert claims.start_template_blocker(store, comp) is None
+    assert pools.start_template_blocker(store, comp) is None
 
     # Teardown must NEVER destroy VMs or delete the external pool config.
     destroyed = []
@@ -126,7 +127,7 @@ def test_pin_existing_pool_marks_external_and_protects_on_cleanup(tmp_path, monk
                         lambda *a, **k: destroyed.append((a, k)))
     monkeypatch.setattr(workshop, "delete_pool",
                         lambda *a, **k: deleted.append((a, k)))
-    stats = claims.cleanup_pool(store, comp)
+    stats = pools.cleanup_pool(store, comp)
     assert stats["legacy"] is True
     assert stats["deleted"] is False
     assert stats["destroyed"] == 0
@@ -147,7 +148,7 @@ def test_pool_details_redacts_password_and_lists_vms(tmp_path, monkeypatch):
     store.pin_competition_pool(comp.id, "demo", "P123", "huitz-ranked-demo", owned=True)
     comp = store.get_competition(comp.id)
 
-    pools = [
+    portal_pools = [
         _portal_pool("P123", "huitz-ranked-demo", template_vm_id=132, available=1, total=2, in_use=1),
         _portal_pool("OTHER", "other-pool", template_vm_id=153, available=3, total=3, in_use=0),
     ]
@@ -156,10 +157,10 @@ def test_pool_details_redacts_password_and_lists_vms(tmp_path, monkeypatch):
         {"vmid": 502, "student_id": "huitz-ranked-demo-2", "pool": "P123", "claimed": False, "expired": False},
         {"vmid": 601, "student_id": "other-pool-1", "pool": "OTHER", "claimed": False, "expired": False},
     ]
-    monkeypatch.setattr(workshop, "list_pools", lambda *a, **k: pools)
+    monkeypatch.setattr(workshop, "list_pools", lambda *a, **k: portal_pools)
     monkeypatch.setattr(workshop, "list_vms", lambda *a, **k: vms)
 
-    details = claims.pool_details(store, comp)
+    details = pools.pool_details(store, comp)
     assert details["portal_available"] is True
     assert len(details["portal_pools"]) == 2
     entry = details["entries"][0]
@@ -290,7 +291,7 @@ def test_admin_pool_api_get_and_post_modes(tmp_path, monkeypatch):
     assert resp["cleared_pin"] is True
     assert resp["spec"]["template_vm_id"] == 224
     assert "template_vm_password" not in resp["spec"]
-    eff = claims.effective_pool_spec(store, store.get_competition(comp.id), "demo", 1)
+    eff = pools.effective_pool_spec(store, store.get_competition(comp.id), "demo", 1)
     assert eff["template_vm_id"] == 224
     assert eff["template_vm_password"] == "secret-base-password"
     assert store.get_competition(comp.id).workshop_pool_code is None
@@ -301,7 +302,7 @@ def test_admin_pool_api_get_and_post_modes(tmp_path, monkeypatch):
         store, "POST", f"/admin/api/competitions/{comp.id}/pool", form, auth_hdr)
     assert status == 200
     assert json.loads(body)["reset"] is True
-    eff = claims.effective_pool_spec(store, store.get_competition(comp.id), "demo", 1)
+    eff = pools.effective_pool_spec(store, store.get_competition(comp.id), "demo", 1)
     assert eff["template_vm_id"] == 132
 
     # 5. Refused on ended competition

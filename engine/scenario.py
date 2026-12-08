@@ -15,7 +15,7 @@ from common.scenario_record import (
     validate_pool_spec,
     validate_service_record,
 )
-from common.schema import Category, Rubric, RubricEntry, SlaParams, validate_rubric
+from common.schema import Rubric, validate_rubric
 from engine import pool_config
 from engine.store import Store
 

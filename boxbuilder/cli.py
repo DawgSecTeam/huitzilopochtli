@@ -58,8 +58,6 @@ def _spec_from_args(args) -> BoxSpec:
 
     if args.spec:
         spec = load_spec(args.spec, mode=mode, engine_url=engine_url)
-        # Without this, a --spec + --authoring-key run would silently ignore
-        # the flag and generate a fresh artifacts/<out>/authoring.key instead.
         authoring_key = getattr(args, "authoring_key", None)
         if authoring_key:
             spec.authoring_key_path = os.path.abspath(authoring_key)
@@ -405,11 +403,6 @@ def cmd_seal_prepare(args) -> int:
 
 def cmd_proxmox_build(args) -> int:
     from boxbuilder.proxmox_build import (
-        DEFAULT_AGENT_TIMEOUT_S,
-        DEFAULT_CLONE_TIMEOUT_S,
-        DEFAULT_IP_TIMEOUT_S,
-        DEFAULT_SHUTDOWN_TIMEOUT_S,
-        DEFAULT_SSH_TIMEOUT_S,
         build_proxmox_template,
     )
     spec = _spec_from_args(args)
@@ -651,7 +644,6 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
-    # answer-key is authoring-side only -- it never touches nakon.
     needs_spec = args.command not in ("answer-key", "lint")
     if needs_spec and not args.spec and not args.nakon_config:
         parser.error("provide --spec FILE, or both --scenario and --nakon-config")

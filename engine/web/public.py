@@ -1,7 +1,25 @@
-from engine.web.core import *  # noqa: F401,F403
-from engine.web import core as _core
-from engine.web.core import __all__ as _all
-globals().update({n: getattr(_core, n) for n in _all})
+from typing import Optional
+
+from engine.store import CompetitionRecord, PlayerRecord
+from engine.web.core import (
+    _accent,
+    _copy_btn,
+    _fmt_duration,
+    _scheduled_end_line,
+    _score_cell,
+    _service_dots,
+    _time_cell,
+    button,
+    callout,
+    comp_badge,
+    crumbs,
+    empty_state,
+    esc,
+    layout,
+    page_header,
+    player_badge,
+    sanitize_accent,
+)
 
 
 def _players_joined(joined, max_players) -> str:

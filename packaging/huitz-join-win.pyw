@@ -121,7 +121,7 @@ def notify(title: str, text: str, kind: str = "info") -> None:
 
 
 def _load_agent():
-    """(join, config, main) from the installed zipapp.
+    """(join, config, manifest) from the installed zipapp.
 
     The `.pyz` is a plain zip with `agent/` + `common/` at its root, so
     putting it on sys.path is enough — no duplicated signing or join logic,
@@ -132,8 +132,8 @@ def _load_agent():
         sys.path.insert(0, AGENT_PYZ)
     import agent.config
     import agent.join as join_mod
-    import agent.__main__ as agent_main
-    return join_mod, agent.config, agent_main
+    import agent.manifest as manifest_mod
+    return join_mod, agent.config, manifest_mod
 
 
 def box_state(config_path: str = CONFIG_PATH) -> dict:
@@ -146,7 +146,7 @@ def box_state(config_path: str = CONFIG_PATH) -> dict:
     """
     state = {"scenario": None, "ranked": None, "joined": None, "error": None}
     try:
-        _join_mod, config_mod, agent_main = _load_agent()
+        _join_mod, config_mod, manifest_mod = _load_agent()
     except Exception as exc:  # noqa: BLE001 — see the docstring
         state["error"] = f"cannot load the installed agent ({exc})"
         return state
@@ -157,7 +157,7 @@ def box_state(config_path: str = CONFIG_PATH) -> dict:
         return state
     state["ranked"] = config.mode.value == "ranked"
     try:
-        manifest = agent_main._load_manifest(
+        manifest = manifest_mod.load_manifest(
             config.manifest_path, config.authoring_public_key_path,
             allow_unsigned=config.allow_unsigned_manifest)
         state["scenario"] = getattr(manifest, "scenario_name", None)

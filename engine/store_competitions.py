@@ -1,6 +1,5 @@
 """Competitions and competition-pool repository mixin."""
 import json
-import sqlite3
 import time
 import uuid
 from typing import Optional
@@ -290,22 +289,22 @@ class CompetitionsMixin:
                 (comp_id,) * 7).fetchone() is not None
 
     def get_competition(self, comp_id: str) -> Optional[CompetitionRecord]:
-        with self._lock:
-            row = self._conn.execute(
+        with self._reader() as conn:
+            row = conn.execute(
                 "SELECT * FROM competitions WHERE id = ?", (comp_id,)
             ).fetchone()
         return None if row is None else self._competition_from_row(row)
 
     def get_competition_by_slug(self, slug: str) -> Optional[CompetitionRecord]:
-        with self._lock:
-            row = self._conn.execute(
+        with self._reader() as conn:
+            row = conn.execute(
                 "SELECT * FROM competitions WHERE slug = ?", (slug,)
             ).fetchone()
         return None if row is None else self._competition_from_row(row)
 
     def list_competitions(self) -> list:
-        with self._lock:
-            rows = self._conn.execute(
+        with self._reader() as conn:
+            rows = conn.execute(
                 "SELECT * FROM competitions ORDER BY created_at DESC"
             ).fetchall()
         return [self._competition_from_row(r) for r in rows]

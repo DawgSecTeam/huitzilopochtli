@@ -11,6 +11,7 @@ import pytest
 
 from engine import server as srv
 from engine.events import EventBus
+from engine.http_support import DEFAULT_DRAIN_TIMEOUT_S, drain_timeout_s
 
 
 class _GateHandler(srv.DispatchCounted, BaseHTTPRequestHandler):
@@ -124,10 +125,6 @@ def test_drain_waits_for_a_request_still_being_served():
 
 
 def test_an_idle_connection_does_not_hold_the_drain():
-    # ThreadingHTTPServer keeps a thread per connection, so a socket that has
-    # said nothing parks in readline() for its whole timeout. Counting those as
-    # work is why every reload behind Cloudflare used to burn the full budget on
-    # clients that never sent a request.
     import socket as _socket
     httpd = _serve(max_conns=4)
     idle = _socket.create_connection(httpd.server_address, timeout=5)
@@ -256,13 +253,13 @@ def test_a_failing_report_hook_does_not_keep_the_engine_alive():
 
 def test_drain_timeout_env(monkeypatch):
     monkeypatch.delenv("HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", raising=False)
-    assert srv.drain_timeout_s() == srv.DEFAULT_DRAIN_TIMEOUT_S
+    assert drain_timeout_s() == DEFAULT_DRAIN_TIMEOUT_S
     monkeypatch.setenv("HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", "2")
-    assert srv.drain_timeout_s() == 2.0
+    assert drain_timeout_s() == 2.0
     monkeypatch.setenv("HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", "not-a-number")
-    assert srv.drain_timeout_s() == srv.DEFAULT_DRAIN_TIMEOUT_S
+    assert drain_timeout_s() == DEFAULT_DRAIN_TIMEOUT_S
     monkeypatch.setenv("HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", "-1")
-    assert srv.drain_timeout_s() == 0.0
+    assert drain_timeout_s() == 0.0
 
 
 def test_every_engine_module_imports_cleanly():

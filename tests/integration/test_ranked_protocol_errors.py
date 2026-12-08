@@ -444,9 +444,6 @@ def _deep(depth):
 
 def test_checkin_deeply_nested_raw_is_400_not_500(engine, scenario,
                                                   enrolled_box, seqs):
-    # PROBE (round-3 S5): canonicalize() recurses, so ~3000 levels of raw
-    # used to RecursionError into a 500 -- before the signature was checked,
-    # i.e. reachable unauthenticated. Rejected at the wire layer now.
     name, version = scenario
     _priv, box_id = enrolled_box
     body = _bundle_dict(box_id, next(seqs), name, version, {"matched": "no"})

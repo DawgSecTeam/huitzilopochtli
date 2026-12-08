@@ -1,8 +1,30 @@
-from engine.web.core import *  # noqa: F401,F403
-from engine.web import core as _core
-from engine.web.core import __all__ as _all
-globals().update({n: getattr(_core, n) for n in _all})
-from engine.web.public import _board_table, _players_joined, _team_inner  # noqa
+import time
+from typing import Optional
+
+from engine import claims, competition, pools
+from engine.store import CompetitionRecord, PlayerRecord
+from engine.web.core import (
+    _competition_ends_line,
+    _copy_btn,
+    _countdown_span,
+    _fmt_countdown,
+    _fmt_duration,
+    _fmt_ts,
+    _rel_ts,
+    _score_parts,
+    _service_dots,
+    _service_history,
+    _ungraded_note,
+    button,
+    callout,
+    card,
+    comp_badge,
+    esc,
+    layout,
+    page_header,
+    player_badge,
+)
+from engine.web.public import _board_table, _players_joined, _team_inner
 
 
 def _run_clock(comp: CompetitionRecord, player: PlayerRecord,
@@ -150,7 +172,7 @@ On Windows, open <strong>{JOIN_ICON_NAME}</strong> on the desktop.
 On Linux, run <code>huitz join</code> in a terminal.{shared_note}</p></div>
 {code_block}</div>"""
     elif comp.status == "live" and joined and has_access:
-        minutes = round(claims.post_run_grace_s() / 60)
+        minutes = round(pools.post_run_grace_s() / 60)
         access_note = (f"VM access continues for {minutes} minutes after your run ends."
                        if minutes > 0 else "VM access ends when your run ends.")
         help_block = f'<p class="muted small box-help">Scoring stops when your clock ends. {access_note}</p>'

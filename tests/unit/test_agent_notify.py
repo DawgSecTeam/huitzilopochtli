@@ -219,9 +219,6 @@ def test_run_true_only_on_zero_exit(monkeypatch):
 
 
 def test_run_false_on_nonzero_exit(monkeypatch):
-    """rc != 0 (no session bus, dead audio stack, ...) is a failure. A clean
-    exit alone used to be reported as success, silently skipping the
-    paplay/aplay and notify-send/dbus-send fallback chains."""
     from subprocess import CompletedProcess
     monkeypatch.setattr(
         notify.subprocess, "run",

@@ -9,11 +9,8 @@ from urllib.parse import urlsplit
 
 from common.adversary import validate_adversary_pool
 from common.check_types import CHECK_TYPES
-from common.matchers import validate_matcher
+from common.matchers import _resolve_tag, validate_matcher
 from common.scenario_record import (
-    POOL_ACCESS_METHODS as _POOL_ACCESS_METHODS,
-    POOL_GROUPS as _POOL_GROUPS,
-    POOL_KEYS as _POOL_KEYS,
     RANKED_KEYS as _RANKED_KEYS,
     SERVICE_KEYS as _SERVICE_KEYS,
     validate_pool_spec as _validate_pool_spec,
@@ -46,6 +43,167 @@ _REQUIRED_COLLECT = {
     "tcp_port": ("host", "port"),
 }
 
+# Raw evidence fields and value types used for authoring validation.
+# None permits any JSON value.
+_EVIDENCE_SCHEMAS = {
+    "file_regex": {"matched": (str, type(None)), "present": (bool,)},
+    "permission": {
+        "mode": (str, int, type(None)),
+        "uid": (int, type(None)),
+        "gid": (int, type(None)),
+        "exists": (bool, type(None)),
+    },
+    "service_state": {"active": (bool,), "enabled": (bool,)},
+    "package": {"installed": (bool,), "version": (str, type(None))},
+    "process_state": {
+        "running": (bool,),
+        "count": (int,),
+        "pids": (list,),
+        "sample_cmdline": (str, type(None)),
+    },
+    "http_uptime": {
+        "status": (int, type(None)),
+        "body": (str,),
+        "error": (str, type(None)),
+    },
+    "tcp_port": {"open": (bool,), "error": (str, type(None))},
+    "db_query": {"ok": (bool,), "error": (str, type(None))},
+    "forensics_answer": {"answer": (str,)},
+    "registry_value": {
+        "present": (bool, type(None)),
+        "value": None,
+        "type": (str, type(None)),
+    },
+    "user_group": {
+        "users": (list, type(None)),
+        "group_members": (dict, type(None)),
+    },
+    "command_json": {"data": None, "text": (str, type(None))},
+    "powershell_json": {"data": None, "text": (str, type(None))},
+}
+
+_DATA_MATCHER_TAGS = frozenset({
+    "data_equals", "data_not_equals", "data_contains", "data_regex",
+    "data_in_range", "data_present", "data_absent",
+})
+_USER_GROUP_MATCHER_TAGS = frozenset({
+    "user_absent", "user_present", "group_members_subset_of",
+})
+
+
+def _matches_expected_type(value, allowed_types) -> bool:
+    """Strict type check keeping bool distinct from int."""
+    if allowed_types is None:
+        return True
+    if isinstance(value, bool):
+        return bool in allowed_types
+    if isinstance(value, int):
+        return int in allowed_types
+    return isinstance(value, allowed_types)
+
+
+def _format_allowed_types(allowed_types) -> str:
+    names = []
+    for t in allowed_types:
+        names.append("null" if t is type(None) else t.__name__)
+    return "/".join(names)
+
+
+def _validate_expect_against_type(check_type, matcher: dict, ref: str,
+                                  source_path: str) -> list:
+    """Type-aware validation of a matcher dict against check_type's raw schema."""
+    if not isinstance(check_type, str) or check_type not in _EVIDENCE_SCHEMAS:
+        return []
+    if not isinstance(matcher, dict):
+        return []
+    schema = _EVIDENCE_SCHEMAS[check_type]
+    tag = _resolve_tag(matcher)
+    if not tag:
+        return []
+
+    errors = []
+    if tag in ("all_of", "any_of"):
+        subs = matcher.get("matchers") if "matchers" in matcher else matcher.get(tag)
+        if isinstance(subs, list):
+            for idx, sub in enumerate(subs):
+                errors.extend(
+                    _validate_expect_against_type(
+                        check_type, sub, f"{ref}.{tag}[{idx}]", source_path
+                    )
+                )
+        return errors
+    if tag == "not":
+        sub = matcher.get("matcher") if "matcher" in matcher else matcher.get("not")
+        if isinstance(sub, dict):
+            errors.extend(
+                _validate_expect_against_type(
+                    check_type, sub, f"{ref}.not", source_path
+                )
+            )
+        return errors
+
+    if tag in _DATA_MATCHER_TAGS:
+        if "data" not in schema:
+            errors.append(
+                f"{source_path}: {ref} uses '{tag}', which requires a JSON-data "
+                f"check type (command_json/powershell_json), not {check_type!r}"
+            )
+        return errors
+
+    if tag in _USER_GROUP_MATCHER_TAGS:
+        if check_type != "user_group":
+            errors.append(
+                f"{source_path}: {ref} uses '{tag}', which requires check type "
+                f"'user_group', not {check_type!r}"
+            )
+        return errors
+
+    if tag == "mode_at_most":
+        if "mode" not in schema:
+            errors.append(
+                f"{source_path}: {ref} uses 'mode_at_most', which requires check "
+                f"type 'permission', not {check_type!r}"
+            )
+        return errors
+
+    if tag == "answer_equals":
+        if check_type != "forensics_answer":
+            errors.append(
+                f"{source_path}: {ref} uses 'answer_equals', which requires check "
+                f"type 'forensics_answer', not {check_type!r}"
+            )
+        return errors
+
+    if tag in ("equals", "not_equals", "contains", "regex"):
+        field = matcher.get("field", "matched")
+        if isinstance(field, str) and field not in schema:
+            errors.append(
+                f"{source_path}: {ref} targets raw field {field!r}, which "
+                f"{check_type!r} does not emit (known fields: "
+                f"{', '.join(sorted(schema))})"
+            )
+            return errors
+        allowed = schema.get(field)
+        if tag in ("equals", "not_equals") and allowed is not None:
+            has_val = "value" in matcher or tag in matcher
+            if has_val:
+                val = matcher["value"] if "value" in matcher else matcher[tag]
+                if not _matches_expected_type(val, allowed):
+                    hint = ""
+                    if isinstance(val, bool) and str in allowed:
+                        hint = " (quote yes/no/true/false in YAML if a string was meant)"
+                    errors.append(
+                        f"{source_path}: {ref} compares {check_type}.{field} "
+                        f"({_format_allowed_types(allowed)}) against "
+                        f"{type(val).__name__} ({val!r}){hint}"
+                    )
+        elif tag == "regex" and allowed is not None and str not in allowed:
+            errors.append(
+                f"{source_path}: {ref} uses 'regex' against non-string field "
+                f"{check_type}.{field} ({_format_allowed_types(allowed)})"
+            )
+    return errors
+
 _THEME_KEYS = frozenset({
     "title", "organization", "accent", "logo", "wallpaper", "readme", "motd",
     "issue", "desktop_shortcuts", "include_report_shortcut", "readme_lint_allow",
@@ -63,11 +221,10 @@ def _is_finite_number(value) -> bool:
     )
 
 
-def _validate_sla_block(sla, ref: str) -> tuple:
-    """Validate expect.sla; returns (errors, valid_bool)."""
+def _validate_sla_block(sla, ref: str) -> list:
     errors = []
     if not isinstance(sla, dict):
-        return [f"{ref}.expect.sla must be a mapping"], False
+        return [f"{ref}.expect.sla must be a mapping"]
     allowed = {"interval_s", "points_per_interval", "hysteresis_fail_n",
                "hysteresis_ok_n", "max_intervals_per_checkin"}
     unknown = sorted(set(sla) - allowed)
@@ -84,7 +241,7 @@ def _validate_sla_block(sla, ref: str) -> tuple:
             value = sla[key]
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 errors.append(f"{ref}.expect.sla.{key} must be a positive integer")
-    return errors, not errors
+    return errors
 
 
 def validate_scenario_yaml(parsed_yaml: dict, source_path: str) -> list:
@@ -450,6 +607,11 @@ def _validate_services(services, checks, source_path: str) -> list:
         else:
             for err in validate_matcher(expect):
                 errors.append(f"{source_path}: {ref}.expect {err}")
+            errors.extend(
+                _validate_expect_against_type(
+                    stype, expect, f"{ref}.expect", source_path
+                )
+            )
         for key in ("interval_s", "points_per_interval"):
             val = svc.get(key)
             if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
@@ -474,7 +636,6 @@ def _validate_expect(check, expect, ref, source_path, check_type, category,
     expect = dict(expect)
     points = expect.pop("points", None)
     sla_raw = expect.pop("sla", None)
-    sla_valid = False
 
     if points is None:
         errors.append(
@@ -485,7 +646,7 @@ def _validate_expect(check, expect, ref, source_path, check_type, category,
         errors.append(f"{source_path}: {ref}.expect.points must be an integer")
 
     if sla_raw is not None:
-        sla_errors, sla_valid = _validate_sla_block(sla_raw, ref)
+        sla_errors = _validate_sla_block(sla_raw, ref)
         errors.extend(f"{source_path}: {e}" for e in sla_errors)
         if is_sla is False:
             errors.append(
@@ -516,6 +677,12 @@ def _validate_expect(check, expect, ref, source_path, check_type, category,
 
     for err in validate_matcher(expect):
         errors.append(f"{source_path}: {ref}.expect {err}")
+
+    errors.extend(
+        _validate_expect_against_type(
+            check_type, expect, f"{ref}.expect", source_path
+        )
+    )
 
     if check_type == "file_regex":
         # YAML 1.1 parses unquoted no/yes/true/false as booleans, and

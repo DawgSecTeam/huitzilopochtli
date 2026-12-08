@@ -1,4 +1,4 @@
-"""Workshop pool provisioning, pinning, expiry, and teardown (extracted from engine/claims.py)."""
+"""Workshop pool provisioning, pinning, expiry, and teardown."""
 import contextlib
 import hashlib
 import json
@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Optional
 
-from engine import (competition, provision_queue as _pqueue,
+from engine import (provision_queue as _pqueue,
                     scenario as scenario_mod, workshop)
 from engine.store import CompetitionRecord, Store
 
@@ -29,7 +29,6 @@ class ClaimsRuntime:
         self.pin_cache: dict = {}
         self.pin_cache_lock = threading.Lock()
         self.pool_counts_cache: dict = {"at": 0.0, "data": {}}
-        self.pool_counts_lock = threading.Lock()
         self.autowarm_last: dict = {}
         self.autowarm_last_lock = threading.Lock()
         self.sweep_backoff: dict = {}
@@ -81,12 +80,6 @@ class ClaimsRuntime:
             for k in [k for k, ts in self.autowarm_last.items()
                       if now - ts > max_autowarm_age]:
                 self.autowarm_last.pop(k, None)
-
-    def get_warm_gate(self, max_jobs: int) -> threading.BoundedSemaphore:
-        with self.warm_gate_lock:
-            if self.warm_gate is None:
-                self.warm_gate = threading.BoundedSemaphore(max_jobs)
-            return self.warm_gate
 
     def prune_competition(self, comp_id: str) -> None:
         """Drop per-competition runtime entries when a competition ends or is deleted."""
@@ -154,9 +147,6 @@ def config() -> tuple:
 
 def enabled() -> bool:
     return bool(config()[0])
-
-
-POST_RUN_GRACE_DEFAULT = 1800.0
 
 
 def post_run_grace_s() -> float:

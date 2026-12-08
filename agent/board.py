@@ -5,7 +5,7 @@ positive-only: failed checks are never identified, only counted — the
 renderers cannot drift, and cannot leak an oracle either."""
 from dataclasses import dataclass, field
 
-from agent.report_page import ACCENT_RE
+from common.html_shell import ACCENT_RE
 from common.matchers import normalize_answer
 from common.schema import SLA_HISTORY_MAX
 
@@ -25,7 +25,7 @@ class ForensicsEntry:
     question: str
     max_points: int
     ordinal: int = 0                # answers-file ordinal (0 = unknown)
-    answers_path: str = ""          # resolved by agent/__main__._prepare_forensics
+    answers_path: str = ""
     answered: bool = False          # results say this question earned its points
     points: int = 0                 # awarded on the last grade (0 when unanswered)
     submitted: bool = False         # non-blank answer collected, correct or not
@@ -58,7 +58,6 @@ class Board:
     forensics_earned: int = 0
     forensics_submitted: int = 0    # questions with a non-blank answer collected
     services: list = field(default_factory=list)    # ranked only, from SlaStatus
-    services_total: int = 0
     services_clean: int = 0
     hardening_points: int | None = None
     service_points: int | None = None
@@ -94,7 +93,7 @@ def _sla_field(entry, name, default=None):
     return getattr(entry, name, default)
 
 def _sla_history(entry) -> list:
-    """Normalized oldest->newest UP/DOWN ring (legacy engines: [])."""
+    """Normalize UP/DOWN history in chronological order."""
     raw = _sla_field(entry, "history", []) or []
     if not isinstance(raw, list):
         return []
@@ -315,7 +314,6 @@ def build_board(score, manifest, evidence=None) -> Board:
         forensics_earned=forensics_earned,
         forensics_submitted=forensics_submitted,
         services=services,
-        services_total=len(services),
         services_clean=services_clean,
         hardening_points=hardening_points,
         service_points=service_points,

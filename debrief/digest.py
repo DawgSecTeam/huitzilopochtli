@@ -11,8 +11,7 @@ import sqlite3
 from pathlib import Path
 from typing import Optional
 
-from common.evaluator import evaluate
-from common.schema import Evidence, scoring_component
+from common.schema import scoring_component
 
 _TABLE_COLS_CACHE: dict[int, dict[str, frozenset[str]]] = {}
 _TABLE_COLS_CACHE_MAX = 32
@@ -210,21 +209,6 @@ def _score_for(conn: sqlite3.Connection, box_id: str) -> Optional[dict]:
     data.setdefault("ungraded_count", 0)
     data["score_json"] = _json(data.pop("score_json"))
     return data
-
-
-def _checkins_for(conn: sqlite3.Connection, box_id: str,
-                  limit: int = 2000) -> list[dict]:
-    rows = conn.execute(
-        "SELECT box_id, seq, received_at, bundle_json FROM checkins"
-        " WHERE box_id = ? ORDER BY seq LIMIT ?",
-        (box_id, limit),
-    ).fetchall()
-    out = []
-    for row in rows:
-        data = _row_dict(row)
-        data["bundle"] = _json(data.pop("bundle_json"))
-        out.append(data)
-    return out
 
 
 def _sla_state_for(conn: sqlite3.Connection, box_id: str) -> list[dict]:
@@ -471,24 +455,8 @@ def _rubric_meta(conn, scenario_name: Optional[str],
     return maxes, titles, scoring
 
 
-def _rubric_maxes(conn, scenario_name: Optional[str],
-                  version: Optional[int]) -> dict:
-    return _rubric_meta(conn, scenario_name, version)[0]
-
-
 def _max_total(maxes: dict) -> int:
     return sum(maxes.values())
-
-
-def _run_span(checkins: list[dict]) -> dict:
-    """How long the box actually reported for, from its own check-ins."""
-    stamps = [c.get("received_at") for c in checkins if c.get("received_at")]
-    if not stamps:
-        return {"minutes": 0, "checkins": 0}
-    return {
-        "minutes": round((max(stamps) - min(stamps)) / 60, 1),
-        "checkins": len(stamps),
-    }
 
 
 def _check_facts(results: list[dict], maxes: dict,

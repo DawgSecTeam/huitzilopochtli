@@ -81,25 +81,25 @@ class TestBootPrepare:
         return SimpleNamespace(forensics=[object()], checks=checks)
 
     def test_boot_writes_into_missing_scenario_home(self, tmp_path):
-        import agent.__main__ as m
+        from agent.runtime import prepare_forensics
         path = str(tmp_path / "home" / "librarian" / "Desktop"
                    / "Forensics-Questions.txt")
-        m._prepare_forensics(self._manifest(path, [(1, "Moth plugin?")]),
+        prepare_forensics(self._manifest(path, [(1, "Moth plugin?")]),
                              str(tmp_path / "cfg"))
         assert "Moth plugin?" in open(path).read()
 
     def test_boot_replaces_stale_blank_and_keeps_answers(self, tmp_path):
-        import agent.__main__ as m
+        from agent.runtime import prepare_forensics
         path = tmp_path / "FQ.txt"
         path.write_text(agent.answers.render_template([(1, "Old scenario?")]))
-        m._prepare_forensics(self._manifest(str(path), [(1, "New?")]),
+        prepare_forensics(self._manifest(str(path), [(1, "New?")]),
                              str(tmp_path / "cfg"))
         assert "New?" in path.read_text()
 
         typed, _ = agent.answers.set_answer(
             agent.answers.render_template([(1, "Old scenario?")]), 1, "kept")
         path.write_text(typed)
-        m._prepare_forensics(self._manifest(str(path), [(1, "New?")]),
+        prepare_forensics(self._manifest(str(path), [(1, "New?")]),
                              str(tmp_path / "cfg"))
         text = path.read_text()
         assert "kept" in text and "New?" not in text

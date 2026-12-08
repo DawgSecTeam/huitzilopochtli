@@ -1,6 +1,6 @@
 import json
 
-from engine import cleanup, competition, scenario as scenario_mod
+from engine import cleanup, competition, pools, scenario as scenario_mod
 from engine.store import Store
 
 
@@ -34,7 +34,7 @@ def test_cleanup_calls_the_shared_teardown(tmp_path, capsys, monkeypatch):
         seen.append(comp_arg.slug)
         return {"released": 0, "destroyed": 2, "deleted": True, "destroy_pending": False}
 
-    monkeypatch.setattr(cleanup.claims, "cleanup_pool", fake)
+    monkeypatch.setattr(pools, "cleanup_pool", fake)
     rc = cleanup.main(["--slug", "clean-me", "--db", str(tmp_path / "engine.db")])
     assert rc == 0 and seen == ["clean-me"]
     out = json.loads(capsys.readouterr().out)
@@ -65,7 +65,7 @@ def test_all_ended_sweeps_only_ended_competitions_with_a_pin(tmp_path, capsys,
         seen.append(comp_arg.slug)
         return {"released": 0, "destroyed": 1, "deleted": True}
 
-    monkeypatch.setattr(cleanup.claims, "cleanup_pool", fake)
+    monkeypatch.setattr(pools, "cleanup_pool", fake)
     rc = cleanup.main(["--all-ended", "--db", str(tmp_path / "engine.db")])
     assert rc == 0 and seen == ["clean-me"]
     out = json.loads(capsys.readouterr().out)

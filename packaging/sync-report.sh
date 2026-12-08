@@ -1,10 +1,5 @@
 #!/bin/sh
-# huitzilopochtli sync-report.sh -- mirrors /opt/.huitzilopochtli/report.html +
-# report.json to $HOME/Documents/huitzilopochtli/ for every real user, and removes
-# the legacy $HOME/Desktop copies. The Desktop stays forensics-file + shortcuts;
-# snap-confined browsers see only plain `home` paths, never /opt. Run at the end of
-# every honor grade (agent/__main__.py::_sync_desktop_copies) and as first-snapshot/
-# fallback by the service's ExecStartPost (hence that unit's ProtectHome off).
+# Mirror score reports under Documents so confined browsers can open them.
 set -e
 
 SRC=/opt/.huitzilopochtli/report.html
@@ -46,8 +41,7 @@ while IFS=: read -r nakon_u nakon_h; do
             put_as "$nakon_u" "$mirror/report.json" < "$SRC_JSON" || true
         fi
     fi
-    # Legacy pre-Documents copies (shortcuts point at Documents now). Only
-    # these two files are ever removed -- the Desktop belongs to the box.
+    # Remove stale report mirrors from the Desktop.
     rm_as "$nakon_u" "$nakon_h/Desktop/report.html" "$nakon_h/Desktop/report.json" 2>/dev/null || true
 done
 

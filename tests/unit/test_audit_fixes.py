@@ -1,4 +1,4 @@
-"""Regression coverage for the deep-audit security and functional fixes."""
+"""Regression coverage for scoring, sessions, and request validation."""
 from __future__ import annotations
 
 import base64
@@ -31,7 +31,7 @@ from common.schema import (
 )
 from debrief import cli as debrief_cli
 from engine import checkin as checkin_mod
-from engine import claims as claims_mod
+from engine import claims as claims_mod, sweeper
 from engine import competition as comp_mod
 from engine import server as server_mod
 from engine import sla as sla_mod
@@ -381,9 +381,9 @@ def test_auto_end_triggers_without_portal_when_seat_clock_expires(tmp_path):
     secret = b"s" * 32
     # Portal is None (no HUITZILOPOCHTLI_WORKSHOP_URL), and player never sent a
     # post-deadline check-in so status is still 'running' after ends_at=1605.
-    claims_mod.sweep(store, secret, now=1500.0)
+    sweeper.sweep(store, secret, now=1500.0)
     assert store.get_competition(comp.id).status == "live"
-    claims_mod.sweep(store, secret, now=3600.0)
+    sweeper.sweep(store, secret, now=3600.0)
     assert store.get_competition(comp.id).status == "ended"
 
 

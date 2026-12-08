@@ -7,18 +7,14 @@ from __future__ import annotations
 
 import unicodedata
 from pathlib import Path
-from typing import Optional
 
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
-ACCENT = (31, 78, 121)
-MUTED = (110, 118, 130)
 GOOD = (46, 125, 50)
 WARN = (176, 28, 46)
 
 PAGE_W = 210.0
-PAGE_H = 297.0
 MARGIN = 16.0
 CONTENT_W = PAGE_W - 2 * MARGIN
 

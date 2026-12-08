@@ -9,6 +9,7 @@ from typing import Optional
 from urllib.parse import parse_qs, urlsplit
 
 from engine import claims, competition, web, workshop
+from engine import pools
 
 
 class PublicRoutesMixin:
@@ -145,7 +146,7 @@ class PublicRoutesMixin:
             self._send_json(404, {"error": "unknown player"})
             return
         comp = self.store.get_competition(player.competition_id)
-        back = (claims._back_url(comp, self._public_base()) if comp else "")
+        back = (pools._back_url(comp, self._public_base()) if comp else "")
         player = claims.poll(self.store, player)
         for s in self.store.list_run_slots(player_id):
             if s.claim_ticket and not s.box_id and not s.claim_url:
@@ -198,14 +199,14 @@ class PublicRoutesMixin:
             return
         end = competition.effective_run_end(comp, player)
         now = time.time()
-        access_end = max(player.finished_at or 0.0, end or 0.0) + claims.post_run_grace_s()
+        access_end = max(player.finished_at or 0.0, end or 0.0) + pools.post_run_grace_s()
         if (target is None or not target.claim_url or target.box_released_at is not None
                 or target.status in ("releasing", "reclaiming")
                 or (comp.scheduled_end_at is not None and now >= comp.scheduled_end_at)
                 or (end is not None and now >= access_end)):
             self._send_html(410, web.error_page(410, "VM unavailable", "", back))
             return
-        base, _secret = claims.config()
+        base, _secret = pools.config()
         if not base:
             self._send_html(503, web.error_page(503, "Workshop unavailable", "", back))
             return
@@ -259,7 +260,7 @@ class PublicRoutesMixin:
             self._send_json(403, {"error": "invalid csrf token"})
             return
         comp = self.store.get_competition(player.competition_id)
-        back = claims._back_url(comp, self._public_base()) if comp else ""
+        back = pools._back_url(comp, self._public_base()) if comp else ""
         slot = None
         wanted = str(form.get("scenario", "") or "")
         if wanted and comp is not None:
@@ -360,7 +361,7 @@ class PublicRoutesMixin:
             target=claims.start_seat,
             args=(self.store, comp, player),
             kwargs={"back_url":
-                    claims._back_url(comp, self._public_base())},
+                    pools._back_url(comp, self._public_base())},
             name=f"claim-{player.player_id[:8]}", daemon=True).start()
         self._redirect(f"/c/{comp.slug}/me", extra_headers={
             "Set-Cookie": self._player_cookie_header(player.player_id),
@@ -657,8 +658,8 @@ class PublicRoutesMixin:
                 403, "Invalid CSRF token",
                 "Go back, reload the page, and try again.", "/"))
             return
-        with claims.portal_operation(comp.id) as allowed:
-            with claims._player_lock(player.player_id), self.store.atomic():
+        with pools.portal_operation(comp.id) as allowed:
+            with pools._player_lock(player.player_id), self.store.atomic():
                 player, current = self._current_player()
                 if (not competition.is_active_player(player, current)
                         or current.id != comp.id):

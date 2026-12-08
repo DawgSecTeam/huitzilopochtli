@@ -8,7 +8,6 @@ from typing import Optional
 
 import engine.sla as sla
 import engine.adversary_oracle as adversary_oracle
-import engine.claims as claims
 import engine.competition as competition
 from common import canon
 from common.evaluator import evaluate
@@ -21,6 +20,7 @@ from common.schema import (
 from common.version import AGENT_VERSION
 from engine import scenario as scenario_mod
 from engine import verify_gate
+from engine import pools
 from engine.store import Store
 from engine.wire import (
     WireError,
@@ -184,7 +184,7 @@ def _run_over_wall_directive(store: Store, box_id: str, player, now: float,
     """The one run-over wall notice for this run epoch, or None if already
     issued: keeps ``run-over-<player_id>`` on first expiry, and mints an
     epoch-suffixed id if an admin overtime extension resumed a finished run."""
-    grace = claims.post_run_grace_s()
+    grace = pools.post_run_grace_s()
     eff_end = competition.effective_run_end(comp, player)
     base_id = f"run-over-{player.player_id}"
     prior = [

@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy pre-flight report (not a gate).
-
-Reads /health on stdin and says what is live before the code underneath it is
-swapped. It used to refuse a deploy while any competition was live, because
-that swap killed the process mid-request — cutting a portal call in the air
-could orphan a clone while End-time cleanup was still pending.
-
-A reload is now a drain: SIGTERM stops the sweep loop, closes the event streams,
-and waits for the work still in the air — the request being served, and the
-portal call a finished request left running (a claim from the join page answers
-the browser first) — before it lets go of the port (engine/server.py). Everything
-a live competition needs survives in SQLite and on the portal — scores, run
-clocks, pool pins, claims, and the durable release queue the next sweep picks up.
-A stop destroys nothing, so nothing here stops an operator from deploying over a
-live field.
-
-The one case that still costs something is a *drain-unaware* engine — an older
-build being restarted by this newer procedure. That is reported, not refused.
-"""
+"""Report live competitions and drain support from /health before a restart."""
 import json
 import sys
 

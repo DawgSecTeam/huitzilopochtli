@@ -34,13 +34,9 @@ pytest -m proxmox          # opt-in live tier; needs tests/proxmox/.env
   it; it skips with a reason when `tests/proxmox/.env` is absent. See
   `tests/README.md`.
 
-**Why it is slow: Ed25519, not a hang.** Every check-in pays a client sign
-plus a server verify of the vendored pure-Python implementation, so the ranked
-suite takes minutes even though each test is short (`test_ranked_loopback.py`
-alone is ~70s). Leave it running. One unit test (the root-write symlink guard)
-only runs as root, and three others skip once you are root because they assert
-non-root file semantics — so `pytest` as yourself and once as root, and read the
-skip reasons. See [`tests/README.md`](tests/README.md#unit-tier).
+Ranked integration tests exercise real signing and verification. Runtime
+depends on the crypto backend and the check-in intervals. See
+[Test tiers](tests/README.md#unit-tier) for environment-specific skips.
 
 ## 2. Honor mode, by hand
 
@@ -65,7 +61,7 @@ checks:
 EOF
 ```
 
-There is no CLI wrapper for compiling a scenario, so drive the library:
+Compile the standalone scenario with the authoring library:
 
 ```bash
 cd "$REPO"
@@ -116,7 +112,7 @@ python3 -m agent "$MANUAL/honor/agent_config.json"; echo "exit code: $?"
 Expected: a **non-zero** exit, an error naming `FAILED signature verification`,
 and no new `report.html`.
 
-**Re-arm** (the manifest is now permanently tampered; recompile first):
+**Re-arm.** Recompile the signed manifest, then reset the agent state.
 
 ```bash
 python3 -c "
@@ -164,11 +160,6 @@ HUITZILOPOCHTLI_CHECKIN_INTERVAL_S=5 python3 -m engine.server
 Expected: `huitzilopochtli engine listening on http://127.0.0.1:8080 (...)`
 plus a no-TLS warning (fine locally). The default bind is loopback; set
 `HUITZILOPOCHTLI_BIND=0.0.0.0` for boxes on a network.
-
-The engine serves exactly what the box folder holds: it parses every
-`<boxes>/<box>/scenario.yaml` itself and re-syncs at start, so the scenario
-must live there before the engine starts (an upload is not a serving path —
-see the token step below).
 
 **Shell 2 — compile a ranked scenario.** The base is the honor box; the
 `ranked:` block adds the engine and any ranked-only content.
@@ -221,10 +212,6 @@ curl -s -X POST localhost:8080/admin/tokens \
   -H "X-HUITZILOPOCHTLI-Admin-Token: devtoken" \
   -d '{"scenario_name": "ManualRankedTest", "ttl_s": 3600}'
 ```
-
-Do **not** seed the scenario with `POST /admin/scenarios` instead: the engine
-serves only what the box folder declares, so the next sync purges an uploaded
-name and the box's check-ins then fail `409 no engine record`.
 
 Expected: `{"scenarios": [{"name": "ManualRankedTest", "version": 1}]}` from
 the folder, then a JSON blob with a `"token"` — paste it below. Write the

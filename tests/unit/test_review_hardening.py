@@ -319,7 +319,7 @@ def test_drop_inert_artifact_refuses_group_writable_base(tmp_path, monkeypatch):
 def test_forensics_template_as_root_does_not_follow_planted_symlink():
     import tempfile
 
-    import agent.__main__ as agent_main
+    import agent.runtime as runtime
 
     # The write happens in a child dropped to the file owner's uid, so every
     # directory above the target must be traversable by that user. tmp_path
@@ -338,7 +338,7 @@ def test_forensics_template_as_root_does_not_follow_planted_symlink():
         (home / "Forensics-Questions.txt.tmp").symlink_to(victim)
         os.lchown(home / "Forensics-Questions.txt.tmp", 65534, 65534)
 
-        agent_main._write_forensics_template(str(home / "Forensics-Questions.txt"),
+        runtime._write_forensics_template(str(home / "Forensics-Questions.txt"),
                                              [(1, "q?")])
         assert victim.read_text() == "root-owned"
         assert os.stat(victim).st_uid == 0
@@ -351,15 +351,15 @@ def test_forensics_template_as_root_does_not_follow_planted_symlink():
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX")
 def test_forensics_template_non_root_path_unchanged(tmp_path):
-    import agent.__main__ as agent_main
+    import agent.runtime as runtime
 
     path = tmp_path / "Forensics-Questions.txt"
-    agent_main._write_forensics_template(str(path), [(1, "q?")])
+    runtime._write_forensics_template(str(path), [(1, "q?")])
     assert "Q1: q?" in path.read_text()
 
 
 def test_run_ranked_retries_enrollment_instead_of_exiting(tmp_path, monkeypatch):
-    import agent.__main__ as agent_main
+    import agent.runtime as runtime
     import agent.identity
 
     class _Stop(Exception):
@@ -382,13 +382,13 @@ def test_run_ranked_retries_enrollment_instead_of_exiting(tmp_path, monkeypatch)
 
     identity = agent.identity.Identity(box_id="b", private_key=b"x" * 32,
                                        public_key=b"y" * 32, last_seq=0)
-    monkeypatch.setattr(agent_main.agent.identity, "load_or_create", lambda p: identity)
+    monkeypatch.setattr(runtime.agent.identity, "load_or_create", lambda p: identity)
     monkeypatch.setattr("agent.runtime._ensure_enrolled", _enroll)
-    monkeypatch.setattr(agent_main.time, "sleep", sleeps.append)
-    monkeypatch.setattr(agent_main.agent.collector, "run_all", _collect)
+    monkeypatch.setattr(runtime.time, "sleep", sleeps.append)
+    monkeypatch.setattr(runtime.agent.collector, "run_all", _collect)
 
     with pytest.raises(_Stop):
-        agent_main._run_ranked(_Cfg(), type("M", (), {"checks": []})(), ctx=None)
+        runtime.run_ranked(_Cfg(), type("M", (), {"checks": []})(), ctx=None)
     assert len(attempts) == 2
     assert sleeps == [60]
 
@@ -487,22 +487,22 @@ def _directive_response(new=(), issued=()):
 
 
 def test_agent_runs_each_event_id_once_across_resends(tmp_path, monkeypatch):
-    import agent.__main__ as agent_main
+    import agent.runtime as runtime
 
     ran = []
-    monkeypatch.setattr(agent_main.agent.adversary.executor, "execute",
+    monkeypatch.setattr(runtime.agent.adversary.executor, "execute",
                         lambda d, ctx: ran.append(d.event_id))
     ident = str(tmp_path / "identity.json")
 
-    agent_main._run_directives(_directive_response(new=["e1"], issued=["e1"]), ident, None)
-    agent_main._run_directives(_directive_response(issued=["e1", "e2"]), ident, None)
-    agent_main._run_directives(_directive_response(issued=["e1", "e2"]), ident, None)
+    runtime._run_directives(_directive_response(new=["e1"], issued=["e1"]), ident, None)
+    runtime._run_directives(_directive_response(issued=["e1", "e2"]), ident, None)
+    runtime._run_directives(_directive_response(issued=["e1", "e2"]), ident, None)
     assert ran == ["e1", "e2"]
     assert json.loads((tmp_path / "identity.json.directives").read_text()) == ["e1", "e2"]
 
 
 def test_agent_records_failed_directive_so_it_is_not_retried(tmp_path, monkeypatch):
-    import agent.__main__ as agent_main
+    import agent.runtime as runtime
 
     calls = []
 
@@ -510,21 +510,21 @@ def test_agent_records_failed_directive_so_it_is_not_retried(tmp_path, monkeypat
         calls.append(d.event_id)
         raise RuntimeError("unknown adversary action")
 
-    monkeypatch.setattr(agent_main.agent.adversary.executor, "execute", _fail)
+    monkeypatch.setattr(runtime.agent.adversary.executor, "execute", _fail)
     ident = str(tmp_path / "identity.json")
     for _ in range(2):
-        agent_main._run_directives(_directive_response(issued=["e9"]), ident, None)
+        runtime._run_directives(_directive_response(issued=["e9"]), ident, None)
     assert calls == ["e9"]
 
 
 def test_agent_runs_nothing_when_executed_record_is_corrupt(tmp_path, monkeypatch):
-    import agent.__main__ as agent_main
+    import agent.runtime as runtime
 
     ran = []
-    monkeypatch.setattr(agent_main.agent.adversary.executor, "execute",
+    monkeypatch.setattr(runtime.agent.adversary.executor, "execute",
                         lambda d, ctx: ran.append(d.event_id))
     (tmp_path / "identity.json.directives").write_text("{not json")
-    agent_main._run_directives(_directive_response(issued=["e1"]),
+    runtime._run_directives(_directive_response(issued=["e1"]),
                                str(tmp_path / "identity.json"), None)
     assert ran == []
 
@@ -590,14 +590,14 @@ def test_forced_down_sla_resets_up_counters(enrolled):
 
 @pytest.mark.parametrize("payload", ["{}", "null", '""', '[{"event_id": "e1"}]'])
 def test_agent_refuses_wrong_shape_directives_record(tmp_path, monkeypatch, payload):
-    import agent.__main__ as agent_main
+    import agent.runtime as runtime
 
     ran = []
-    monkeypatch.setattr(agent_main.agent.adversary.executor, "execute",
+    monkeypatch.setattr(runtime.agent.adversary.executor, "execute",
                         lambda d, ctx: ran.append(d.event_id))
     (tmp_path / "identity.json.directives").write_text(payload)
     response = _directive_response(issued=["e1"])
-    agent_main._run_directives(response, str(tmp_path / "identity.json"), None)
+    runtime._run_directives(response, str(tmp_path / "identity.json"), None)
     assert ran == [], "wrong-shape directive record re-ran historical actions"
 
 

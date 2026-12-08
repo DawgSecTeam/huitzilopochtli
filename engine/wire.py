@@ -3,7 +3,6 @@ from typing import Optional
 
 from common.version import AGENT_VERSION
 
-SQLITE_INT64_MIN = -(2 ** 63)
 SQLITE_INT64_MAX = 2 ** 63 - 1
 
 

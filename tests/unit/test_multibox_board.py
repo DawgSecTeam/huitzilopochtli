@@ -1,10 +1,4 @@
-"""Multi-box board aggregation (phase 2b).
-
-Seats are assembled at store level (the join-path fan-out lands in 2d);
-what is pinned here is that the board's arithmetic, shape and ranks are
-exactly the old single-box behavior when the lineup has one entry, and the
-sum of the seat's boxes when it has more.
-"""
+"""Score and rank seats across single- and multi-box lineups."""
 import time
 
 import pytest

@@ -18,11 +18,11 @@ import sys
 import time
 
 import agent.answers
-import agent.report_page
 import agent.runlock
 import agent.snapshot
 import agent.term
 from agent.term import Symbols, Style
+from common.html_shell import ACCENT_RE
 
 VERBS = ("score", "grade", "watch", "forensics", "readme", "join", "help")
 
@@ -138,7 +138,7 @@ def _color_override(opts: dict) -> str:
 
 def _make_style(opts: dict, stream, snapshot: dict | None = None) -> Style:
     accent = (snapshot or {}).get("accent")
-    if accent is not None and not agent.report_page.ACCENT_RE.match(str(accent)):
+    if accent is not None and not ACCENT_RE.match(str(accent)):
         accent = None
     return agent.term.Style.detect(stream, _color_override(opts), accent=accent)
 
@@ -1309,8 +1309,6 @@ def cmd_join(argv: list, outstream, instream) -> int:
 def cmd_help(outstream) -> int:
     print(USAGE, file=outstream)
     if _is_windows():
-        # Windows installs put no `huitz` on PATH (packaging/README.md): help
-        # must say what to type instead or every verb reads as broken.
         print("On this Windows box there is no `huitz` command — run the same "
               "verbs as\n"
               f'  python "{_agent_pyz()}" <verb> [args]\n'

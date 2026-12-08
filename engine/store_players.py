@@ -464,9 +464,7 @@ class PlayersMixin:
             comp = self.get_competition(player.competition_id)
             if comp is None:
                 return "unknown_code", None, None
-            # Old rule was "invited only"; a multi-box seat is running from its
-            # first bind and still joins its other boxes. finished/disqualified/
-            # removed seats never bind.
+            # Running seats can bind additional lineup boxes after their first join.
             if player.status not in ("invited", "running"):
                 return "already_joined", player, comp
             if player.join_code_expires_at is not None and player.join_code_expires_at < now:

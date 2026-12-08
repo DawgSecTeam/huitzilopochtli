@@ -11,9 +11,7 @@ from typing import Optional
 
 from common.schema import SLA_HISTORY_MAX
 from engine import build as engine_build
-from engine import claims
-from engine import competition
-from engine.store import AuditRecord, CompetitionRecord, PlayerRecord
+from engine.store import CompetitionRecord
 
 _ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 DEFAULT_ACCENT = "#5f4a38"
@@ -258,10 +256,6 @@ def comp_badge(status: str) -> str:
     return _status_dot(status, _COMP_STATUS, "Competition")
 
 
-def comp_status_label(status: str) -> str:
-    return _COMP_STATUS.get(status, ((status or "?").title(), "muted"))[0]
-
-
 def comp_status_tag(status: str) -> str:
     label, cls = _COMP_STATUS.get(status, ((status or "?").title(), "muted"))
     return (f'<span class="stwdot {cls}"><span class="sdot {cls}" aria-hidden="true"></span>'
@@ -477,16 +471,11 @@ def error_page(status: int, title: str, detail: str = "",
 
 
 
-def _page_head(title: str, back_href: str = "/admin") -> str:
-    return (f'<section class="page-head"><h1>{esc(title)}</h1>'
-            f'<a class="btn" href="{esc(back_href)}">Back</a></section>')
-
-
 def _build_line() -> str:
     info = engine_build.build_info()
     if not info["commit"]:
         return ('<p class="muted small build">Engine build unknown: this checkout '
-                'has no build_info.json (built dev checkout).</p>')
+                'has no build_info.json.</p>')
     short = esc(info["commit"][:7])
     built = ""
     if info["built_at"]:
@@ -499,9 +488,6 @@ def _build_line() -> str:
     return f'<p class="muted small build" title="{esc(info["commit"])}">Engine build <code>{short}</code>{src}{built} · process started {started}</p>'
 
 
-# ---- UI components -------------------------------------------------------
-# Small pure functions returning escaped HTML. Pages compose these instead of
-# hand-writing class soup; the CSS for each lives in static/components.css.
 
 
 def button(label: str, *, kind: str = "default", href: str = "", type_: str = "submit",
@@ -630,7 +616,3 @@ def extract_fragment(page_html: str, frag_id: str):
         else:
             depth += 1
     return None
-
-
-
-__all__ = [n for n in dict(globals()) if not n.startswith("__")]

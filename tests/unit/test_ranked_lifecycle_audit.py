@@ -223,7 +223,7 @@ def test_dispatch_sweep_keeps_other_events_moving(portal, monkeypatch):
         elif comp.id == second.id:
             ran.set()
 
-    monkeypatch.setattr(claims, "_sweep_one", work)
+    monkeypatch.setattr(sweeper, "_sweep_one", work)
     try:
         sweeper.dispatch_sweep(store, b"secret")
         assert blocked.wait(1) and ran.wait(1)

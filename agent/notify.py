@@ -252,14 +252,9 @@ def announce(delta: int, total: int, title: str = "",
     except Exception as e:  # noqa: BLE001 — cosmetics must never stall a run
         print(f"WARNING: score-change notification failed: {e}", file=sys.stderr)
 
+
 def _announce_windows(kind: str, summary: str, body: str) -> None:
-    """Sound via winsound (embedded WAV bytes, no temp file), then a toast
-    through the Windows Runtime notification API via PowerShell; fails
-    silently where the toast stack is unavailable."""
-def _announce_windows(kind: str, summary: str, body: str) -> None:
-    """Sound via winsound (embedded WAV bytes, no temp file), then a toast
-    through the Windows Runtime notification API via PowerShell; fails
-    silently where the toast stack is unavailable."""
+    """Play a sound and show a toast in an interactive Windows session."""
     if not _interactive_session():
         return
     try:

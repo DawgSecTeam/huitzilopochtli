@@ -1,102 +1,27 @@
-"""VM claim lifecycle for ranked joins: one VM per player slot, claimed from
-the workshop portal. Each competition provisions its own pool from the
-scenario's ``pool`` block -- the engine never picks among the portal's
-pre-existing pools. Never raises: every failure lands on the player row.
-
-Pool management, warming, and background sweeping live in engine/pools.py,
-engine/warmer.py, and engine/sweeper.py and are re-exported here for
-backward compatibility.
-"""
+"""Claim, recover, and release workshop VMs for ranked player slots."""
 import hashlib
 import hmac
 import json
-import os
-import re
 import threading
 import time
 from typing import Optional
 from urllib.parse import urlencode
 
-from engine import competition, scenario as scenario_mod, workshop
-from engine.pools import (  # noqa: F401
-    ClaimsRuntime,
-    DEFAULT_RUNTIME,
-    POOL_SOURCE_MISSING_SHORT,
-    PORTAL_MISSING,
-    PORTAL_PASSWORD_MISSING,
-    POST_RUN_GRACE_DEFAULT,
-    _PIN_CACHE,
-    _PIN_CACHE_LOCK,
-    _POOL_COUNTS_CACHE,
-    _POOL_LOCKS,
-    _POOL_LOCKS_LOCK,
-    _admin_password,
-    _back_url,
-    _cleanup_pool_pin,
-    _ensure_pool_locked,
-    _pin_is_alive,
-    _pin_pool,
+from engine import competition, workshop
+from engine.pools import (
     _player_lock,
-    _pool_clear,
     _pool_lock,
+    _pool_lock_key,
     _pool_pin,
-    _pool_template_mismatch,
-    _pool_vmids,
-    cleanup_pool,
     config,
-    effective_pool_spec,
-    enabled,
     ensure_pool,
-    evict_stale_caches,
-    extend_pool_expiry,
     is_multi,
-    lineup_of,
-    live_pool_status,
-    managed_pool_name,
     portal_operation,
     retire_pool,
-    _pool_lock_key,
-    no_pool_message,
-    pin_existing_pool,
-    pool_details,
-    pool_name_for,
-    portal_pool_counts,
-    post_run_grace_s,
-    predeploy_blocker,
-    prune_competition_runtime,
-    public_base,
-    scenario_pool_name,
-    start_template_blocker,
-)
-from engine.warmer import (  # noqa: F401
-    AUTOWARM_COOLDOWN_S,
-    AUTOWARM_TARGET_DEFAULT,
-    MAX_WARM_JOBS_DEFAULT,
-    WARM_MAX,
-    WARM_WAIT_S,
-    _AUTOWARM_LAST,
-    _AUTOWARM_LAST_LOCK,
-    _WARM_GATE,
-    _WARM_GATE_LOCK,
-    _WARM_JOBS,
-    _WARM_LOCK,
-    _prune_warm_jobs_locked,
-    _warm_gate,
-    _warm_job_update,
-    _warm_one,
-    _warm_worker,
-    autowarm_enabled,
-    autowarm_target,
-    autowarm_thread_entry,
-    autowarm_tick,
-    max_warm_jobs,
-    start_warm,
-    warm_aggregate,
-    warm_boxes,
-    warm_status,
 )
 from engine.store import (CompetitionRecord, JoinCodeCollision, PlayerRecord,
                           Store)
+from engine.warmer import autowarm_thread_entry
 
 POLL_MIN_INTERVAL = 3.0
 MAX_POLL_BACKOFF = 30.0
@@ -628,7 +553,7 @@ def _reclaim_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
 def console_link(player_id: str, url: Optional[str], scenario_name=None) -> Optional[str]:
     if not url:
         return None
-    # This revision also lets a stale reclaim form detect a replaced VM.
+    # Bind the reclaim form to the VM link it rendered.
     params = {"claim": hashlib.sha256(url.encode()).hexdigest()[:24]}
     if scenario_name is not None:
         params["scenario"] = scenario_name
@@ -646,25 +571,3 @@ def describe(player: PlayerRecord) -> dict:
         "box_bound": bool(player.started_at is not None or player.box_id),
         "run_ends_at": player.ends_at,
     }
-
-
-from engine.sweeper import (  # noqa: E402, F401
-    SWEEP_BASE_BACKOFF_S,
-    SWEEP_MAX_BACKOFF_S,
-    SWEEP_PLAYERS_PER_TICK,
-    _SWEEP_BACKOFF,
-    _SWEEP_BACKOFF_LOCK,
-    _SWEEP_CURSOR,
-    _SWEEP_CURSOR_LOCK,
-    _SWEEP_PLAYER_BUDGET,
-    _has_pinned_pool,
-    _maybe_auto_end,
-    _refresh_expired_code,
-    _retry_backoff,
-    _sweep_deferred,
-    _sweep_failed,
-    _sweep_ok,
-    _sweep_one,
-    _sweep_players,
-    sweep,
-)

@@ -40,83 +40,60 @@ pool values live in `pools.yaml`, keyed by scenario name; `HUITZ_POOLS_FILE`
 copies a local map into place on install. A box with no entry falls back to
 the committed `${VAR}` placeholders.
 
-Deploying over a live field is supported. `install.sh` reads `/health` and
-*names* the live competitions instead of refusing them: a stop ends the process
-by draining — the sweep loop stops, live SSE pages are closed, requests already
-being served get to finish (budget:
-`HUITZILOPOCHTLI_DRAIN_TIMEOUT_S`, default 5 s, inside the unit's
-`TimeoutStopSec=20`) — and only then is the port released. Everything a live
-competition needs is in SQLite and on the portal, not in the process, so
-scores, run clocks, pool pins, claims and the pending release queue all carry
-across the restart. **A reload never tears anything down**: pool cleanup happens
-only on an explicit End, and the sweep retries it if it was mid-flight.
-See [Reloading a live engine](#reloading-a-live-engine).
-
 Generated admin credentials are written to
 `/root/huitz-engine-credentials.txt` (0600). Change them in `engine.env` and
 restart the service.
 
-`install.sh` is idempotent for code-only upgrades: it re-copies the bundle,
-keeps an existing `engine.env`, and restarts the unit. On an upgrade it does
-**not** run `apt-get` — pulling 31 pending upgrades (3 of them python/glibc)
-while a field is live would swap the interpreter under the running engine. Run
-the package step yourself when provisioning a fresh host.
+On an upgrade, `install.sh` replaces the bundle, retains `engine.env`, and
+restarts the service. It installs system packages when provisioning a fresh
+host.
 
 ## Reloading a live engine
 
-`systemctl restart huitzilopochtli-engine` is the reload. It is safe with
-competitions running, and the steps below are what make it safe — read them if
-you are doing the swap by hand instead of with `install.sh`:
+The installer reports live competitions from `/health` before restarting.
+On SIGTERM the engine stops the sweep loop, closes SSE streams, and waits for
+dispatched requests and active portal operations. Idle connections add no
+drain time. The default drain budget is 5 seconds
+(`HUITZILOPOCHTLI_DRAIN_TIMEOUT_S`), within the unit's `TimeoutStopSec=20`.
 
-1. Copy the **whole** tree — `common/`, `engine/`, `engine/deploy/`, `boxes/`
-   and `build_info.json` together. Never single files: the engine loads every
-   one of its modules at start, so a partial copy is the one way to hand a
-   running process a mix of old and new code (this has produced a production
-   `AttributeError` before).
-2. Fix the modes before restarting: `chmod -R u+rwX,go+rX` the copied trees,
-   then `chmod -R a-w` to restore the read-only posture. **The service runs as
-   `huitz`, not root, and the tree is read-only to everyone** — a file the
-   tarball happens to carry as `0600`/`0400` (a brand-new module straight out of
-   a checkout is the usual case) makes the unit fail with
-   `PermissionError: [Errno 13]` on import.
-3. Prove it imports *before* touching the service:
-   `python3 -B -c "import sys; sys.path.insert(0, '/opt/huitzilopochtli/engine'); import engine.server"`.
-   A failure here means stop and fix the bundle; the live engine is still
-   running the old code and nothing has been lost.
-4. `systemctl restart` it — not `start`, and not `enable --now`, which is a
-   no-op on an already-active unit and leaves the **old process serving the new
-   tree**, the worst of both.
-5. Check `systemctl is-active` *and* `/health` afterwards. The unit reports
-   `activating` while `Restart=on-failure` retries a failed import, and
-   `/health` answers `started_at` (the process start time) and `commit`, so
-   `install.sh` waits for a *newer* process rather than merely a live one. The
-   bundle carries a stamped `build_info.json` at its root — copy it to
-   `/opt/huitzilopochtli/engine/` alongside `common/` so the admin dashboard
-   (`/admin`, `GET /admin/api/build`) can report the exact deployed commit. A
-   git-based deploy writes its own `build_info.json` from the pulled checkout
-   (`{"commit": "<full sha>", "built_at": "<UTC ISO>", "source": "git"}`).
+Scores, clocks, pool pins, claims, and pending releases survive in SQLite and
+on the portal. The agent queues and retries check-ins during the restart.
+The first sweep runs immediately and resumes pending claim, pause, and
+cleanup work. Pool teardown requires a competition End. The admin audit log
+records starts and stops that affect live competitions or in-flight work.
+A stop with `"drained": false` exhausted its drain budget.
 
-What a reload does cost: the port is closed for the restart (well under a
-second — the engine binds before it syncs `boxes/`, so arrivals wait in the
-kernel's accept queue instead of getting `ECONNREFUSED`), and anything still
-running when the drain budget expires is cut. Both are survivable by design:
-the box agent queues and retries bundles (architecture.md §9.5), and a cut
-claim, release or cleanup is resumed from stored state by the next sweep —
-which now runs immediately at start rather than after a whole interval. The one
-long thing a reload should not cut is an End-time teardown or a pause/resume cut
-in progress; those hold a portal operation the drain waits for, and both are
-retried if it runs out of time. Only *work* is waited for — a dispatched request
-or a portal call — never an open connection: `ThreadingHTTPServer` keeps a thread
-per connection and an idle socket parks in `readline()` for its whole timeout, so
-counting connections would make every reload behind a proxy wait out its budget on
-clients that sent nothing. A stop that found work still running, or any
-competition live, writes `engine_start` / `engine_stop` to the audit log (and
-the console's **Audit** page) with the live list and whether the drain settled —
-`"drained": false` means something was cut and the next sweep is picking it up.
-A quiet start or stop is not logged: the audit log records what happened to the
-field, not service noise.
+For a manual deploy:
 
-Backups run daily at 03:15 and keep 14. Run one now with
-`systemctl start huitzilopochtli-backup.service`. `install.sh` also snapshots
-`/opt/huitzilopochtli` to `pre-redeploy-*.tgz` before it overwrites the tree, and
-prints the one-command rollback if the new build does not come back.
+1. Copy `common/`, `engine/` (including `engine/deploy/`), `boxes/`, and
+   `build_info.json` together into `/opt/huitzilopochtli/engine/`.
+2. Make the tree readable by the `huitz` service account. On the copied tree,
+   run `chmod -R u+rwX,go+rX`, then `chmod -R a-w`.
+3. Check that the bundle imports before restarting.
+   `python3 -B -c "import sys; sys.path.insert(0, '/opt/huitzilopochtli/engine'); import engine.server"`
+4. Run `systemctl restart huitzilopochtli-engine`.
+5. Check `systemctl is-active huitzilopochtli-engine` and `/health`. Confirm
+   that `started_at` advanced and `commit` matches the deployed bundle.
+
+The backup timer runs daily at 03:15 and keeps 14 backups. Run a backup
+immediately with `systemctl start huitzilopochtli-backup.service`.
+The installer also creates a `pre-redeploy-*.tgz` snapshot of
+`/opt/huitzilopochtli` and prints a rollback command if the new build fails.
+
+## TLS, performance, and metrics
+
+- **TLS trust for boxes:** Serve TLS either via a reverse proxy (Caddy/nginx/Cloudflare)
+  with a publicly trusted certificate or directly via `HUITZILOPOCHTLI_TLS_CERT` and
+  `HUITZILOPOCHTLI_TLS_KEY` in `engine.env`. For an internal lab CA, set
+  `"ca_cert_path": "/path/to/lab-ca.pem"` in `agent_config.json` (or export
+  `HUITZILOPOCHTLI_CA_CERT` in the agent service environment); `/enroll`, `/join`,
+  and `/checkin` all honour it.
+- **Native Ed25519 acceleration (recommended):** Installing `python3-cryptography`
+  on the engine host enables the native OpenSSL Ed25519 fast path in
+  `common/crypto/signing.py` (falling back transparently to pure-Python Ed25519
+  when absent). Confirm the active backend via `GET /admin/api/metrics`.
+- **Runtime metrics:** `GET /admin/api/metrics` (admin-authenticated) returns live
+  JSON counters for `crypto_backend`, `verify_gate` (in-flight, calls, 503
+  saturations, p95 latency), `checkins` (ok/error, p95 latency), `http` (in-flight
+  requests, connection sheds, rate-limited requests, SSE subscribers), and
+  `live_competitions`.

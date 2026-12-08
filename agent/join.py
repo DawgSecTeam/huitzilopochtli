@@ -6,7 +6,6 @@ agent unit."""
 import base64
 import json
 import os
-import ssl
 import subprocess
 import sys
 import time
@@ -34,7 +33,8 @@ class JoinError(Exception):
     pass
 
 def _post_join(engine_url: str, body: dict, private_key: bytes,
-               timeout: float = 15.0, attempts: int = 6) -> dict:
+               timeout: float = 15.0, attempts: int = 6,
+               ca_cert_path=None) -> dict:
     canonical = canon.canonicalize(body)
     sig = signing.sign(private_key, canonical)
     req = urllib.request.Request(
@@ -48,7 +48,11 @@ def _post_join(engine_url: str, body: dict, private_key: bytes,
             "X-HUITZILOPOCHTLI-Box": body["box_id"],
         },
     )
-    ctx = ssl.create_default_context()
+    from agent.transport import FatalTransportError, build_ssl_context
+    try:
+        ctx = build_ssl_context(ca_cert_path)
+    except FatalTransportError as exc:
+        raise JoinError(str(exc)) from exc
     last = None
     for attempt in range(attempts):
         try:
@@ -217,7 +221,12 @@ def join(config_path: str, code: str, start_service: bool = True) -> dict:
         "scenario_name": manifest.scenario_name,
         "scenario_version": manifest.scenario_version,
     }
-    result = _post_join(manifest.engine_url, body, identity.private_key)
+    ca_cert = getattr(config, "ca_cert_path", None)
+    join_kwargs = {"ca_cert_path": ca_cert} if ca_cert else {}
+    result = _post_join(
+        manifest.engine_url, body, identity.private_key,
+        **join_kwargs,
+    )
     identity.last_seq = 0
     agent.identity.save(config.identity_path, identity)
     marker = config.identity_path + ".enrolled"

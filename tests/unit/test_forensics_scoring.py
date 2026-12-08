@@ -13,7 +13,7 @@ import time
 import pytest
 import yaml
 
-from agent.__main__ import _prepare_forensics
+from agent.runtime import prepare_forensics
 from agent.checks.forensics import ForensicsAnswerCheck
 from agent.checks.base import CHECKS
 from authoring.compile import compile_scenario
@@ -209,11 +209,11 @@ def _manifest_with_forensics(tmp_path):
     )
 
 
-def test_prepare_forensics_writes_template_only_if_missing(tmp_path, monkeypatch):
+def testprepare_forensics_writes_template_only_if_missing(tmp_path, monkeypatch):
     monkeypatch.setattr("agent.runtime._primary_desktop_dir", lambda: str(tmp_path))
     manifest = _manifest_with_forensics(tmp_path)
 
-    _prepare_forensics(manifest, str(tmp_path))
+    prepare_forensics(manifest, str(tmp_path))
     answers_path = tmp_path / "Forensics-Questions.txt"
     assert answers_path.exists()
     text = answers_path.read_text(encoding="utf-8")
@@ -222,18 +222,18 @@ def test_prepare_forensics_writes_template_only_if_missing(tmp_path, monkeypatch
     assert manifest.checks[0].collect_params["path"] == str(answers_path)
 
     answers_path.write_text("Q1: Which file?\nAnswer: my-answer\n", encoding="utf-8")
-    _prepare_forensics(manifest, str(tmp_path))
+    prepare_forensics(manifest, str(tmp_path))
     assert "my-answer" in answers_path.read_text(encoding="utf-8")
 
 
-def test_prepare_forensics_noop_without_forensics(tmp_path):
+def testprepare_forensics_noop_without_forensics(tmp_path):
     manifest = _manifest_with_forensics(tmp_path)
     manifest.forensics = None
-    _prepare_forensics(manifest, str(tmp_path))
+    prepare_forensics(manifest, str(tmp_path))
     assert not (tmp_path / "Forensics-Questions.txt").exists()
 
 
-def test_prepare_forensics_grants_users_modify_on_windows(tmp_path, monkeypatch):
+def testprepare_forensics_grants_users_modify_on_windows(tmp_path, monkeypatch):
     # The agent runs as SYSTEM while the answers are typed by a desktop user
     # whose UAC-filtered token carries no Administrators ACE, and os.chmod
     # cannot express NTFS ACLs -- the Windows write path must issue the
@@ -250,11 +250,11 @@ def test_prepare_forensics_grants_users_modify_on_windows(tmp_path, monkeypatch)
 
         return _R()
 
-    monkeypatch.setattr("agent.__main__.subprocess.run", fake_run)
+    monkeypatch.setattr("agent.runtime.subprocess.run", fake_run)
     monkeypatch.setattr(os, "name", "nt")
     manifest = _manifest_with_forensics(tmp_path)
 
-    _prepare_forensics(manifest, str(tmp_path))
+    prepare_forensics(manifest, str(tmp_path))
 
     answers_path = tmp_path / "Forensics-Questions.txt"
     assert answers_path.exists()
@@ -269,8 +269,8 @@ def test_grant_windows_write_acl_is_best_effort(monkeypatch, tmp_path):
     def boom(*args, **kwargs):
         raise OSError("no icacls")
 
-    monkeypatch.setattr("agent.__main__.subprocess.run", boom)
-    from agent.__main__ import _grant_windows_write_acl
+    monkeypatch.setattr("agent.runtime.subprocess.run", boom)
+    from agent.runtime import _grant_windows_write_acl
 
     _grant_windows_write_acl(str(tmp_path / "x.txt"))
 

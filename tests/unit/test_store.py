@@ -1,6 +1,7 @@
 """Tests for engine/store.py's Store class: round-trip behavior of every
 public method, backed by a real sqlite3 file per test."""
 import os
+import sqlite3
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,29 @@ def store():
         os.remove(path)
     except OSError:
         pass
+
+
+def test_migration_normalizes_existing_team_handles(tmp_path):
+    path = str(tmp_path / "engine.db")
+    Store(path).close()
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            "DROP TABLE team_members;"
+            "CREATE TABLE team_members ("
+            " player_id TEXT NOT NULL, handle TEXT NOT NULL, added_at REAL NOT NULL,"
+            " PRIMARY KEY (player_id, handle));"
+            "INSERT INTO team_members VALUES ('seat', 'Anne  D', 10);"
+        )
+    finally:
+        conn.close()
+
+    migrated = Store(path)
+    try:
+        assert migrated.has_team_member("seat", "anne d")
+        assert not migrated.add_team_member("seat", "ANNE D")
+    finally:
+        migrated.close()
 
 
 def test_set_t0_if_unset_does_not_overwrite(store):

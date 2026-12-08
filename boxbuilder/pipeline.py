@@ -330,9 +330,7 @@ def install_box(spec: BoxSpec, artifacts_dir: str, compile_result: Optional[dict
                                f"-Path '{install_dir}' | Out-Null")
             if not mk.ok:
                 raise RuntimeError(f"could not create {install_dir}: {mk.stderr.strip()}")
-            # A reinstall must not inherit the previous scenario's rubric, and
-            # the old agent task may be mid-run: stop it before Remove-Item.
-            # Never kill powershell here: this installer runs inside powershell.
+            # Stop the agent before deleting its files. The installer itself runs in PowerShell.
             clean_script = (
                 "$ErrorActionPreference = 'Continue'; "
                 "schtasks.exe /End /TN 'HuitzilopochtliAgent' 2>$null | Out-Null; "
@@ -371,8 +369,7 @@ def install_box(spec: BoxSpec, artifacts_dir: str, compile_result: Optional[dict
                         f"could not chown {install_dir} to {parts[0]}:{parts[1]}: "
                         f"{ch.stderr.strip()}"
                     )
-            # Unconditional: an honor->ranked reinstall would otherwise leave
-            # .score.dat (the answer key) sitting in the sealed dir.
+            # Delete any previous rubric before installing a ranked template.
             clean = handle.run(f"find {install_dir} -mindepth 1 -delete")
             if not clean.ok:
                 raise RuntimeError(
@@ -402,7 +399,6 @@ def install_box(spec: BoxSpec, artifacts_dir: str, compile_result: Optional[dict
             raise RuntimeError(
                 f"could not seal {install_dir}: {seal.stderr.strip()}")
 
-        # --- Windows logon/browser hardening (best-effort) ---
         hardening = None
         if is_windows(os_name):
             harden_local = os.path.join(_REPO_ROOT, "packaging", "huitz-hardening-win.ps1")
@@ -421,7 +417,6 @@ def install_box(spec: BoxSpec, artifacts_dir: str, compile_result: Optional[dict
                 log(f"[boxbuilder] WARNING: windows hardening failed (box will "
                     f"still work): {res.stderr.strip() or res.stdout.strip()}")
 
-        # --- first-login motd (POSIX only; Windows has no motd mechanism) ---
         motd_path = None
         if os_name != "windows":
             title = spec.theme.get("title") or scenario_name

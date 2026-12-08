@@ -19,11 +19,11 @@ Two operating modes share one collector and evaluator:
 
 ## 2. Core Invariants
 
-1. **§2.1 Collect / evaluate split.** Checks emit `Evidence` (`status`, structured `raw` facts, human `reason`), never pass/fail verdicts or point values. Scoring is a pure function `evaluate(manifest, rubric, evidence, service_credits=None) -> ScoreBreakdown` with zero I/O, subprocesses, or wall-clock reads.
+1. **§2.1 Collect / evaluate split.** Checks emit structured evidence. The pure evaluator, `evaluate(evidence, rubric, clock)`, returns a `ScoreBreakdown`. The injected clock timestamps that result. The engine accrues SLA points separately.
 2. **§2.2 Fail-closed evaluation.** Any collector status other than `OK` (`ERROR`, `TIMEOUT`, `UNAVAILABLE`) awards `0` points regardless of matcher polarity (including `not_equals`, `absent`, or `present: false`). Permission errors and unreadable targets must surface as `ERROR`, never masquerade as "absent."
-3. **§2.3 Engine receipt clock is the sole scoring clock.** All timed logic—competition countdowns, SLA accrual, hysteresis windows, adversary firing, token/code expiry, and tie-breaking—uses the engine's monotonic/UTC receipt timestamp. Box-reported `timestamp_utc` is diagnostic only.
-4. **§2.4 Zero answer-key or passive oracle leakage in ranked mode.** Ranked boxes never receive `rubric.json` or `.score.dat`. Ranked manifests strip `max_points`, strip identifying `display_title` prose to generic labels, use opaque sequential check IDs (`chk-001`…), and forbid collector scripts (`command_json`, `powershell_json`) from computing boolean pass/fail verdicts on-box. Handbooks (`theme.readme`) must pass spoiler linting without leaking forensics answers, fix commands, or planted identifiers.
-5. **§2.5 Positive-only score disclosure.** Neither honor snapshots nor ranked `/checkin` responses ever name unfixed hardening checks (`vuln`) or clean `penalty`/`prohibited` checks—only earned fixes, active penalties, scored service states, and forensics progress. Forensics question verdicts (`correct: true`) are revealed while the run is live; unfixed/incorrect forensics answers are never disclosed, and forensics answers are never echoed in public or unauthenticated endpoints.
+3. **§2.3 Engine receipt clock is the sole scoring clock.** Competition clocks, SLA accrual, and adversary scheduling use engine time. `created_wall_claim`, `collected_wall_claim`, and `collected_monotonic` are diagnostic.
+4. **§2.4 Ranked rubrics stay on the engine.** The agent receives a signed manifest with collection inputs. Ranked compilation replaces authored hardening IDs and titles with opaque IDs and generic titles. Ranked handbooks must pass spoiler linting.
+5. **§2.5 Positive-only score disclosure.** Player-facing reports show earned fixes, active penalties, scored service states, and forensics progress. During a ranked run the engine returns aggregate forensics points and withholds per-question results until the run ends. Public and unauthenticated endpoints never echo forensics answers.
 6. **§2.6 Push-only transport.** The engine never initiates connections into scored boxes. Boxes initiate outbound `/enroll`, `/join`, and `/checkin` requests; engine directives (`adversary` actions, `wall_message`, `next_checkin_s`, `run_over`) ride back in `/checkin` responses.
 7. **§2.7 Closed-vocabulary, zero-egress adversary.** Engine-scheduled red-team events execute only from a hardcoded, audited action allowlist (`flush_firewall`, `kill_service`, `drop_inert_artifact`, `wall_message`) with strict parameter validation and **zero** network egress, callbacks, arbitrary shell execution, or privilege-escalation persistence.
 8. **§2.8 Strict honor vs. ranked competition lineage.** Honor boxes cannot be converted into ranked competition boxes. Competition templates carry no rubric and no pre-minted enrollment token, start inert until bound by `huitz join` (or the Windows Desktop joiner), and belong to dedicated ranked templates.
@@ -31,7 +31,7 @@ Two operating modes share one collector and evaluator:
 10. **§2.10 Single current scenario version from `boxes/`.** The engine loads scenarios directly from committed `boxes/*/scenario.yaml` sources and retains one current version per scenario name. Starting or creating competitions against stale versions is refused; in-flight live competitions protect all scenario versions across their entire multi-box lineup until finished.
 11. **§2.11 Hard dependency boundaries.**
     - `common/` and `agent/` (shipped inside `agent.pyz`): **Python 3.10+ stdlib only**, plus vendored `common/crypto/ed25519.py`.
-    - `engine/`: Python stdlib (`sqlite3`, `http.server`) + `PyYAML`.
+    - `engine/` requires the stdlib and PyYAML. The engine can use the optional native Ed25519 backend described in §7.
     - `authoring/`, `boxbuilder/`, `debrief/`: build/operator-machine only (`PyYAML`, `paramiko`, `fpdf2`).
 
 ---
@@ -66,12 +66,13 @@ Authoring / Boxbuilder (build host)
 ## 5. Repository Layout
 
 - `common/` — Dataclasses (`CheckSpec`, `Evidence`, `RubricEntry`, `Manifest`, `ScoreBreakdown`), canonical JSON, vendored Ed25519, pure evaluator, matcher registry, adversary validator, rubric codec, scenario compiler helpers.
-- `agent/` — On-box CLI (`huitz`), collector runner, 13 check implementations, platform adapters (`systemd`, `openrc`, `windows`, package managers), queue-and-forward transport, closed adversary executor, positive-only board/HTML/JSON snapshotter, audio/desktop notifications.
+- `agent/` — On-box collector, platform adapters, check-in transport, directive executor, score reports, notifications, and the `huitz` console on POSIX.
 - `authoring/` — YAML schema validator, handbook spoiler linter (`readme_lint.py`), manifest signer, build compiler.
 - `engine/` — Threaded HTTP(S) server, `/enroll`, `/join`, `/checkin`, SLA state machine, adversary oracle, SQLite store, workshop pool/claim orchestrator, background sweeper, server-rendered web UI.
 - `packaging/` — `agent.pyz` zipapp builder, engine bundle builder, systemd/OpenRC/Windows init scripts, Windows GUI joiner (`huitz-join-win.pyw`), report mirror sync, box reset (`rearm.py`).
 - `boxbuilder/` — Four-step factory (`compile`, `plant`, `install`, `package`) + `lint`, `verify`, `seal-prepare`, `answer-key`, theming, and subprocess wrappers around `nakon` and `vulndb-cli`.
 - `debrief/` — Post-competition read-only SQLite digest and per-team PDF report generator.
+- `admin_mcp/` — Stdio MCP bridge exposing authenticated admin inspection and competition workflows to agent runners.
 - `boxes/` — Authored scenarios (`scenario.yaml`, `nakon.json`, `box.yaml`, `assets/`).
 
 ---
@@ -79,10 +80,10 @@ Authoring / Boxbuilder (build host)
 ## 6. Data & Scenario Contracts
 
 ### §6.1 Public Manifest vs. Secret Rubric
-- **`CheckSpec` (public in `Manifest`):** `id`, `type`, `category` (`vuln` | `service` | `penalty` | `prohibited`), `collect_params` (inputs only—paths, service names, regexes, query strings, ports; never expected answers), `timeout_s`, optional `host`, optional `requires` (binaries or absolute paths on POSIX/Windows), `display_title` (`""` or generic in ranked), and `max_points` (`0` in ranked).
-- **`ServiceSpec` (public in ranked `Manifest.services`):** `name`, `check_id`, `display`.
-- **`RubricEntry` (secret in `Rubric`):** `check_id`, `category`, `max_points` (positive for `vuln`/`service`/`forensics`, negative for `penalty`/`prohibited`), `matcher` (tagged matcher spec), `display_title`, optional `sla` (`grace_seconds`, `hysteresis_k_down`, `hysteresis_k_up`, `penalty_per_ breach` / cap-forfeit parameters).
-- **`Evidence` (wire & evaluator input):** `check_id`, `status` (`OK` | `ERROR` | `TIMEOUT` | `UNAVAILABLE`), `raw` (JSON-serializable dict), `reason` (human diagnostic), `duration_ms`.
+- **`CheckSpec` (public manifest)** carries `id`, `type`, `category`, `host_id`, `collect_params`, `display_title`, `display_max_points`, and optional `timeout_s`, `is_sla`, and `requires`. Categories are `vuln`, `penalty`, and `prohibited`. Collection parameters specify the facts to collect.
+- **Service metadata** associates a service ID and display name with its collector check ID.
+- **`RubricEntry` (honor box or ranked engine)** carries `check_id`, `category`, `matcher`, `points`, `display_title`, and optional `sla`. SLA parameters are `interval_s`, `points_per_interval`, `hysteresis_fail_n`, `hysteresis_ok_n`, and `max_intervals_per_checkin`.
+- **`Evidence`** carries `check_id`, `check_type`, `host_id`, `status`, `raw`, `reason`, and diagnostic timestamps. See [the schema](common/schema.py) for serialization and validation.
 
 ### §6.2 Dual-Target Authoring (`scenario.yaml`)
 Each `boxes/<box>/scenario.yaml` defines the base (`honor`) scenario plus an optional `ranked:` overlay (`engine_url`, extra `checks`, `services`, `adversary`, `pool`). Honor builds never read `ranked:`. Ranked `pool:` values may use `${HUITZILOPOCHTLI_POOL_*}` environment placeholders so committed files contain zero infrastructure secrets, hosts, passwords, or VMIDs.
@@ -91,14 +92,14 @@ Each `boxes/<box>/scenario.yaml` defines the base (`honor`) scenario plus an opt
 
 ## 7. Canonical Serialization & Cryptography
 
-- **Canonical bytes (`common/canon.py`):** UTF-8 NFC-normalized JSON with lexicographically sorted object keys, compact separators (`","`, `":"`), ASCII-safe or deterministic UTF-8 encoding, and explicit rejection of `NaN`/`Infinity` floats.
-- **Signing (`common/crypto/`):** Pure-Python RFC 8032 Ed25519 (32-byte seeds, 32-byte public keys, 64-byte signatures). Every signed document (`Manifest`, `/enroll`, `/join`, `/checkin`) signs canonical bytes of the payload minus its `signature` field.
+- **Canonical bytes (`common/canon.py`)** use NFC-normalized UTF-8 JSON, sorted keys, and compact separators. Nonfinite numbers and normalized key collisions are rejected.
+- **Signing (`common/crypto/signing.py`)** uses Ed25519 with 32-byte seeds, 32-byte public keys, and 64-byte signatures. The optional `cryptography` backend falls back to the bundled pure-Python implementation when unavailable. The manifest stores its signature in `_signature`, which is excluded from the signed bytes. Agents send signatures for `/enroll`, `/join`, and `/checkin` in the request header.
 
 ---
 
 ## 8. Authoring & Compilation Pipeline
 
-1. **Validate (`authoring/validate.py`):** Enforces schema types, unique IDs across `checks` and `forensics`, category/sign invariants (`vuln`/`service` > 0, `penalty`/`prohibited` < 0), matcher syntax, adversary allowlist rules, and platform-aware paths.
+1. **Validate (`authoring/validate.py`)** checks scenario structure, unique IDs, point signs, matchers, check inputs, and the adversary allowlist.
 2. **Spoiler Lint (`authoring/readme_lint.py`):** Runs against the **pre-genericized** effective scenario. Blocks builds if forensics answers appear in `theme.readme`; in ranked builds, additionally promotes planted unit/user names, 6-word check-title paraphrases, finding-count reveals, and prose fix instructions to hard errors.
 3. **Split & Sign (`authoring/compile.py`):** Emits `manifest.signed.json`, `authoring_public_key.b64`, and either `rubric.json` (honor, obfuscated to `.score.dat` with deterministic `mtime=0` gzip + XOR) or an engine scenario record (ranked). Input dicts are never mutated in place across builds.
 
@@ -108,48 +109,45 @@ Each `boxes/<box>/scenario.yaml` defines the base (`honor`) scenario plus an opt
 
 - **Startup & Verification:** Loads `agent_config.json`, requires `authoring_public_key_path` unless `allow_unsigned_manifest: true` is explicitly set for dev fixtures, verifies `manifest.signed.json`, and acquires a non-blocking run lock (`.grade.lock`).
 - **Precondition Gate (`requires`):** Checks binary lookup on `PATH` or filesystem existence (POSIX `/` and Windows drive paths). Missing prerequisites short-circuit to `CollectorStatus.UNAVAILABLE` (`0` points, excluded from solved/failed counts, surfaced as ungraded warnings).
-- **Check Execution:** Runs each check within `timeout_s` (killing child process trees on timeout), isolating exceptions per check into `ERROR` or `TIMEOUT`.
+- **Check execution** isolates collector errors and applies check timeouts. Checks that spawn subprocesses apply their own subprocess timeouts.
   - Supported check types: `file_regex`, `permission`, `user_group` (both `/etc/group` supplementary members and `/etc/passwd` primary GID members, plus Windows local/AD groups), `service_state`, `package` (requiring `install ok installed` on dpkg, plus rpm/apk/Windows uninstall keys), `process_state`, `http_uptime`, `tcp_port`, `db_query`, `forensics_answer`, `registry_value` (failing closed on `PermissionError`), `command_json`, `powershell_json`.
-- **Snapshot & Mirroring:** Derives a single positive-only board (`agent/board.py`) showing `total = hardening + forensics + service` (floored at `0`), writes `report.html` and `report.json` (`snapshot_version: 1`) atomically, and mirrors them safely with dropped privileges / reparse-point guards to interactive users (`~/Documents/huitzilopochtli/` on POSIX; `C:\Users\Public\Documents\huitzilopochtli\` on Windows) after **every** honor grade and **every** ranked check-in.
+- **Snapshot and mirroring.** The agent builds the score board from the available results, writes `report.html` and `report.json`, and mirrors them to `~/Documents/huitzilopochtli/` on POSIX or the Public Documents profile on Windows.
 
 ---
 
 ## 10. Pure Evaluator & Matchers
 
 - **Categories:**
-  - `vuln` & `forensics_answer`: award `max_points` (> 0) when `status == OK` and matcher passes; else `0`.
-  - `penalty` & `prohibited`: award `max_points` (< 0) when `status == OK` and violation matcher matches; else `0`.
-  - `service`: point-in-time pass/fail feeds the engine's stateful SLA ledger; `service_points` comes from accrued `service_credits` in ranked mode (`max_points` in stateless honor evaluation).
-  - Total score is `max(0, hardening_points + forensics_points + service_points)`.
-- **Matcher Integrity (`common/matchers.py`):** Strict boolean vs. integer distinction (`True != 1`, `False != 0`), bounded regex compilation, finite numeric bounds (`min <= max`), and forensics answer normalization that collapses whitespace, case-folds, and strips only surrounding quotation marks—preserving path/flag characters (`/`, `\`, `.`, `-`, `_`).
+  - Vulnerability and forensics checks award `points` when evidence is OK and the matcher passes.
+  - A `penalty` deducts points when its requirement fails. A `prohibited` check deducts points when its matcher finds the prohibited state. Both require OK evidence.
+  - The engine scores entries with SLA parameters separately from the point-in-time evaluator.
+  - The total sums hardening points, forensics points, and accrued service points.
+- **Matchers** distinguish booleans from integers and bound regex and numeric inputs. Forensics normalization case-folds, collapses whitespace, and removes surrounding quotes, placeholders, and trailing sentence punctuation.
 
 ---
 
 ## 11. Ranked Engine, SLA Ledger & Competitions
 
 ### §11.1 Enrollment, Join & Check-in Verification Order
-All unauthenticated write endpoints validate cheap state in SQLite **before** acquiring the bounded Ed25519 `VerifyGate` semaphore (preventing CPU exhaustion DoS):
-1. Check protocol/agent version compatibility, request size, JSON schema, and token/join-code/box existence + status + expiry.
-2. Verify Ed25519 signature over canonical payload bytes.
-3. Commit state transitions inside a single atomic SQLite transaction (using `SAVEPOINT` for nested helpers, with WAL mode and `busy_timeout`).
-4. Enforce strict `seq > last_seq` replay protection per `box_id`; queue-and-forward bursts drain oldest-first up to the server rate limit.
+Enrollment and join validate tokens or codes before signature verification, then commit the bind atomically. Check-in validates the bundle and finds the enrolled box before verification. The write transaction enforces the scenario and sequence for each box. Requests that exceed the verify gate capacity receive HTTP 503.
 
 ### §11.2 Competition, Team & Multi-Box Lineup Model
 - **Seats & Teams:** A joined seat (`players` row) represents a team with a display name, roster, revocable invite, and one-time box join code. Each browser has a separate revocable session. Seat recovery requires a private captain credential.
 - **Multi-Box Lineups (`competition_scenarios`, `competition_pools`, `run_slots`):** A competition has an ordered lineup of `1..N` distinct scenarios. Each scenario entry provisions its own workshop pool (`competition_pools`) and creates one `run_slot` per seat. Every admin action (`start`, `pool`, `reissue`, `retry-claim`, `release_box`, `remove`, `extend`, `cleanup`, `leaderboard`, `debrief`) operates uniformly across **all** lineup entries and slots, never only Entry 0.
 - **Clocks:** One shared team clock (`started_at`, `ends_at`) starts on the seat's **first** bound box (`join_open` gates new seat creation, never box binding for already-seated teams). Admin overtime (`Extend`) advances `ends_at` (and resumes `finished` seats) using a clock-epoch-scoped run-over directive ID so final notifications fire again when overtime expires.
-- **Post-Run Grace & Auto-End:** When `receipt_time >= effective_run_end` (`min(ends_at, scheduled_end)`), check-in scoring freezes, a `wall_message` directive notifies the box, `run_over: true` stops the agent loop, and VM console access remains open for a 30-minute read-only grace window (`finished_at + 1800s`) before automatic VM release. `auto_end` closes competitions once `scheduled_end` passes or all seats reach terminal/expired time—whether or not a workshop portal is configured.
+- **Post-run access and End.** When the engine reaches the effective run deadline, scoring freezes. A finished check-in returns the final score and a run-end notification. VM access remains available for the configured post-run window, which defaults to 30 minutes. The engine ends the competition at its scheduled deadline. Auto-end can finish a competition after joins close and its seats have finished.
 
 ### §11.3 Stateful SLA & Hysteresis (`engine/sla.py`)
-- Service accrual begins at `T0 = seat.started_at` (or box `enrolled_at` outside competitions).
-- Consecutive failures reach `hysteresis_k_down` to transition `UP -> DOWN`; consecutive passes reach `hysteresis_k_up` to transition `DOWN -> UP`.
-- During initial `grace_seconds`, downtime does not forfeit cap. After grace, UP intervals accrue proportional points toward the remaining service cap while DOWN intervals forfeit cap proportionally. When an adversary action targets a service (`force_down`), uptime earned up to the adversary fire timestamp is credited before flipping the service `DOWN`.
+- The first observation initializes the service state and credit timestamp.
+- Failures move an UP service to DOWN at `hysteresis_fail_n`. Successful observations restore a DOWN service at `hysteresis_ok_n`.
+- Each complete UP interval earns `points_per_interval` up to `max_intervals_per_checkin`. DOWN time earns no credit.
+- A scheduled outage forces the service DOWN while it remains unrestored. The engine credits eligible UP intervals through the outage start.
 
 ---
 
 ## 12. Closed Adversary Model
 
-- **Oracle (`engine/adversary_oracle.py`):** Evaluates scenario-authored cadence/jitter schedules against engine receipt time, records emitted events in `adversary_log`, and re-attaches unacknowledged directives until confirmed in `directives_executed` (at-least-once delivery; idempotent on-box dedup by `event_id`).
+- **Oracle (`engine/adversary_oracle.py`)** evaluates authored schedules against the engine receipt clock and records issued events in `adversary_log`. Check-in responses carry the issued directives and the agent records executed event IDs locally to avoid repeating them.
 - **Allowlist (`agent/adversary/`):**
   - `flush_firewall`: resets firewall rules while ensuring default chain policies remain `ACCEPT` so box-to-engine check-ins are never bricked.
   - `kill_service`: stops a named non-agent service via the active `PlatformContext` (`systemd`, `openrc`, `windows`).
@@ -161,14 +159,14 @@ All unauthenticated write endpoints validate cheap state in SQLite **before** ac
 ## 13. Error & Failure Semantics
 
 - **Collector errors** isolate to the failing check (`ERROR` / `TIMEOUT`) and never abort sibling checks or crash the agent loop.
-- **Transport errors** (`5xx`, network unreachable, `429`) spool signed check-ins to a bounded local disk queue (`.queue`, max 120 entries, `0600`) and retry with exponential backoff + jitter; permanent `4xx` rejections (`400`, `401`, `403`, `409`) quarantine payloads without blocking fresh check-ins.
+- **Transport errors.** The agent queues signed check-ins on disk and retries at its check-in cadence. It drains the oldest queued bundles first and removes or dead-letters permanent rejections. The queue keeps up to 500 bundles.
 
 ---
 
 ## 14. Wire Protocol & Versioning
 
-- Every wire payload carries `protocol_version` and `schema_version` (`common/version.py`). Incompatible versions fail fast (`400`) on `/enroll`, `/join`, and `/checkin` before mutating tokens, seats, or sequence counters.
-- `/enroll`, `/join`, and `/checkin` share the configured `checkin_interval_s` and compute effective run deadlines consistently (`min(player.ends_at, comp.scheduled_end)`).
+- `/enroll`, `/join`, and `/checkin` check `agent_version` compatibility. Check-in bundles also carry `schema_version`. Unsupported versions are rejected before state changes.
+- Enrollment and join return the configured check-in interval. Check-in responses can include the next interval and effective run deadline.
 
 ---
 
@@ -190,9 +188,9 @@ All unauthenticated write endpoints validate cheap state in SQLite **before** ac
 
 ## 17. Packaging, Boxbuilder & Multi-Platform Layout
 
-- **POSIX (`/opt/.huitzilopochtli/`, `0700 root:root`):** Ships `agent.pyz`, `agent_config.json`, `manifest.signed.json`, `authoring_public_key.b64`, `.score.dat` (honor), and `/usr/local/bin/huitz` (`0755` copy). Report syncing drops privileges before deleting or writing files inside user home directories (`~/Documents/huitzilopochtli/`).
-- **Windows (`C:\ProgramData\huitzilopochtli\`, `SYSTEM` + `Administrators` ACL):** Ships the same core artifacts plus `huitz-join-win.pyw` + Public Desktop shortcut on ranked boxes (avoiding undocumented `PATH` shims unless consistently documented and tested). In ranked mode, the installer never runs the infinite agent loop synchronously during `boxbuilder install`.
-- **Template Sealing (`seal-prepare` & `rearm.py`):** Stops/disables init units, purges `identity.json`, `.enrolled`, `.last_score`, `.grade.lock`, `score_state.json`, adversary dedup state, `Forensics-Questions.txt`, and all per-user/Public report mirrors on both POSIX and Windows, and truncates `/etc/machine-id` to `0` bytes.
+- **POSIX.** The installer places the agent under `/opt/.huitzilopochtli/` and installs `/usr/local/bin/huitz`. The honor directory is root-only. The ranked manifest and config are readable for the player CLI while identity files remain private.
+- **Windows.** The installer places the agent under `C:\ProgramData\huitzilopochtli\` with SYSTEM and Administrators ACLs. Ranked boxes use the Public Desktop joiner and leave the scheduled scoring task stopped until binding.
+- **Template sealing.** Use `seal-prepare` to remove run state and reset the platform identity before converting a VM to a template. See [the deployment procedure](boxbuilder/DEPLOY.md#step-4--seal).
 
 ---
 

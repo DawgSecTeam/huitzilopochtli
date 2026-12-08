@@ -35,7 +35,7 @@ def competitions_for_scenario(store: Store, scenario_name: str) -> list:
 def get_competition_leaderboard(store: Store, comp,
                                 *, include_ids: bool = False,
                                 include_hidden: bool = False) -> list:
-    """A competition's board in the legacy ``/leaderboard`` row shape.
+    """Build a competition board for ``/leaderboard``.
 
     Equal totals share a rank, matching the competition pages (standard
     competition ranking: 1, 2, 2, 4). Internal IDs (``player_id``, ``box_id``)

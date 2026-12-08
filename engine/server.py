@@ -1,14 +1,9 @@
-"""HTTP endpoints (architecture.md §11.1): enrollment, check-in, leaderboard
-and admin token issuance behind stdlib http.server. Handlers stay small; all
-logic lives in the modules above."""
+"""Ranked HTTP server startup, route dispatch, and shutdown draining."""
 import base64
-import contextlib
 import dataclasses
-import datetime
 import hmac
 import importlib
 import json
-import math
 import os
 import pkgutil
 import queue
@@ -19,17 +14,26 @@ import ssl
 import sys
 import threading
 import time
-from enum import Enum
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Optional
-from urllib.parse import urlsplit, parse_qs, quote
+from urllib.parse import urlsplit, parse_qs
 
-from common.schema import Bundle, CollectorStatus, Evidence, SCHEMA_VERSION
-from engine import admin_operations, auth, build as engine_build, claims, competition, enrollment, leaderboard, web, workshop
+from engine import admin_operations, auth, build as engine_build, claims, competition, leaderboard, verify_gate, web
 from engine import scenario as scenario_mod
-from engine.checkin import CheckinError, handle_checkin
-from engine.enrollment import EnrollError
+from engine import pools, warmer
 from engine.events import EventBus
+from engine.http_support import (
+    DispatchCounted,
+    _EngineHTTPServer,
+    _Flash,
+    _RateLimiter,
+    _SAFE_HOST_RE,
+    _csv_cell,
+    _csv_time,
+    _jsonable,
+    drain_timeout_s,
+)
+from engine.metrics import DEFAULT_METRICS
 from engine.sweeper import dispatch_sweep, sweep_in_flight
 from engine.store import Store
 
@@ -50,40 +54,15 @@ def _sync_report(errors, previous: Optional[str]) -> tuple:
     return text, text
 
 
-#: How long a stop (or a restart, which is stop-then-start) waits for the work
-#: still in the air — a request being served, and a portal call a finished
-#: request handed to a worker thread — before it gives up and exits anyway.
-#: Cutting one of those is the only thing an engine reload actually costs,
-#: because everything durable lives in SQLite and on the portal. Keep it well
-#: under the unit's TimeoutStopSec so the drain, not SIGKILL, ends the process
-#: (env: HUITZILOPOCHTLI_DRAIN_TIMEOUT_S).
-DEFAULT_DRAIN_TIMEOUT_S = 5.0
-
-#: Advertised on /health so a deployer can tell a drain-aware engine from one it
-#: is about to interrupt; see engine/deploy/guard.py.
 GRACEFUL_STOP = True
 
 #: serve_forever's poll interval: the accept loop only notices a requested stop
 #: when it wakes, so this is dead time on the port during a reload.
 _SERVE_POLL_S = 0.2
 
-#: How often the drain re-checks whether the engine has gone quiet.
-_DRAIN_POLL_S = 0.05
-
-
-def drain_timeout_s() -> float:
-    try:
-        return max(0.0, float(os.environ.get(
-            "HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", DEFAULT_DRAIN_TIMEOUT_S)))
-    except (TypeError, ValueError):
-        return DEFAULT_DRAIN_TIMEOUT_S
-
 
 from engine.pools import ClaimsRuntime, DEFAULT_RUNTIME
 from engine.routes import AdminRoutesMixin, ApiRoutesMixin, PublicRoutesMixin
-
-
-_bundle_from_dict = Bundle.from_dict
 
 
 @dataclasses.dataclass(frozen=True)
@@ -97,139 +76,6 @@ class EngineContext:
     flash_store: Optional["_Flash"] = None
     claims_runtime: ClaimsRuntime = dataclasses.field(default_factory=lambda: DEFAULT_RUNTIME)
     event_bus: EventBus = dataclasses.field(default_factory=EventBus)
-
-def _jsonable(obj):
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return {k: _jsonable(v) for k, v in dataclasses.asdict(obj).items()}
-    if isinstance(obj, Enum):
-        return obj.value
-    if isinstance(obj, dict):
-        return {k: _jsonable(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_jsonable(v) for v in obj]
-    return obj
-
-
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "|")
-_SAFE_HOST_RE = re.compile(
-    r"^[A-Za-z0-9._-]+(?::\d{1,5})?$|^\[[0-9a-fA-F:]+\](?::\d{1,5})?$"
-)
-
-
-def _csv_cell(value) -> str:
-    """Neutralise a spreadsheet formula in an exported cell: a player-typed
-    display name starting =,+,-,@,| (or tab/newline/leading-whitespace variants)
-    would execute when the file is opened (CSV injection)."""
-    text = "" if value is None else str(value)
-    if not text:
-        return text
-    had_newline_prefix = text[:1] in ("\r", "\n")
-    text = text.replace("\r", " ").replace("\n", " ")
-    if (had_newline_prefix
-            or text[:1] in (*_FORMULA_PREFIXES, "\t")
-            or text.lstrip()[:1] in _FORMULA_PREFIXES):
-        return "'" + text
-    return text
-
-
-def _csv_time(value) -> str:
-    if value is None:
-        return ""
-    try:
-        return datetime.datetime.fromtimestamp(float(value)).isoformat(
-            timespec="seconds")
-    except (TypeError, ValueError, OSError, OverflowError):
-        return str(value)
-
-
-class _RateLimiter:
-    """Per-source token bucket for the unauthenticated endpoints: signature
-    verification is expensive, so a flood of bogus signatures must not starve the
-    verify gate and every real box's check-in."""
-
-    def __init__(self, per_minute: int, burst: int):
-        self.per_minute = per_minute
-        self.burst = burst
-        self._lock = threading.Lock()
-        self._state = {}
-
-    _MAX_BUCKETS = 4096
-    _EVICT_IDLE_S = 120.0
-
-    def allow(self, ip: str) -> bool:
-        if self.per_minute <= 0:
-            return True
-        now = time.monotonic()
-        with self._lock:
-            if len(self._state) >= self._MAX_BUCKETS and ip not in self._state:
-                cutoff = now - self._EVICT_IDLE_S
-                self._state = {k: v for k, v in self._state.items()
-                               if v[1] >= cutoff}
-                if len(self._state) >= self._MAX_BUCKETS:
-                    oldest = min(self._state.items(), key=lambda kv: kv[1][1])[0]
-                    self._state.pop(oldest, None)
-            tokens, last = self._state.get(ip, (float(self.burst), now))
-            tokens = min(float(self.burst),
-                         tokens + (now - last) * (self.per_minute / 60.0))
-            if tokens < 1.0:
-                self._state[ip] = (tokens, now)
-                return False
-            self._state[ip] = (tokens - 1.0, now)
-            return True
-
-
-class _Flash:
-    """One-time in-memory messages keyed to an admin session and competition: a
-    reissued join code must never land in browser history or access logs."""
-
-    TTL_S = 60
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._msgs = {}
-
-    def put(self, session_hash: str, comp_id: str, text: str) -> None:
-        now = time.monotonic()
-        with self._lock:
-            self._msgs = {k: v for k, v in self._msgs.items() if v[1] > now}
-            self._msgs[f"{session_hash}:{comp_id}"] = (text, now + self.TTL_S)
-
-    def pop(self, session_hash: str, comp_id: str) -> str:
-        with self._lock:
-            entry = self._msgs.pop(f"{session_hash}:{comp_id}", None)
-        if entry and entry[1] > time.monotonic():
-            return entry[0]
-        return ""
-
-
-
-class DispatchCounted:
-    """Count a connection as *serving* only between reading a request line and
-    finishing the response.
-
-    ``ThreadingHTTPServer`` runs one thread per connection, so a thread — and a
-    connection slot — exists for every idle socket. On HTTP/1.0 an idle
-    connection parks inside ``readline()`` until its timeout, so counting open
-    connections as work in flight makes a reload wait on clients that sent
-    nothing. Cloudflare keeps idle origin connections open by design, which is
-    precisely why every production reload used to burn its whole drain budget on
-    a socket carrying no request. Mix this in before BaseHTTPRequestHandler."""
-
-    def parse_request(self):
-        note = getattr(self.server, "request_dispatching", None)
-        if note is not None and not getattr(self, "_counted", False):
-            self._counted_cm = note()
-            self._counted_cm.__enter__()
-            self._counted = True
-        return super().parse_request()
-
-    def handle_one_request(self):
-        try:
-            super().handle_one_request()
-        finally:
-            if getattr(self, "_counted", False):
-                self._counted = False
-                self._counted_cm.__exit__(None, None, None)
 
 
 class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
@@ -447,16 +293,6 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             return True, basic[0], None, True
         return False, None, None, False
 
-    def _require_admin(self, *, html: bool = False):
-        ok, actor, session, via_header = self._admin_actor()
-        if not ok:
-            if html:
-                self._render_login_page("Sign in to continue.")
-            else:
-                self._send_json(403, {"error": "admin authentication required"})
-            return None, None, None, None
-        return True, actor, session, via_header
-
     def _admin_page_session(self):
         ok, actor, session, _via = self._admin_actor()
         if not ok:
@@ -573,14 +409,8 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             self._send_json(200, {
                 "ok": True, "engine": "huitzilopochtli",
                 "competitions": len(comps),
-                # Kept as an integer for engine/deploy/guard.py, which now
-                # reports what is live instead of refusing over it: a reload
-                # drains in-flight work and destroys nothing.
                 "live": len(live),
-                # Process identity, so a deployer can prove the process it is
-                # talking to is the one the new tree started (install.sh waits
-                # for started_at to move) and that a stop will drain rather
-                # than kill.
+                # The installer compares started_at before and after restarting the service.
                 "graceful_stop": GRACEFUL_STOP,
                 "started_at": engine_build.STARTED_AT,
                 "commit": engine_build.build_info().get("commit"),
@@ -686,6 +516,32 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             info["started_at"] = engine_build.STARTED_AT
             self._send_json(200, info)
             return
+        if path == "/admin/api/metrics":
+            ok, _actor, _session, _via = self._admin_actor()
+            if not ok:
+                self._send_json(403, {"error": "admin authentication required"})
+                return
+            srv = getattr(self, "server", None)
+            in_flight = srv.requests_in_flight() if hasattr(srv, "requests_in_flight") else 0
+            max_conns = getattr(srv, "max_conns", 0)
+            bus = getattr(self, "event_bus", None)
+            sse_subs = bus.subscriber_count() if bus is not None else 0
+            live_comps = None
+            if self.store is not None:
+                try:
+                    live_comps = sum(
+                        1 for c in self.store.list_competitions() if c.status == "live"
+                    )
+                except Exception:
+                    live_comps = None
+            self._send_json(200, DEFAULT_METRICS.snapshot(
+                verify_limit=verify_gate.limit(),
+                requests_in_flight=in_flight,
+                max_conns=max_conns,
+                sse_subscribers=sse_subs,
+                live_competitions=live_comps,
+            ))
+            return
         if path == "/admin/api/competitions":
             ok, _actor, _session, _via = self._admin_actor()
             if not ok:
@@ -745,10 +601,10 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
                 self._send_json(404, {"error": "competition not found"})
                 return
             if path.endswith("/warm"):
-                self._send_json(200, claims.warm_status(comp.id))
+                self._send_json(200, warmer.warm_status(comp.id))
                 return
             if path.endswith("/pool"):
-                self._send_json(200, claims.pool_details(self.store, comp))
+                self._send_json(200, pools.pool_details(self.store, comp))
                 return
             # Same rule as the dashboard and the CSV export: an admin sees the
             # whole board. ?include_hidden=0 mirrors the player-site view.
@@ -879,6 +735,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         ip = self.client_address[0] if self.client_address else "unknown"
         if self.rate_limiter.allow(ip):
             return False
+        DEFAULT_METRICS.record_rate_limited()
         self._send_json(429, {"error": "rate limited; retry later", "last_seq": None})
         return True
 
@@ -984,121 +841,6 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             self._handle_team_manage(slug)
             return
         self._send_json(404, {"error": "not found"})
-
-
-class _EngineHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer with a connection cap and per-thread TLS: wrapping
-    the listening socket would run each handshake inside the single accept loop
-    with no timeout, so one idle client could freeze the engine."""
-
-    request_queue_size = 128
-    daemon_threads = True
-
-    def __init__(self, addr, handler, ssl_ctx=None, max_conns=64, ctx=None):
-        self._ssl_ctx = ssl_ctx
-        self.max_conns = max_conns
-        self._slots = threading.BoundedSemaphore(max_conns)
-        self.event_slots = threading.BoundedSemaphore(
-            min(max_conns - 1, max(1, max_conns // 4)))
-        # Requests being dispatched right now — the thing a stop waits for. Not
-        # the same as open connections: ThreadingHTTPServer keeps one thread per
-        # *connection*, and a connection that has said nothing parks in readline()
-        # for its whole 30 s timeout holding a slot. Cloudflare holds idle origin
-        # connections open as a matter of course, so counting slots made every
-        # production reload wait out its full budget on sockets carrying no work.
-        self._busy = 0
-        self._busy_cv = threading.Condition()
-        self.ctx = ctx
-        super().__init__(addr, handler)
-
-    @contextlib.contextmanager
-    def request_dispatching(self):
-        """Mark a connection as actively serving a request."""
-        with self._busy_cv:
-            self._busy += 1
-        try:
-            yield
-        finally:
-            with self._busy_cv:
-                self._busy -= 1
-                self._busy_cv.notify_all()
-
-    def requests_idle(self) -> bool:
-        with self._busy_cv:
-            return self._busy == 0
-
-    def requests_in_flight(self) -> int:
-        with self._busy_cv:
-            return self._busy
-
-    def drain_inflight(self, timeout: float, also_idle=None) -> bool:
-        """Wait until nothing is being served, then give up.
-
-        ``also_idle`` adds a second condition to the same wait — a reload uses it
-        for portal work running in threads that already answered their request
-        (a claim started from the join page keeps going after the browser is
-        redirected). Waiting on both in one loop matters: a request that has
-        finished can leave a portal call in the air, and the request count alone
-        would look idle while it was still running.
-
-        Returns True when both went quiet within ``timeout``. False means the
-        engine exits anyway: whatever that work had not yet written is picked up
-        again from stored state by the next sweep.
-        """
-        deadline = time.monotonic() + max(0.0, timeout)
-        while True:
-            if self.requests_idle() and (also_idle is None or also_idle()):
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(_DRAIN_POLL_S)
-
-    def server_close(self):
-        ctx = getattr(self, "ctx", None)
-        if ctx is not None and getattr(ctx, "event_bus", None) is not None:
-            ctx.event_bus.close()
-        super().server_close()
-
-    def process_request(self, request, client_address):
-        if not self._slots.acquire(blocking=False):
-            # Answer the client instead of dropping the socket silently: a bare
-            # close surfaces as RemoteDisconnected on the other end and looks
-            # like a crash. Plain HTTP only -- a TLS handshake has not happened
-            # yet, so writing an HTTP response there would corrupt the stream.
-            if self._ssl_ctx is None:
-                try:
-                    request.sendall(
-                        b"HTTP/1.1 503 Service Unavailable\r\n"
-                        b"Content-Length: 0\r\nConnection: close\r\n\r\n")
-                except OSError:
-                    pass
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self._slots.release()
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._slots.release()
-
-    def finish_request(self, request, client_address):
-        request.settimeout(self.RequestHandlerClass.timeout)
-        if self._ssl_ctx is None:
-            super().finish_request(request, client_address)
-            return
-        try:
-            tls = self._ssl_ctx.wrap_socket(request, server_side=True)
-        except (ssl.SSLError, OSError):
-            return
-        try:
-            self.RequestHandlerClass(tls, client_address, self)
-        finally:
-            tls.close()
 
 
 def _resolve_server_secret(store: Store) -> bytes:
@@ -1278,8 +1020,6 @@ def _drain(httpd, store, *, timeout: float, on_report=None) -> dict:
 
 
 def main() -> None:
-    # A previous engine in this process may have drained already; the stop flag
-    # is module state, not per-call state.
     _STOP_EVENT.clear()
     db_path = os.environ.get("HUITZILOPOCHTLI_DB_PATH", "huitzilopochtli.db")
     store = Store(db_path)
@@ -1333,10 +1073,7 @@ def main() -> None:
 
     def _sweep_loop() -> None:
         previous_sync: Optional[str] = None
-        # Work first, then wait: a restarted engine used to sit idle for a whole
-        # interval before its first tick, which stalled every live
-        # competition's claims and tickets for that long. wait() instead of
-        # sleep() so a stop is noticed immediately.
+        # Retry pending competition work immediately after startup.
         while not _STOP_EVENT.is_set():
             try:
                 message, previous_sync = _sync_report(
@@ -1358,7 +1095,7 @@ def main() -> None:
             try:
                 store.purge_admin_sessions()
                 store.purge_player_sessions()
-                claims.evict_stale_caches()
+                pools.evict_stale_caches()
             except Exception as exc:
                 print(f"housekeeping error: {exc}", file=sys.stderr)
             _STOP_EVENT.wait(sweep_interval)
@@ -1394,11 +1131,7 @@ def main() -> None:
         for failure in preload_engine_modules():
             print(f"engine module preload: {failure}", file=sys.stderr)
 
-        # Bound first, then do the slow part of starting. Until serve_forever
-        # returns nothing is accepted, so the kernel's accept queue carries
-        # whoever arrived while the scenario folder was being synced: a box
-        # check-in sees a slow connection instead of a refused one, and the
-        # agent's queue-and-retry never engages.
+        # Bind before syncing scenarios so incoming connections can queue during startup.
         ctx = EngineContext(
             store=store,
             server_secret=Handler.server_secret,
@@ -1434,10 +1167,6 @@ def main() -> None:
         store.interrupt_admin_deployments()
         slugs = _live_slugs()
         if slugs:
-            # Only a start that is picking live runs back up is worth the audit
-            # row: a unit booting on a quiet engine, or crash-restarting, must
-            # not push service noise into a log that records what happened to
-            # the field.
             store.add_audit("system", "engine_start", None,
                             details_json=json.dumps({
                                 "commit": engine_build.build_info().get("commit"),

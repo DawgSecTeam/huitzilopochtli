@@ -83,8 +83,7 @@ if (Test-Path $snapshot) {
     }
     Copy-Item -Force $snapshot $dest
 }
-# Legacy pre-Documents copies; only these two files are ever removed — the
-# Desktop otherwise belongs to the box.
+# Remove stale report mirrors from the Public Desktop.
 Remove-Item -Force -ErrorAction Ignore `
     (Join-Path $env:PUBLIC 'Desktop\report.html'),
     (Join-Path $env:PUBLIC 'Desktop\report.json')

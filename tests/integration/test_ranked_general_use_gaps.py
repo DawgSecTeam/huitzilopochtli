@@ -546,8 +546,6 @@ def test_csv_export_header_has_one_row_per_ranked_player_and_shared_ranks(
 
 def test_csv_export_timestamps_are_iso_8601_local_not_epoch_floats(
         launch_engine, tmp_path):
-    """Pins defect 5: started_at/ends_at/last_checkin were exported as raw epoch floats,
-    unreadable in a spreadsheet."""
     eng, comp, _cookie, _pid = _live_competition(launch_engine, tmp_path)
     expected = _seed_csv_players(eng, comp)
     rows = _csv_export(eng, comp)

@@ -1,18 +1,4 @@
-"""Regression tests for agent/transport.py (BUG-A1) and agent/collector.py (BUG-A2).
-
-BUG-A1: a permanent (non-200, e.g. 409 replay / 403) rejection of the *current*
-(new) bundle used to raise a bare Exception out of TransportClient.checkin,
-killing the ranked loop; because last_seq was already persisted before the send,
-every restart regenerated the same seq and 409'd again -> permanent crash-loop.
-The fix catches Exception on the new-bundle send path (mirroring the queued-
-bundle path) and returns None so the loop advances its cadence.
-
-BUG-A2: collector.run_all documented "a hung check yields TIMEOUT and never
-stalls the run", but the `with ThreadPoolExecutor(...) as executor:` block calls
-shutdown(wait=True) on exit, which blocks until a runaway worker thread
-finishes -- so any genuinely hung check hung run_all. The fix uses an explicit
-executor + shutdown(wait=False, cancel_futures=True).
-"""
+"""Ranked check-in retries and bounded collector execution."""
 import time
 
 import pytest
@@ -129,7 +115,7 @@ def _http_error(code):
 
 
 def test_send_canonical_5xx_is_transient_network_failure():
-    # BUG-A5: a 503/504/5xx (engine restart/overload) is transient and must
+    # A 503/504/5xx (engine restart/overload) is transient and must
     # raise _NetworkFailure so checkin() queues the bundle for retry -- NOT a
     # permanent rejection that drops the scored evidence.
     client = TransportClient("http://engine.example", FakeIdentity(),
@@ -203,11 +189,7 @@ def test_run_all_does_not_hang_on_runaway_check(monkeypatch):
 
 
 def test_run_all_multiple_hung_checks_do_not_sum_timeouts(monkeypatch):
-    # BUG-A3: timeouts were measured per future.result() call, SEQUENTIALLY, so
-    # N hung checks stalled the run by N×timeout_s (and queued checks could be
-    # marked TIMEOUT before ever running). The global-deadline fix bounds the
-    # whole run to ~max(timeout_s): two hung 0.5s checks must return in ~0.5s,
-    # not ~1.0s.
+    # Two checks sharing one deadline should finish in roughly one timeout.
     from agent.checks.base import CHECKS
     monkeypatch.setitem(CHECKS, "_hung_for_test", _HungCheck)
 

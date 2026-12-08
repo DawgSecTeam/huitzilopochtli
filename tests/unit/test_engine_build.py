@@ -51,7 +51,7 @@ def test_build_info_read_once_per_process(tmp_path):
 
 
 def test_dashboard_shows_commit_when_build_known():
-    web.engine_build._CACHE = {"commit": "c" * 40, "built_at": time.time(),
+    build._CACHE = {"commit": "c" * 40, "built_at": time.time(),
                                "source": "bundle"}
     html = web.admin_dashboard_page([_comp()], {}, csrf="t")
     assert "<code>ccccccc</code>" in html
@@ -61,7 +61,7 @@ def test_dashboard_shows_commit_when_build_known():
 
 def test_dashboard_renders_an_iso_build_stamp_without_crashing():
     """The git deploy stamps built_at as ISO; _fmt_ts wants epoch floats."""
-    web.engine_build._CACHE = {
+    build._CACHE = {
         "commit": "e" * 40, "built_at": "2026-11-18T09:41:43+00:00",
         "source": "git"}
     html = web.admin_dashboard_page([_comp()], {}, csrf="t")
@@ -70,7 +70,7 @@ def test_dashboard_renders_an_iso_build_stamp_without_crashing():
 
 
 def test_dashboard_says_unknown_for_dev_checkout():
-    web.engine_build._CACHE = {"commit": None, "built_at": None,
+    build._CACHE = {"commit": None, "built_at": None,
                                "source": None}
     html = web.admin_dashboard_page([_comp()], {}, csrf="t")
     assert "Engine build unknown" in html
@@ -78,7 +78,7 @@ def test_dashboard_says_unknown_for_dev_checkout():
 
 
 def test_build_line_is_outside_the_poll_div():
-    web.engine_build._CACHE = {"commit": "d" * 40, "built_at": None,
+    build._CACHE = {"commit": "d" * 40, "built_at": None,
                                "source": None}
     html = web.admin_dashboard_page([_comp()], {}, csrf="t")
     dash_end = html.index("</div>", html.index('id="dash"'))
@@ -87,7 +87,7 @@ def test_build_line_is_outside_the_poll_div():
 
 
 def test_build_line_escapes_hostile_commit_field():
-    web.engine_build._CACHE = {"commit": "<script>", "built_at": None,
+    build._CACHE = {"commit": "<script>", "built_at": None,
                                "source": None}
     html = web.admin_dashboard_page([_comp()], {}, csrf="t")
     start = html.index("Engine build")

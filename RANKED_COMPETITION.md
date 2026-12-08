@@ -63,29 +63,16 @@ ranked:
   box without uptime scoring. Forensics can run on its own. The competition
   pages show the categories enabled across the lineup.
 
-Compile the record and upload it (`--no-bundle` needs neither nakon nor
-vulndb; a scenario carrying a `pool:` block also needs the vars from §3.1):
+The engine reads the committed `boxes/<box>/scenario.yaml` files from
+`$HUITZILOPOCHTLI_BOXES_DIR` (default `<app dir>/boxes`). The admin picker shows
+one entry per scenario, with the current authored version selected internally.
+Competition actions require the current version.
 
-```bash
-export HUITZILOPOCHTLI_ENGINE_URL=https://<engine-host>
-python3 -m boxbuilder compile --spec boxes/<box>/box.yaml --mode ranked \
-  --no-bundle --out artifacts/<box>-ranked
-curl -sS -X POST "$HUITZILOPOCHTLI_ENGINE_URL/admin/scenarios" \
-  -H 'Content-Type: application/json' \
-  -H "X-HUITZILOPOCHTLI-Admin-Token: $HUITZILOPOCHTLI_ADMIN_TOKEN" \
-  --data-binary @artifacts/<box>-ranked/engine_record.json
-```
-
-The engine does not need the compiled record at all: it parses the committed
-`boxes/<box>/scenario.yaml` files itself, and **the admin picker lists exactly
-that folder** (`$HUITZILOPOCHTLI_BOXES_DIR`, default `<app dir>/boxes` — the
-deployment bundle ships it). Each scenario appears once, at its current
-authored version; versions are never shown in the UI. Running a competition
-against anything but the current version is refused — when you bump
-`scenario.version`, end and recreate (or rerun) competitions on the new
-version; there is no backwards compatibility. `POST /admin/scenarios` is
-tooling-only: an upload only seeds the scoring cache and never adds a picker
-entry.
+The optional `POST /admin/scenarios` tooling endpoint seeds the scoring cache.
+To generate the record, run `python3 -m boxbuilder compile --spec boxes/<box>/box.yaml
+--mode ranked --no-bundle --out artifacts/<box>-ranked` and send the resulting
+`engine_record.json` with the admin token. See [Pool configuration](#31-the-scenarios-pool-block)
+for any environment values required by the scenario.
 
 ## 2. Create and start a competition
 
@@ -468,10 +455,8 @@ does with it:
   summed over every pool. Everything above that waits its turn, in the order
   the requests were made, and is invisible to admins: the card keeps counting
   boxes that will arrive, without a queue to watch. The portal itself runs one
-  provision job at a time, so this also removes the "a provision job is
-  already running" failures from the engine's log. Nothing about the queue
-  survives a restart, and nothing needs to: a live competition's deficit is
-  re-derived from the portal's live counts on the next tick.
+  provision job at a time. After a restart, the next sweep computes the
+  competition's remaining demand from the portal's current counts.
 - **Seat sizing.** `vm_count` is the pool's pre-provisioned size. A claim that
   finds every seat spoken waits in `invited` (retry tickets) until one frees —
   a player leaving, a run clock expiring with its post-run access window, or

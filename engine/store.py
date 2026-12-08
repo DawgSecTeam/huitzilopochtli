@@ -1,46 +1,14 @@
 """SQLite-backed storage. See architecture.md §11.2."""
 import contextlib
-import json
 import os
-import re
 import sqlite3
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
 from typing import Optional
 
-from common.schema import SLA_HISTORY_MAX
 from engine.store_schema import SCHEMA as _SCHEMA
-
-_WS_RUN_RE = re.compile(r"\s+")
-
-
-def normalize_name(name: str) -> str:
-    return _WS_RUN_RE.sub(" ", name.strip()).lower()
-
-
-def _load_sla_history(raw) -> list:
-    if not raw:
-        return []
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
-        return []
-    if not isinstance(data, list):
-        return []
-    out = [str(item).upper() for item in data if str(item).upper() in ("UP", "DOWN")]
-    return out[-SLA_HISTORY_MAX:]
-
-
-def _dump_sla_history(history) -> str:
-    values = [str(item).upper() for item in (history or [])
-              if str(item).upper() in ("UP", "DOWN")]
-    return json.dumps(values[-SLA_HISTORY_MAX:])
-
-
-
-from engine.store_boxes import BoxesMixin, _dump_sla_history, _load_sla_history  # noqa: F401
+from engine.store_boxes import BoxesMixin
 from engine.store_competitions import CompetitionsMixin
 from engine.store_migrations import MigrationsMixin
 from engine.store_players import PlayersMixin
@@ -54,6 +22,7 @@ from engine.store_records import (  # noqa: F401
     RunSlotRecord,
     ScoreRow,
     SlaStateRecord,
+    normalize_name,
 )
 
 
@@ -65,6 +34,11 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
         # Reentrant so Store methods can run inside atomic() on the same thread.
         self._lock = threading.RLock()
         self._txn_depth = 0
+        self._txn_owner_tid: Optional[int] = None
+        self._db_path = db_path
+        self._reader_local = threading.local()
+        self._reader_conns_lock = threading.Lock()
+        self._reader_conns: list = []
         if db_path != ":memory:":
             directory = os.path.dirname(os.path.abspath(db_path))
             if directory and not os.path.isdir(directory):
@@ -84,10 +58,59 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             self._conn.execute("PRAGMA busy_timeout=5000")
             if db_path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+                self._conn.execute("PRAGMA temp_store=MEMORY")
+                self._conn.execute("PRAGMA cache_size=-16000")
             self._conn.executescript(_SCHEMA)
             self._migrate_schema()
             self._conn.commit()
 
+
+    @contextlib.contextmanager
+    def _reader(self):
+        """Yield a SQLite connection for read-only queries.
+
+        For file-backed WAL databases outside an active ``atomic()`` on this
+        thread, uses a thread-local read-only connection so dashboard/leaderboard
+        reads do not block behind concurrent write transactions. Inside
+        ``atomic()`` or for ``:memory:`` stores, uses the primary connection
+        under ``self._lock`` so uncommitted writes remain visible.
+        """
+        tid = threading.get_ident()
+        if (
+            self._db_path == ":memory:"
+            or self._conn_closed
+            or (self._txn_depth > 0 and self._txn_owner_tid == tid)
+        ):
+            with self._lock:
+                yield self._conn
+            return
+
+        rconn = getattr(self._reader_local, "conn", None)
+        if rconn is None:
+            rconn = sqlite3.connect(
+                self._db_path, timeout=5.0, check_same_thread=True
+            )
+            rconn.row_factory = sqlite3.Row
+            rconn.execute("PRAGMA query_only=ON")
+            rconn.execute("PRAGMA busy_timeout=5000")
+            rconn.execute("PRAGMA temp_store=MEMORY")
+            self._reader_local.conn = rconn
+            with self._reader_conns_lock:
+                if self._conn_closed:
+                    rconn.close()
+                    self._reader_local.conn = None
+                    with self._lock:
+                        yield self._conn
+                    return
+                self._reader_conns.append(rconn)
+        try:
+            yield rconn
+        except sqlite3.ProgrammingError:
+            # Store was closed concurrently while draining.
+            self._reader_local.conn = None
+            with self._lock:
+                yield self._conn
 
     def close(self) -> None:
         """Close the connection on the way out of the process.
@@ -102,6 +125,14 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             if self._conn_closed:
                 return
             self._conn_closed = True
+            with self._reader_conns_lock:
+                readers = list(self._reader_conns)
+                self._reader_conns.clear()
+            for rconn in readers:
+                try:
+                    rconn.close()
+                except sqlite3.Error:
+                    pass
             try:
                 self._conn.close()
             except sqlite3.Error:
@@ -141,6 +172,8 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
         with self._lock:
             if self._txn_depth == 0 and not self._conn.in_transaction:
                 self._conn.execute("BEGIN IMMEDIATE")
+            if self._txn_depth == 0:
+                self._txn_owner_tid = threading.get_ident()
             self._txn_depth += 1
             try:
                 yield
@@ -152,6 +185,8 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
                 raise
             finally:
                 self._txn_depth -= 1
+                if self._txn_depth == 0:
+                    self._txn_owner_tid = None
 
 
 
@@ -168,8 +203,8 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
 
     def get_admin_session(self, session_hash: str) -> Optional[AdminSessionRecord]:
         now = time.time()
-        with self._lock:
-            row = self._conn.execute(
+        with self._reader() as conn:
+            row = conn.execute(
                 "SELECT * FROM admin_sessions WHERE session_hash = ? AND expires_at > ?",
                 (session_hash, now),
             ).fetchone()
@@ -210,8 +245,8 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             self._commit()
 
     def list_audit(self, limit: int = 200) -> list:
-        with self._lock:
-            rows = self._conn.execute(
+        with self._reader() as conn:
+            rows = conn.execute(
                 "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
         return [AuditRecord(
