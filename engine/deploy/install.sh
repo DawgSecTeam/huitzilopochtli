@@ -13,6 +13,40 @@ UNIT=huitzilopochtli-engine.service
 HEALTH_URL="http://127.0.0.1:${HUITZ_PORT:-8080}/health"
 SNAPSHOT=""
 
+warn() { echo "WARNING: $*" >&2; }
+
+# Bring the engine unit to the new tree. `enable --now` is a no-op on a unit
+# that is already running, which is how a code copy can leave the OLD process
+# serving the NEW tree. Enable it, then restart an active unit (its stop drains
+# in-flight work) or start a stopped one.
+activate_engine() {
+  systemctl enable "$UNIT"
+  if systemctl is-active --quiet "$UNIT"; then
+    echo "engine unit is already active; restarting it to load the new tree"
+    systemctl restart "$UNIT"
+  else
+    echo "engine unit is not active; starting it"
+    systemctl start "$UNIT"
+  fi
+}
+
+# Firewall setup is optional. Not every engine host has ufw installed (the
+# 2026-12-03 target did not), and a missing or unhappy firewall must never fail
+# a code deploy.
+configure_firewall() {
+  if ! command -v ufw >/dev/null 2>&1; then
+    warn "ufw is not installed; skipping firewall setup and continuing the deploy"
+    return 0
+  fi
+  ufw allow 22/tcp >/dev/null 2>&1 \
+    || warn "ufw could not allow 22/tcp; continuing without that rule"
+  ufw allow "${HUITZ_PORT:-8080}/tcp" >/dev/null 2>&1 \
+    || warn "ufw could not allow ${HUITZ_PORT:-8080}/tcp; continuing without that rule"
+  ufw --force enable >/dev/null 2>&1 \
+    || warn "ufw could not be enabled; continuing the deploy"
+  return 0
+}
+
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "install.sh must run as root" >&2
   exit 1
@@ -61,7 +95,11 @@ if [[ -f "$APP_DIR/engine/server.py" ]]; then
 else
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    python3 python3-yaml ca-certificates curl ufw qemu-guest-agent chrony >/dev/null
+    python3 python3-yaml ca-certificates curl qemu-guest-agent chrony >/dev/null
+  # Firewall setup is optional (see configure_firewall), so installing ufw is
+  # best-effort too: a host that cannot provide it must still deploy.
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw >/dev/null 2>&1 \
+    || warn "ufw could not be installed; firewall setup will be skipped"
 fi
 
 id -u huitz >/dev/null 2>&1 || useradd --system --home "$STATE_DIR" --shell /usr/sbin/nologin huitz
@@ -182,43 +220,49 @@ install -m 644 "$APP_DIR/deploy/huitzilopochtli-backup.timer" /etc/systemd/syste
 systemctl daemon-reload
 
 PRE_RESTART_EPOCH=$(date +%s)
-if systemctl is-active --quiet "$UNIT"; then
-  # `enable --now` is a no-op on an already-running unit, which is how a code
-  # copy used to leave the OLD process serving the NEW tree. A live engine is
-  # restarted explicitly: the stop drains, so in-flight check-ins and portal
-  # calls finish before the process handover.
-  systemctl restart "$UNIT"
-else
-  systemctl enable --now "$UNIT"
-fi
-systemctl enable --now huitzilopochtli-backup.timer
+activate_engine
+systemctl enable huitzilopochtli-backup.timer
+systemctl start huitzilopochtli-backup.timer
 
-ufw allow 22/tcp >/dev/null || true
-ufw allow "${HUITZ_PORT:-8080}/tcp" >/dev/null || true
-ufw --force enable >/dev/null || true
+configure_firewall
 
 # serve_forever is up within a second, but a failed import leaves the unit
 # cycling under Restart=on-failure, so poll for a healthy *new* process rather
-# than sleeping once.
+# than sleeping once. The unit must be active AND the engine port must answer.
 echo "waiting for the engine to come back up…"
 HEALTH=""
 for _ in $(seq 1 60); do
-  if NEW=$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null); then
-    if [[ "$PRE_FLIGHT" != 1 ]] || health_is_newer_than "$NEW" "$PRE_RESTART_EPOCH"; then
-      HEALTH="$NEW"
-      break
+  if systemctl is-active --quiet "$UNIT"; then
+    if NEW=$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null); then
+      if [[ "$PRE_FLIGHT" != 1 ]] || health_is_newer_than "$NEW" "$PRE_RESTART_EPOCH"; then
+        HEALTH="$NEW"
+        break
+      fi
     fi
   fi
   sleep 0.5
 done
 
 if [[ -z "$HEALTH" ]]; then
-  echo "ERROR: the engine did not come back up healthy on $HEALTH_URL" >&2
-  systemctl is-active "$UNIT" >&2 || true
+  UNIT_STATE=$(systemctl is-active "$UNIT" 2>/dev/null || true)
+  echo "ERROR: $UNIT did not come back healthy on $HEALTH_URL" >&2
+  echo "  systemctl is-active $UNIT: ${UNIT_STATE:-unknown}" >&2
   journalctl -u "$UNIT" -n 30 --no-pager >&2 2>/dev/null || true
   rollback_hint
   exit 1
 fi
+
+# Re-check both halves explicitly after the poll, so a deploy cannot report
+# success on an active unit that is not answering (or a transient answer from a
+# process systemd is about to replace).
+if ! systemctl is-active --quiet "$UNIT"; then
+  UNIT_STATE=$(systemctl is-active "$UNIT" 2>/dev/null || true)
+  echo "ERROR: $UNIT is not active after install (systemctl is-active: ${UNIT_STATE:-unknown})" >&2
+  journalctl -u "$UNIT" -n 30 --no-pager >&2 2>/dev/null || true
+  rollback_hint
+  exit 1
+fi
+echo "verified: $UNIT is active and $HEALTH_URL answered on port ${HUITZ_PORT:-8080}"
 
 printf '%s\n' "$HEALTH" | python3 -c '
 import json, sys
