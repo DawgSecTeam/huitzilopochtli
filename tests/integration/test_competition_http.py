@@ -1263,9 +1263,16 @@ def test_extend_overtime(tmp_path):
             urllib.parse.urlencode({"minutes": "10"}), auth)
         assert status == 200, body
         report = json.loads(body)
-        bumps = {"hours": 1, "vmid": 352}
-        assert any(r[0] == "/api/admin/extend" and r[2] == bumps
-                   for r in _Workshop.requests[_n_before:]), _Workshop.requests
+        # Sized to the deadline it has to clear, not to the 10 minutes of
+        # overtime alone: this claim clock already ended 5 minutes short of a
+        # run that now has more than an hour to go, and a flat one-hour bump
+        # would leave the bound box expiring mid-run again.
+        extends = [r[2] for r in _Workshop.requests[_n_before:]
+                   if r[0] == "/api/admin/extend"]
+        assert {e["vmid"] for e in extends} == {352}, extends
+        deadline_s = row["ends_at"] + 600 - time.time()
+        assert any(deadline_s < e["hours"] * 3600 <= deadline_s + 3900
+                   for e in extends), extends
         assert report["vm_bump"]["bumped"] is True
         assert report["vm_bump"]["outcomes"] == [{"vmid": 352, "ok": True}]
 

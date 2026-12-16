@@ -52,13 +52,23 @@ def _call(base_url: str, method: str, path: str, body: Optional[dict] = None,
 
 def claim_vm(base_url: str, pool_code: str, *, code: Optional[str] = None,
              secret: Optional[str] = None, back_url: str = "",
-             timeout: float = 15.0) -> dict:
+             timeout: float = 15.0,
+             min_ttl_seconds: Optional[int] = None) -> dict:
     """POST /api/claim. Returns {url,...} or {status:'provisioning',ticket}.
     
     With ``code`` and ``secret`` the claim is pre-bound: the portal keeps the
     one-time join code and runs ``huitz join`` in the guest when the player opens
-    the VM link. ``open_url`` is the stable link; ``url`` the short-lived one."""
+    the VM link. ``open_url`` is the stable link; ``url`` the short-lived one.
+
+    ``min_ttl_seconds`` is how long the bound box will actually be needed (one
+    run, see ``engine.pools.claim_ttl_floor_s``). The portal treats it as a
+    floor on its own ``guac_link_ttl_seconds`` -- it never shortens a pool's
+    configured TTL, and a portal too old to understand the field just ignores
+    it and hands back its own clock."""
     body: dict = {"code": pool_code}
+    if isinstance(min_ttl_seconds, int) and not isinstance(min_ttl_seconds, bool) \
+            and min_ttl_seconds > 0:
+        body["min_ttl_seconds"] = min_ttl_seconds
     headers = None
     if code and secret:
         body["prebind"] = {"code": code, "back_url": back_url}

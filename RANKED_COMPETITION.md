@@ -371,8 +371,31 @@ ranked:
     template_vm_password: "${HUITZILOPOCHTLI_POOL_TEMPLATE_PASSWORD}"
     vm_count: 2      # pre-provisioned; the dispenser clones more on demand
     # defaults: dispenser: true, private: true, group: Challenge,
-    #           guac_link_ttl_seconds: 7200
+    #           guac_link_ttl_seconds: 7200 (raised to the run's length at
+    #           provisioning — see below)
 ```
+
+**A pool's link TTL is never shorter than the run it serves.** The portal
+expires every VM it hands out on a clock of its own
+(`guac_link_ttl_seconds`) and its reaper destroys whatever is past it —
+*bound* boxes included, with the engine's own run clock still showing time
+left (a 3 h tryout on the 2 h default lost a player's box that way). The
+engine never trusts that clock to be long enough:
+
+- a pool it provisions is created with
+  `max(pool block TTL, duration_s + HUITZILOPOCHTLI_POST_RUN_GRACE_S + 300 s)`;
+- every claim carries `min_ttl_seconds` with the same number (or what is left
+  of a seat clock that already started, for a second box claimed mid-run), so
+  a pool that predates that rule — or one **pinned** from the portal's own UI
+  — still cannot expire while its run is on;
+- the sweep bumps the portal clock of any bound box whose expiry nonetheless
+  lands inside its run (`pools.ensure_bound_claim_headroom`), which is what
+  repairs an existing pool with no re-provisioning and no portal upgrade. It
+  makes no portal call at all when the claims already have headroom.
+
+The configured TTL stays the **floor**: a claim never shortens what an
+operator set, and a competition with no usable duration keeps the portal
+default (7200 s) exactly as before.
 
 When the engine parses `boxes/` directly, one global
 `HUITZILOPOCHTLI_POOL_TEMPLATE_VM_ID` cannot describe several ranked boxes
