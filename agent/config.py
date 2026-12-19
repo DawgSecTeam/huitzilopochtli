@@ -19,6 +19,7 @@ class AgentConfig:
     enrollment_token: Optional[str] = None  # consumed once on first boot
     allow_unsigned_manifest: bool = False  # dev escape hatch; fails closed when unset
     notifications: bool = True
+    config_path: Optional[str] = None  # source file, scrubbed after enrollment
 
 
 def load_config(config_path: str) -> AgentConfig:
@@ -64,6 +65,7 @@ def load_config(config_path: str) -> AgentConfig:
         enrollment_token=data.get("enrollment_token"),
         allow_unsigned_manifest=bool(data.get("allow_unsigned_manifest", False)),
         notifications=bool(data.get("notifications", True)),
+        config_path=config_path,
     )
 
     if config.mode == Mode.HONOR:

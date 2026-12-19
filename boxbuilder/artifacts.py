@@ -181,8 +181,7 @@ def on_box_files(compile_result: dict, mode: str, agent_config: dict,
         os.chmod(cfg_path, 0o600)
     except OSError:
         pass
-    # Ranked's config is world-readable so `huitz` can answer before the box
-    # joined; it carries no key material. Honor keeps it 0600 in the seal.
-    cfg_mode = 0o644 if mode == "ranked" else 0o600
-    files.append(OnBoxFile(cfg_path, f"{base}{sep}agent_config.json", mode=cfg_mode))
+    # Both modes carry secret-bearing config (ranked includes the enrollment
+    # token); keep the on-box file private before and after join.
+    files.append(OnBoxFile(cfg_path, f"{base}{sep}agent_config.json", mode=0o600))
     return files

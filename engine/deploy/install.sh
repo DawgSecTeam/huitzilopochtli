@@ -166,6 +166,7 @@ fi
 
 if [[ ! -f "$ENV_FILE" ]]; then
   ADMIN_PASS="${HUITZ_ADMIN_PASSWORD:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')}"
+  ADMIN_TOKEN="${HUITZ_ADMIN_TOKEN:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')}"
   SERVER_SECRET="${HUITZ_SERVER_SECRET:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')}"
   cat > "$ENV_FILE" <<EOF
 HUITZILOPOCHTLI_BIND=${HUITZ_BIND:-0.0.0.0}
@@ -173,6 +174,7 @@ HUITZILOPOCHTLI_PORT=${HUITZ_PORT:-8080}
 HUITZILOPOCHTLI_DB_PATH=$STATE_DIR/engine.db
 HUITZILOPOCHTLI_ADMIN_USER=${HUITZ_ADMIN_USER:-admin}
 HUITZILOPOCHTLI_ADMIN_PASSWORD=$ADMIN_PASS
+HUITZILOPOCHTLI_ADMIN_TOKEN=$ADMIN_TOKEN
 HUITZILOPOCHTLI_SERVER_SECRET=$SERVER_SECRET
 HUITZILOPOCHTLI_CHECKIN_INTERVAL_S=${HUITZ_CHECKIN_INTERVAL_S:-60}
 HUITZILOPOCHTLI_RATE_LIMIT_PER_MIN=600
@@ -196,9 +198,31 @@ EOF
   cat > /root/huitz-engine-credentials.txt <<EOF
 HUITZILOPOCHTLI_ADMIN_USER=${HUITZ_ADMIN_USER:-admin}
 HUITZILOPOCHTLI_ADMIN_PASSWORD=$ADMIN_PASS
+HUITZILOPOCHTLI_ADMIN_TOKEN=$ADMIN_TOKEN
 EOF
   chmod 600 /root/huitz-engine-credentials.txt
 fi
+# Older installs may predate header-token authentication. Add the same random
+# credential to their env and root-only credentials file instead of leaving the
+# first admin request as an opaque 403.
+if ! grep -q '^HUITZILOPOCHTLI_ADMIN_TOKEN=' "$ENV_FILE"; then
+  ADMIN_TOKEN="${HUITZ_ADMIN_TOKEN:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')}"
+  printf 'HUITZILOPOCHTLI_ADMIN_TOKEN=%s\n' "$ADMIN_TOKEN" >> "$ENV_FILE"
+  if [[ ! -f /root/huitz-engine-credentials.txt ]]; then
+    install -m 600 /dev/null /root/huitz-engine-credentials.txt
+  fi
+  {
+    printf 'HUITZILOPOCHTLI_ADMIN_USER=%s\n' "${HUITZ_ADMIN_USER:-admin}"
+    printf 'HUITZILOPOCHTLI_ADMIN_TOKEN=%s\n' "$ADMIN_TOKEN"
+  } >> /root/huitz-engine-credentials.txt
+  chmod 600 /root/huitz-engine-credentials.txt
+  chown root:root /root/huitz-engine-credentials.txt
+fi
+# Re-tighten on every install, including upgrades onto an existing engine.env.
+# The first-creation block above alone lets a drifted 0644 file keep exposing
+# ADMIN_PASSWORD and SERVER_SECRET after later deploys.
+chmod 600 "$ENV_FILE"
+chown root:root "$ENV_FILE"
 
 # Box scenarios carry ${VAR} placeholders; per-box deployment values live in
 # pools.yaml, never in the repository.

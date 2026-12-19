@@ -117,7 +117,7 @@ def test_on_box_files_ranked_omits_rubric(tmp_path):
     remotes = [f.remote for f in files]
     assert not any(r.endswith(f"/{artifacts.RUBRIC_BASENAME}") for r in remotes)
     cfg_files = [f for f in files if f.remote.endswith("/agent_config.json")]
-    assert len(cfg_files) == 1 and cfg_files[0].mode == 0o644
+    assert len(cfg_files) == 1 and cfg_files[0].mode == 0o600
 
 
 def test_on_box_files_honor_requires_rubric(tmp_path):
