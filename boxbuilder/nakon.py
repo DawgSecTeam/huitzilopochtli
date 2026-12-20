@@ -8,6 +8,12 @@ import os
 import subprocess
 import sys
 
+from boxbuilder.bounded_proc import OutputLimitExceeded, run_capped
+
+# Per-stream cap on captured subprocess output (see bounded_proc): a runaway
+# nakon must not be able to exhaust the parent's memory.
+_OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024
+
 
 class NakonError(Exception):
     """Raised when a nakon subprocess fails or emits unparseable JSON."""
@@ -41,19 +47,16 @@ def resolve_nakon_dir(explicit: str = None) -> str:
 
 
 def _run_nakon(args: list, nakon_dir: str, timeout: int) -> subprocess.CompletedProcess:
-    """Run `python3 -m nakon ...` with cwd=nakon_dir, capturing output.
+    """Run `python3 -m nakon ...` with cwd=nakon_dir, capturing output with a
+    size bound (bounded_proc.run_capped).
 
-    Raises NakonError on non-zero exit. Returns the CompletedProcess otherwise.
+    Raises NakonError on non-zero exit or output over the capture limit.
+    Returns the CompletedProcess otherwise.
     """
     cmd = [sys.executable, "-m", "nakon", *args]
     try:
-        result = subprocess.run(
-            cmd,
-            cwd=nakon_dir,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        result = run_capped(cmd, cwd=nakon_dir, timeout=timeout,
+                            limit=_OUTPUT_LIMIT_BYTES)
     except FileNotFoundError as e:
         raise NakonError(f"failed to invoke nakon: {e}") from e
     except subprocess.TimeoutExpired as e:
@@ -61,6 +64,12 @@ def _run_nakon(args: list, nakon_dir: str, timeout: int) -> subprocess.Completed
             f"nakon timed out after {timeout}s: {' '.join(args)}",
             returncode=124,
             stderr=(e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or "")),
+        ) from e
+    except OutputLimitExceeded as e:
+        raise NakonError(
+            f"nakon {' '.join(args)} exceeded the output capture limit "
+            f"({e.limit} bytes on {e.stream})",
+            returncode=1,
         ) from e
 
     if result.returncode != 0:

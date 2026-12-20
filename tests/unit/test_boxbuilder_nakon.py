@@ -221,3 +221,49 @@ def test_first_machine_name():
 def test_first_machine_name_empty():
     with pytest.raises(ValueError, match="no machines"):
         nakon.first_machine_name({"machines": []})
+
+
+def _install_noisy_nakon(tmp_path, stream="stdout", nbytes=100000, exit_code=0):
+    """A fake nakon that emits `nbytes` on one stream (default stdout)."""
+    ndir = tmp_path / "nakon"
+    pkg = ndir / "nakon"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "cli.py").write_text("# marker for resolve_nakon_dir\n")
+    (pkg / "__main__.py").write_text(
+        f"import sys\nsys.{stream}.write('x' * {nbytes})\nsys.exit({exit_code})\n"
+    )
+    return str(ndir)
+
+
+def test_run_nakon_rejects_output_over_the_capture_limit(tmp_path, monkeypatch):
+    """#137: unbounded capture_output let a runaway child exhaust the
+    parent's memory; output over the cap must fail closed."""
+    ndir = _install_noisy_nakon(tmp_path, nbytes=100000)
+    monkeypatch.setattr(nakon, "_OUTPUT_LIMIT_BYTES", 1024)
+    with pytest.raises(nakon.NakonError, match="output capture limit"):
+        nakon.catalog_check(ndir, "cfg.json")
+
+
+def test_run_nakon_rejects_stderr_over_the_capture_limit(tmp_path, monkeypatch):
+    ndir = _install_noisy_nakon(tmp_path, stream="stderr", nbytes=100000,
+                                exit_code=1)
+    monkeypatch.setattr(nakon, "_OUTPUT_LIMIT_BYTES", 1024)
+    with pytest.raises(nakon.NakonError, match="output capture limit"):
+        nakon.catalog_check(ndir, "cfg.json")
+
+
+def test_run_nakon_output_under_the_limit_still_parses(tmp_path, monkeypatch):
+    """The bound must not break legitimate output (existing fake-nakon
+    tests exercise the default 16 MiB limit; here a tiny limit still
+    passes a small result through)."""
+    ndir = _install_fake_nakon(
+        tmp_path, monkeypatch,
+        build_json={"bundle_id": "abc123", "path": "bundles/abc123",
+                    "plans": 1, "machines": 1},
+    )
+    monkeypatch.setattr(nakon, "_OUTPUT_LIMIT_BYTES", 65536)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text("{}")
+    info = nakon.build_bundle(ndir, str(cfg))
+    assert info["bundle_id"] == "abc123"
