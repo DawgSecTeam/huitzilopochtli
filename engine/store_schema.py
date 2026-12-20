@@ -1,4 +1,7 @@
 """SQLite schema for engine/store.py. See architecture.md §11.2."""
+import re
+import sqlite3
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS boxes (
@@ -28,6 +31,7 @@ CREATE TABLE IF NOT EXISTS checkins (
     seq INTEGER NOT NULL,
     received_at REAL NOT NULL,
     bundle_json TEXT NOT NULL,
+    sig BLOB,
     UNIQUE(box_id, seq)
 );
 
@@ -73,6 +77,8 @@ CREATE TABLE IF NOT EXISTS scenarios (
     rubric_json TEXT NOT NULL,
     adversary_json TEXT NOT NULL,
     uploaded_at REAL NOT NULL,
+    services_json TEXT NOT NULL DEFAULT '[]',
+    pool_json TEXT,
     PRIMARY KEY (scenario_name, scenario_version)
 );
 
@@ -300,6 +306,20 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_log_competition ON audit_log(competition_id);
 
+-- Audit history is evidence: application code appends rows but cannot rewrite
+-- or remove them through ordinary SQL.  The migration layer rebuilds legacy
+-- tables and recreates these triggers after copying their rows.
+CREATE TRIGGER IF NOT EXISTS audit_log_append_only_update
+BEFORE UPDATE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS audit_log_append_only_delete
+BEFORE DELETE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
 CREATE TABLE IF NOT EXISTS admin_operations (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -312,3 +332,66 @@ CREATE TABLE IF NOT EXISTS admin_operations (
     UNIQUE (kind, request_key)
 );
 """
+
+
+def _without_comments(statement: str) -> str:
+    return re.sub(r"--[^\n]*", "", statement)
+
+
+def _table_name(statement: str):
+    match = re.search(
+        r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`[]?([A-Za-z_][A-Za-z0-9_]*)",
+        _without_comments(statement),
+        re.IGNORECASE,
+    )
+    return match.group(1) if match else None
+
+
+def schema_statements():
+    """Split the schema without relying on executescript's ordering.
+
+    In particular, table creation must precede migrations while index creation
+    must follow them: an old database can have a table without a column that a
+    later index references.
+    """
+    statements = []
+    pending = ""
+    for line in SCHEMA.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            if _without_comments(pending).strip():
+                statements.append(pending)
+            pending = ""
+    if _without_comments(pending).strip():
+        statements.append(pending)
+    return statements
+
+
+def schema_table_statements():
+    return [s for s in schema_statements() if _table_name(s) is not None]
+
+
+def schema_deferred_statements():
+    return [s for s in schema_statements() if _table_name(s) is None]
+
+
+def schema_table_names():
+    return [_table_name(s) for s in schema_table_statements()]
+
+
+def schema_table_columns():
+    """Return the current schema's column metadata, keyed by table/column."""
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    try:
+        for statement in schema_table_statements():
+            connection.execute(statement)
+        return {
+            table: {
+                row["name"]: dict(row)
+                for row in connection.execute(f'PRAGMA table_info("{table}")')
+            }
+            for table in schema_table_names()
+        }
+    finally:
+        connection.close()
