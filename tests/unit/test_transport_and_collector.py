@@ -485,3 +485,39 @@ def test_parse_checkin_response_sanitizes_history_and_rank():
     resp = _parse_checkin_response(payload)
     assert resp.rank is None and resp.rank_total is None
     assert resp.score.sla_status[0].history == ["UP", "DOWN"]
+
+
+def test_parse_checkin_response_rejects_non_object_json():
+    """#33/#26: a 200 body that is valid JSON but not an object must raise
+    ValueError (translated to _ResponseParseFailure by _send_canonical),
+    not AttributeError from data.get() — which escaped and crashed the
+    ranked loop."""
+    from agent.transport import _parse_checkin_response
+    for body in ([1, 2, 3], "nope", 42, 3.5, None, True):
+        with pytest.raises(ValueError):
+            _parse_checkin_response(body)
+
+
+def test_send_canonical_non_object_200_body_is_response_parse_failure():
+    """End-to-end: a 200 with a JSON array body must surface as
+    _ResponseParseFailure (retryable, bundle not lost), never AttributeError."""
+    import io
+
+    from agent.transport import _ResponseParseFailure
+
+    client = TransportClient("http://engine.example", FakeIdentity(),
+                             queue_path="/tmp/unused-q")
+
+    class _Resp:
+        status = 200
+        def read(self):
+            return b"[1, 2, 3]"
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    with patch("agent.transport.urllib.request.build_opener") as mock_build:
+        mock_build.return_value.open.return_value = _Resp()
+        with pytest.raises(_ResponseParseFailure):
+            client._send_canonical(b'{"x":1}')

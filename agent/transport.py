@@ -46,6 +46,15 @@ _MAX_QUEUED_ATTEMPTS = 3
 def _parse_checkin_response(data: dict) -> CheckinResponse:
     """Reconstruct a CheckinResponse (with nested dataclasses) from the raw
     JSON-decoded dict returned by the engine (§14.2)."""
+    if not isinstance(data, dict):
+        # A 200 body that is valid JSON but not an object (array, string,
+        # number) must fail parsing cleanly: data.get() would raise
+        # AttributeError, which _send_canonical does not translate into
+        # _ResponseParseFailure and would crash the ranked loop.
+        raise ValueError(
+            "checkin response is not a JSON object "
+            f"(got {type(data).__name__})"
+        )
     score_data = data.get("score") or {}
 
     results = [
