@@ -49,6 +49,21 @@ def test_runlock_is_exclusive_and_releases(tmp_path):
     second.release()
 
 
+def test_snapshot_write_returns_false_on_unserializable_payload(tmp_path, capsys):
+    """#154/#127: a json.dump TypeError (non-JSON value) or ValueError
+    (circular reference) must not escape write() — snapshot cosmetics
+    never stall a grade (§9.1); it warns, cleans up, returns False."""
+    from agent.snapshot import write
+    report = str(tmp_path / "report.html")
+    assert write(report, {"bad": {1, 2, 3}}) is False  # TypeError: set
+    circular = {}
+    circular["self"] = circular
+    assert write(report, circular) is False            # ValueError: circular
+    assert not os.path.exists(snapshot_path_for(report))
+    assert not os.path.exists(snapshot_path_for(report) + ".tmp")
+    assert "could not write snapshot" in capsys.readouterr().err
+
+
 def test_cached_ranked_response_survives_restart(tmp_path):
     cfg = _config(tmp_path)
     manifest = Manifest(

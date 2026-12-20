@@ -160,7 +160,10 @@ def write(report_path: str, snapshot: dict) -> bool:
         os.chmod(tmp, 0o644)
         os.replace(tmp, path)
         return True
-    except OSError as e:
+    except (OSError, TypeError, ValueError) as e:
+        # TypeError/ValueError: json.dump cannot serialize the payload
+        # (non-JSON values, circular references) — cosmetics must still
+        # never stall a grade (§9.1), so report and return False.
         print(f"WARNING: could not write snapshot {path!r}: {e}", file=sys.stderr)
         try:
             os.remove(tmp)
