@@ -398,6 +398,27 @@ def test_queue_file_is_private_and_capped(tmp_path, monkeypatch):
     assert (os.stat(client.queue_path).st_mode & 0o777) == 0o600
 
 
+def test_queue_byte_cap_is_enforced_on_disk(tmp_path, monkeypatch):
+    """#142/#110: the byte cap must actually trim the queue, not just warn
+    about it — a queue of oversized bundles must not grow without limit
+    on disk. Each line here is 41 bytes; a 100-byte cap keeps the newest
+    two entries."""
+    import json
+    import agent.transport as transport
+    monkeypatch.setattr(transport, "_MAX_QUEUE_BYTES", 100)
+    client = _client(tmp_path)
+    for seq in range(1, 6):
+        client._append_queue(json.dumps({"seq": seq, "pad": "x" * 20}))
+    lines = client._read_queue()
+    assert [json.loads(line)["seq"] for line in lines] == [4, 5]
+    assert sum(len(line) + 1 for line in lines) <= 100
+    # The on-disk file itself was rewritten under the cap.
+    with open(client.queue_path, "r", encoding="utf-8") as f:
+        on_disk = [l.rstrip("\n") for l in f if l.strip()]
+    assert [json.loads(line)["seq"] for line in on_disk] == [4, 5]
+    assert sum(len(line) + 1 for line in on_disk) <= 100
+
+
 def test_repeated_server_errors_are_counted_and_dead_lettered(tmp_path):
     import json
     client = _client(tmp_path)

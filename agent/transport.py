@@ -151,6 +151,20 @@ def _parse_checkin_response(data: dict) -> CheckinResponse:
     )
 
 
+def _cap_queue(lines: list) -> list:
+    """Apply the queue caps, keeping the newest entries.
+
+    The entry cap bounds the count; the byte cap bounds the total size so
+    a queue of oversized bundles cannot grow without limit on disk."""
+    if len(lines) > _MAX_QUEUE_BUNDLES:
+        lines = lines[-_MAX_QUEUE_BUNDLES:]
+    total = sum(len(line) + 1 for line in lines)
+    while lines and total > _MAX_QUEUE_BYTES:
+        total -= len(lines[0]) + 1
+        lines = lines[1:]
+    return lines
+
+
 def _is_retryable_status(status: int) -> bool:
     """5xx/429 are transient and retryable; 4xx are permanent rejections."""
     return status >= 500 or status == 429
@@ -248,24 +262,25 @@ class TransportClient:
         self._dead_path = queue_path + ".dead"
 
 
-    def _read_queue(self) -> list:
+    def _read_queue_raw(self) -> list:
+        """All queue lines as stored on disk (no capping)."""
         if not os.path.exists(self.queue_path):
             return []
-        try:
-            if os.path.getsize(self.queue_path) > _MAX_QUEUE_BYTES:
-                print(
-                    f"WARNING: transport queue {self.queue_path!r} exceeds "
-                    f"{_MAX_QUEUE_BYTES} bytes; keeping the newest "
-                    f"{_MAX_QUEUE_BUNDLES} bundles",
-                    file=sys.stderr,
-                )
-        except OSError:
-            pass
         with open(self.queue_path, "r", encoding="utf-8", errors="replace") as f:
-            lines = [line for line in (l.rstrip("\n") for l in f) if line]
-        if len(lines) > _MAX_QUEUE_BUNDLES:
-            lines = lines[-_MAX_QUEUE_BUNDLES:]
-        return lines
+            return [line for line in (l.rstrip("\n") for l in f) if line]
+
+    def _read_queue(self) -> list:
+        """Queue lines with the entry and byte caps enforced (newest kept)."""
+        lines = self._read_queue_raw()
+        capped = _cap_queue(lines)
+        if capped != lines:
+            print(
+                f"WARNING: transport queue {self.queue_path!r} exceeded the "
+                f"{_MAX_QUEUE_BUNDLES}-entry / {_MAX_QUEUE_BYTES}-byte cap; "
+                f"keeping the newest {len(capped)} bundles",
+                file=sys.stderr,
+            )
+        return capped
 
     def _write_queue(self, lines: list) -> None:
         # Atomic write via temp file + rename, mode 0600 (bundles carry evidence).
@@ -298,9 +313,16 @@ class TransportClient:
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
-        lines = self._read_queue()
-        if len(lines) > _MAX_QUEUE_BUNDLES:
-            self._write_queue(lines[-_MAX_QUEUE_BUNDLES:])
+        raw = self._read_queue_raw()
+        capped = _cap_queue(raw)
+        if capped != raw:
+            print(
+                f"WARNING: transport queue {self.queue_path!r} exceeded the "
+                f"{_MAX_QUEUE_BUNDLES}-entry / {_MAX_QUEUE_BYTES}-byte cap; "
+                f"keeping the newest {len(capped)} bundles",
+                file=sys.stderr,
+            )
+            self._write_queue(capped)
 
     @staticmethod
     def _line_seq(line: str):
