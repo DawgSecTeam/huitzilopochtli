@@ -55,7 +55,15 @@ def _parse_checkin_response(data: dict) -> CheckinResponse:
             "checkin response is not a JSON object "
             f"(got {type(data).__name__})"
         )
-    score_data = data.get("score") or {}
+    score_data = data.get("score")
+    if not isinstance(score_data, dict):
+        # A missing/non-object score must not silently become a synthetic
+        # zero ScoreBreakdown: the player would see a fabricated 0-point
+        # report as if the engine had scored it. Fail parsing instead.
+        raise ValueError(
+            "checkin response is missing the object 'score' "
+            f"(got {type(score_data).__name__})"
+        )
 
     results = [
         CheckResult(

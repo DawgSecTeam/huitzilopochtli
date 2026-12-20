@@ -521,3 +521,19 @@ def test_send_canonical_non_object_200_body_is_response_parse_failure():
         mock_build.return_value.open.return_value = _Resp()
         with pytest.raises(_ResponseParseFailure):
             client._send_canonical(b'{"x":1}')
+
+
+def test_parse_checkin_response_requires_score_object():
+    """#159/#130: a missing or non-object 'score' must not silently become
+    a synthetic zero ScoreBreakdown — the player would see a fabricated
+    0-point report as if the engine had scored it."""
+    from agent.transport import _parse_checkin_response
+    payload = _response_payload()
+    del payload["score"]
+    with pytest.raises(ValueError):
+        _parse_checkin_response(payload)
+    for bad in (None, [], "zero", 0):
+        payload = _response_payload()
+        payload["score"] = bad
+        with pytest.raises(ValueError):
+            _parse_checkin_response(payload)
