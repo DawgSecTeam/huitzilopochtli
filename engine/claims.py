@@ -15,7 +15,9 @@ from engine.pools import (
     _pool_pin,
     claim_ttl_floor_s,
     config,
+    ensure_bound_claim_headroom,
     ensure_pool,
+    extend_pool_expiry,
     is_multi,
     portal_operation,
     retire_pool,
@@ -23,6 +25,10 @@ from engine.pools import (
 from engine.store import (CompetitionRecord, JoinCodeCollision, PlayerRecord,
                           Store)
 from engine.warmer import autowarm_thread_entry
+
+# Backward-compat re-exports for callers that used the pre-refactor
+# claims.py surface (where pool/sweep helpers were re-exported here).
+from engine.sweeper import sweep  # noqa: F401,E402
 
 POLL_MIN_INTERVAL = 3.0
 MAX_POLL_BACKOFF = 30.0

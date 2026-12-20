@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Optional
 
-from engine import (provision_queue as _pqueue,
+from engine import (competition, provision_queue as _pqueue,
                     scenario as scenario_mod, workshop)
 from engine.store import CompetitionRecord, Store
 
