@@ -537,3 +537,20 @@ def test_parse_checkin_response_requires_score_object():
         payload["score"] = bad
         with pytest.raises(ValueError):
             _parse_checkin_response(payload)
+
+
+def test_parse_checkin_response_rejects_string_booleans():
+    """#160/#130: bool("false") is True in Python, so a string "false" in
+    passed/disqualified must be rejected, never coerced — otherwise a
+    forged or malformed engine response marks failed checks as passed."""
+    from agent.transport import _parse_checkin_response
+    payload = _response_payload()
+    payload["score"]["results"] = [
+        {"check_id": "c1", "category": "vuln", "awarded_points": 5,
+         "passed": "false", "reason": "r"},
+    ]
+    with pytest.raises(ValueError):
+        _parse_checkin_response(payload)
+    for bad in ("false", "true", 1, 0, None, []):
+        with pytest.raises(ValueError):
+            _parse_checkin_response(_response_payload(disqualified=bad))

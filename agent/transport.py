@@ -65,12 +65,23 @@ def _parse_checkin_response(data: dict) -> CheckinResponse:
             f"(got {type(score_data).__name__})"
         )
 
+    def _require_bool(value, field: str) -> bool:
+        """Engine JSON booleans must be real booleans: bool("false") is
+        True, so a string "false" must never be coerced into a truthy
+        passed/disqualified flag."""
+        if not isinstance(value, bool):
+            raise ValueError(
+                f"checkin response field {field} must be a JSON boolean "
+                f"(got {type(value).__name__})"
+            )
+        return value
+
     results = [
         CheckResult(
             check_id=r["check_id"],
             category=Category(r["category"]),
             awarded_points=r["awarded_points"],
-            passed=r["passed"],
+            passed=_require_bool(r["passed"], "score.results[].passed"),
             reason=r["reason"],
             title=r.get("title", ""),
         )
@@ -120,6 +131,9 @@ def _parse_checkin_response(data: dict) -> CheckinResponse:
     directives = _directives("directives")
     issued_directives = _directives("issued_directives")
 
+    disqualified = _require_bool(data.get("disqualified", False),
+                                 "disqualified")
+
     return CheckinResponse(
         server_time=data["server_time"],
         score=score,
@@ -133,7 +147,7 @@ def _parse_checkin_response(data: dict) -> CheckinResponse:
         competition_name=data.get("competition_name"),
         rank=_optional_int(data.get("rank")),
         rank_total=_optional_int(data.get("rank_total")),
-        disqualified=bool(data.get("disqualified", False)),
+        disqualified=disqualified,
     )
 
 

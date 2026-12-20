@@ -297,6 +297,32 @@ def test_honor_board_renders_forensics_card():
     assert "Which file?" in page
 
 
+def test_board_string_false_passed_is_not_truthy():
+    """#160/#130: only a real boolean may count as passed. The string
+    "false" is truthy in Python, so a forged/unvalidated result carrying
+    it must not mark a vuln fixed or a forensics question answered."""
+    import time
+
+    from agent.board import build_board
+
+    manifest = _manifest_with_forensics("/tmp")
+    score = ScoreBreakdown(
+        scenario_name="t", scenario_version=1, total=15,
+        results=[
+            CheckResult(check_id="fq1", category=Category.VULN,
+                        awarded_points=10, passed="false", reason="forged"),
+            CheckResult(check_id="c1", category=Category.VULN,
+                        awarded_points=5, passed="false", reason="forged"),
+        ],
+        sla_status=[], computed_at=time.time(),
+    )
+    b = build_board(score, manifest)
+    assert b.fixed == []
+    assert b.vulns_fixed == 0
+    assert b.forensics[0].answered is False
+    assert b.forensics_earned == 0
+
+
 def _wrong_answer_evidence(answer="nope", status=CollectorStatus.OK):
     return Evidence(
         check_id="fq1", check_type="forensics_answer", host_id="localhost",

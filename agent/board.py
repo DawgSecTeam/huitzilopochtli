@@ -183,7 +183,9 @@ def build_board(score, manifest, evidence=None) -> Board:
         if cat == "vuln":
             # Filter on passed, NOT awarded_points: a 0-point vuln still counts
             # as fixed. Failed vulns stay anonymous (positive-only board).
-            if r.passed and r.check_id not in forensics_ids:
+            # `is True`, not truthiness: a string "false" from an unvalidated
+            # source must never read as passed (§13 positive-only board).
+            if r.passed is True and r.check_id not in forensics_ids:
                 fixed.append(FixedVuln(title=title, points=r.awarded_points))
         else:
             if r.awarded_points != 0:  # penalties are negative: != 0, not > 0
@@ -239,7 +241,7 @@ def build_board(score, manifest, evidence=None) -> Board:
             max_points=f["max_points"],
             ordinal=collect_params.get("ordinal", 0) or 0,
             answers_path=collect_params.get("path", "") or "",
-            answered=bool(r is not None and r.passed),
+            answered=(r is not None and r.passed is True),
             points=r.awarded_points if r is not None else 0,
             submitted=submitted_by_id.get(f["id"], False),
             graded=r is not None,
