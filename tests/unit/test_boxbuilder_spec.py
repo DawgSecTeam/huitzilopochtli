@@ -273,3 +273,23 @@ def test_compile_ranked_uses_the_ranked_block(tmp_path):
     record = json.load(open(result["engine_record"], encoding="utf-8"))
     assert record["mode"] == "ranked"
     assert record["services"]
+
+
+def test_boxspec_repr_hides_provider_password():
+    """#152: the provider dict carries the box password; repr(spec) must not
+    leak it into logs or tracebacks (scenario/nakon_config already are
+    repr=False for the same reason)."""
+    from boxbuilder.spec import BoxSpec
+    spec = BoxSpec(
+        scenario_path="/s", nakon_config_path="/n",
+        provider={"name": "ssh", "host": "192.0.2.10", "user": "u",
+                  "password": "s3cret-passw0rd"},
+        scenario={"scenario": {"name": "Demo", "mode": "honor"}},
+        nakon_config={"machines": []},
+    )
+    r = repr(spec)
+    assert "s3cret-passw0rd" not in r
+    assert "password" not in r
+    assert "provider" not in r
+    # the data itself is untouched — only the repr hides it
+    assert spec.provider["password"] == "s3cret-passw0rd"

@@ -21,7 +21,10 @@ class BoxSpec:
 
     scenario_path: str
     nakon_config_path: str
-    provider: dict = field(default_factory=dict)
+    # repr=False: the provider dict carries the box password (provider:
+    # {name: ssh, host: ..., user: ..., password: ...}) and must not leak
+    # into logs/tracebacks via repr(spec) (#152).
+    provider: dict = field(default_factory=dict, repr=False)
     authoring_key_path: Optional[str] = None
     base_dir: str = "."
 
