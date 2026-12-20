@@ -1,0 +1,4 @@
+             break
+         if time.monotonic() >= deadline:
+             break
+         time.sleep(1.0)

@@ -1,0 +1,146 @@
+diff --git a/engine/store_migrations.py b/engine/store_migrations.py
+index 2ba1447..efc90e7 100644
+--- a/engine/store_migrations.py
++++ b/engine/store_migrations.py
+@@ -3,6 +3,9 @@ import json
+ import sqlite3
+ import time
+ 
++from engine.store_records import normalize_name
++from engine.store_schema import schema_table_columns
++
+ 
+ class MigrationsMixin:
+     """In-place SQLite schema migrations shared by Store."""
+@@ -11,8 +14,52 @@ class MigrationsMixin:
+         rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+         return {row["name"]: row for row in rows}
+ 
++    @staticmethod
++    def _quoted_identifier(value: str) -> str:
++        return '"' + value.replace('"', '""') + '"'
++
++    def _heal_missing_columns(self) -> set:
++        """Add every missing schema column before running shape migrations.
++
++        Some migrations (and most queries) refer to columns directly.  Discovering
++        declarations from the in-memory current schema also covers newer tables
++        and columns which are not listed in the older, hand-written ALTER groups.
++        """
++        healed = set()
++        for table, columns in schema_table_columns().items():
++            actual = self._table_columns(table)
++            if not actual:
++                continue
++            for column, metadata in columns.items():
++                if column in actual:
++                    continue
++                column_type = metadata["type"] or "TEXT"
++                declaration = column_type
++                default = metadata["dflt_value"]
++                if metadata["notnull"] or metadata["pk"]:
++                    declaration += " NOT NULL"
++                if default is not None:
++                    declaration += f" DEFAULT {default}"
++                elif metadata["notnull"] or metadata["pk"]:
++                    # SQLite cannot add a NOT NULL column without a default to
++                    # a table which already contains rows.
++                    declaration += " DEFAULT " + (
++                        "''" if column_type.upper() == "TEXT" else "0"
++                    )
++                self._conn.execute(
++                    f"ALTER TABLE {self._quoted_identifier(table)} "
++                    f"ADD COLUMN {self._quoted_identifier(column)} {declaration}"
++                )
++                healed.add((table, column))
++        return healed
++
+     def _migrate_schema(self) -> None:
+         """Bring a pre-1.0 database up to the current shape in place."""
++        # Keep the pre-healing shape for migrations which must distinguish a
++        # column added by generic healing from one which was already present.
++        score_cols_before = self._table_columns("scores")
++        scenario_cols_before = self._table_columns("scenarios")
++        healed_columns = self._heal_missing_columns()
+         tables = {
+             row["name"] for row in self._conn.execute(
+                 "SELECT name FROM sqlite_master WHERE type='table'"
+@@ -23,8 +70,14 @@ class MigrationsMixin:
+             pk_cols = [name for name, row in scenario_cols.items() if row["pk"]]
+             if "scenario_version" not in scenario_cols or pk_cols != [
+                     "scenario_name", "scenario_version"]:
++                version_column = (
++                    "scenario_version"
++                    if "scenario_version" in scenario_cols_before
++                    else "NULL AS scenario_version"
++                )
+                 rows = self._conn.execute(
+-                    "SELECT scenario_name, rubric_json, adversary_json, uploaded_at "
++                    "SELECT scenario_name, " + version_column + ", rubric_json, "
++                    "adversary_json, uploaded_at, services_json, pool_json "
+                     "FROM scenarios"
+                 ).fetchall() if scenario_cols else []
+                 self._conn.execute("DROP TABLE IF EXISTS scenarios__new")
+@@ -33,31 +86,40 @@ class MigrationsMixin:
+                     "scenario_name TEXT NOT NULL, scenario_version INTEGER NOT NULL, "
+                     "rubric_json TEXT NOT NULL, adversary_json TEXT NOT NULL, "
+                     "uploaded_at REAL NOT NULL, "
++                    "services_json TEXT NOT NULL DEFAULT '[]', pool_json TEXT, "
+                     "PRIMARY KEY (scenario_name, scenario_version))"
+                 )
+                 for row in rows:
+-                    try:
+-                        rubric = json.loads(row["rubric_json"])
+-                        version = rubric.get("scenario_version", 0)
+-                        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
++                    version = row["scenario_version"]
++                    if version is None:
++                        try:
++                            rubric = json.loads(row["rubric_json"])
++                            version = rubric.get("scenario_version", 0)
++                        except (ValueError, TypeError, AttributeError):
+                             version = 0
+-                    except (ValueError, TypeError, AttributeError):
++                    if isinstance(version, bool) or not isinstance(version, int) or version < 0:
+                         version = 0
+                     self._conn.execute(
+                         "INSERT OR REPLACE INTO scenarios__new "
+                         "(scenario_name, scenario_version, rubric_json, "
+-                        "adversary_json, uploaded_at) VALUES (?, ?, ?, ?, ?)",
++                        "adversary_json, uploaded_at, services_json, pool_json) "
++                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         (row["scenario_name"], version, row["rubric_json"],
+-                         row["adversary_json"], row["uploaded_at"]),
++                         row["adversary_json"], row["uploaded_at"],
++                         row["services_json"], row["pool_json"]),
+                     )
+                 self._conn.execute("DROP TABLE scenarios")
+                 self._conn.execute("ALTER TABLE scenarios__new RENAME TO scenarios")
+ 
+         score_cols = self._table_columns("scores")
+-        if score_cols and "first_scored_at" not in score_cols:
+-            self._conn.execute(
+-                "ALTER TABLE scores ADD COLUMN first_scored_at REAL NOT NULL DEFAULT 0"
+-            )
++        if score_cols and "first_scored_at" not in score_cols_before:
++            # Generic healing may already have added the column.  Only issue
++            # the legacy ALTER for a genuinely missing column, then backfill
++            # either way so old rows receive their original score time.
++            if "first_scored_at" not in score_cols:
++                self._conn.execute(
++                    "ALTER TABLE scores ADD COLUMN first_scored_at REAL NOT NULL DEFAULT 0"
++                )
+             self._conn.execute(
+                 "UPDATE scores SET first_scored_at = updated_at WHERE first_scored_at = 0"
+             )
+@@ -153,7 +215,9 @@ class MigrationsMixin:
+         # Self-serve joins dedup on a normalized handle; rebuild the
+         # exact-string team_members shape in place, norms computed here.
+         tm_cols = self._table_columns("team_members")
+-        if tm_cols and "handle_norm" not in tm_cols:
++        if tm_cols and (
++                "handle_norm" not in tm_cols
++                or ("team_members", "handle_norm") in healed_columns):
+             rows = self._conn.execute(
+                 "SELECT player_id, handle, added_at FROM team_members"
+             ).fetchall()

@@ -1,0 +1,1433 @@
+diff --git a/common/matchers.py b/common/matchers.py
+index 4d36f70..26f229b 100644
+--- a/common/matchers.py
++++ b/common/matchers.py
+@@ -59,13 +59,57 @@ MATCHERS: dict[str, Callable[[dict, dict], tuple]] = {}
+ 
+ # stdlib re has no per-match timeout and holds the GIL while running, so the
+ # haystack is capped; pathological trusted patterns are an operator concern.
+-_REGEX_HAYSTACK_LIMIT = 1_000_000
++_REGEX_HAYSTACK_LIMIT = 8 * 1024
++
++
++def _reject_nested_quantifiers(pattern: str, compiled: "re.Pattern") -> None:
++    """Reject the exponential nested-repeat shapes that can stall stdlib ``re``.
++
++    Python versions without the parser internals retain the small-haystack bound;
++    supported versions inspect the parsed tree rather than attempting a match.
++    """
++    parser = getattr(re, "_parser", None)
++    if parser is None:
++        return
++    constants = getattr(re, "_constants", None)
++    repeats = {getattr(constants, name) for name in
++               ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")
++               if constants is not None and hasattr(constants, name)}
++
++    def walk(value, inside_repeat: bool = False) -> None:
++        # ``re._parser.parse`` returns a SubPattern on supported Python
++        # versions; it is a sequence-like object rather than a list/tuple.
++        data = getattr(value, "data", None)
++        if isinstance(data, list):
++            value = data
++        if isinstance(value, list):
++            for item in value:
++                walk(item, inside_repeat)
++            return
++        if not isinstance(value, tuple):
++            return
++        if len(value) == 2 and value[0] in repeats:
++            if inside_repeat:
++                raise re.error("nested quantifiers are not supported")
++            walk(value[1][2], True)
++            return
++        for item in value:
++            walk(item, inside_repeat)
++
++    walk(parser.parse(pattern, compiled.flags))
+ 
+ 
+ @functools.lru_cache(maxsize=512)
+ def _compile_pattern(pattern: str) -> "re.Pattern":
+     """Bounded cached compile of a regex pattern (patterns recur across check-ins)."""
+-    return re.compile(pattern)
++    compiled = re.compile(pattern)
++    _reject_nested_quantifiers(pattern, compiled)
++    return compiled
++
++
++def _regex_haystack_too_large(value: str) -> bool:
++    # A character count alone is not a byte bound for non-ASCII evidence.
++    return len(value.encode("utf-8", "surrogatepass")) > _REGEX_HAYSTACK_LIMIT
+ 
+ 
+ def _strict_eq(actual, expected) -> bool:
+@@ -338,7 +382,7 @@ def _regex(matcher: dict, raw: dict) -> tuple:
+     if actual is None:
+         return False, f"{field} is None; cannot match pattern {pattern!r}"
+     haystack = str(actual)
+-    if len(haystack) > _REGEX_HAYSTACK_LIMIT:
++    if _regex_haystack_too_large(haystack):
+         return False, f"{field} exceeds length limit {_REGEX_HAYSTACK_LIMIT}; not evaluated"
+     try:
+         compiled = _compile_pattern(pattern)
+@@ -538,7 +582,7 @@ def _data_regex(matcher: dict, raw: dict) -> tuple:
+     if actual is None:
+         return False, f"data.{field} is None; cannot match pattern {pattern!r}"
+     haystack = str(actual)
+-    if len(haystack) > _REGEX_HAYSTACK_LIMIT:
++    if _regex_haystack_too_large(haystack):
+         return False, f"data.{field} exceeds length limit {_REGEX_HAYSTACK_LIMIT}; not evaluated"
+     try:
+         compiled = _compile_pattern(pattern)
+diff --git a/engine/events.py b/engine/events.py
+index 519e010..cd4e9b9 100644
+--- a/engine/events.py
++++ b/engine/events.py
+@@ -74,8 +74,9 @@ class EventBus:
+         item = (event_type, data)
+         for sub in targets:
+             if (sub.competition_id is None
+-                    or competition_id is None
+                     or sub.competition_id == competition_id):
++                # Orphan events are global broadcasts, not members of any one
++                # competition; filtered subscribers must not receive them.
+                 sub.push(item)
+ 
+     def notify_score(self, competition_id: Optional[str] = None, **extra) -> None:
+diff --git a/engine/routes/public.py b/engine/routes/public.py
+index d7ac8cd..d5c8783 100644
+--- a/engine/routes/public.py
++++ b/engine/routes/public.py
+@@ -11,6 +11,45 @@ from urllib.parse import parse_qs, urlsplit
+ from engine import claims, competition, web, workshop
+ 
+ 
++def _verify_seat_recovery_code(server_secret: bytes, player_id: str,
++                               credential: bytes, now: float) -> bool:
++    """Verify against one explicit UTC-day window, including its boundary."""
++    expected = claims.seat_recovery_code(server_secret, player_id, now=now)
++    return hmac.compare_digest(expected.encode("ascii"), credential)
++
++
++def _form_text(form: dict, key: str) -> str:
++    """Return a form value only when it is safe for SQLite and UTF-8 HTML."""
++    try:
++        value = str(form.get(key, ""))
++        value.encode("utf-8")
++        return value
++    except Exception:
++        # JSON decoders can produce lone UTF-16 surrogates.  Treat them like
++        # malformed form input rather than letting a later bind or render drop
++        # the connection with UnicodeEncodeError.
++        return ""
++
++
++def _check_claims_csrf(server_secret: bytes, player_id: str, token) -> bool:
++    """Coerce array-like tokens and turn decoding/comparison errors into a miss."""
++    if not token:
++        return False
++    try:
++        return claims.check_csrf(server_secret, player_id, str(token))
++    except Exception:
++        return False
++
++
++def _public_console_link(record, player_id: str, scenario_name=None):
++    """Return a revision link only while the portal reservation is valid."""
++    if claims.claim_url_expired(record):
++        return None
++    url = (record.get("claim_url") if isinstance(record, dict)
++           else record.claim_url)
++    return claims.console_link(player_id, url, scenario_name)
++
++
+ class PublicRoutesMixin:
+     """Public player-facing routes (join, recover, claim status, team, leave)."""
+ 
+@@ -80,16 +119,18 @@ class PublicRoutesMixin:
+     def _player_box_links(self, comp, player):
+         boxes = competition.seat_boxes_view(self.store, comp, player)
+         for box in boxes:
+-            box["claim_url"] = claims.console_link(player.player_id, box["claim_url"],
+-                                                   box["scenario_name"])
++            box["claim_url"] = _public_console_link(
++                box, player.player_id, box["scenario_name"])
+             box.pop("claim_uid", None)
++            box.pop("claim_expires_at", None)
+         return boxes
+ 
+     def _render_player_run(self, comp, player, query: str, *, admin: bool) -> None:
+         csrf = claims.player_csrf(self.server_secret, player.player_id)
+         fragment = parse_qs(query).get("frag", [""])[0]
+         boxes = self._player_box_links(comp, player)
+-        view_player = replace(player, claim_url=claims.console_link(player.player_id, player.claim_url))
++        view_player = replace(
++            player, claim_url=_public_console_link(player, player.player_id))
+         if fragment == "player-boxes":
+             # Claim data is written by the claim worker and the sweeper.
+             # A browser refresh should never wait on a portal request.
+@@ -130,7 +171,7 @@ class PublicRoutesMixin:
+                 "player_id": player.player_id, "name": player.display_name,
+                 "status": player.status, "box_id": player.box_id,
+                 "started_at": player.started_at, "ends_at": player.ends_at,
+-                "claim_url": claims.console_link(player.player_id, player.claim_url),
++                "claim_url": _public_console_link(player, player.player_id),
+             },
+             "competition": competition.public_competition_payload(self.store, comp)
+             if comp else None,
+@@ -160,7 +201,7 @@ class PublicRoutesMixin:
+             "competition_slug": comp.slug if comp else None,
+         }
+         payload.update(claims.describe(player))
+-        payload["claim_url"] = claims.console_link(player.player_id, player.claim_url)
++        payload["claim_url"] = _public_console_link(player, player.player_id)
+         if comp is not None:
+             boxes = self._player_box_links(comp, player)
+             if boxes:
+@@ -173,7 +214,7 @@ class PublicRoutesMixin:
+                 or (self._verified_player_id() != player_id and not is_admin)):
+             self._send_html(403, web.error_page(403, "Player session required", "", "/"))
+             return
+-        if self._rate_limited():
++        if self._rate_limited("console-open"):
+             return
+         player = self.store.get_player(player_id)
+         comp = self.store.get_competition(player.competition_id) if player else None
+@@ -192,25 +233,28 @@ class PublicRoutesMixin:
+         slot = self.store.get_run_slot(player_id, scenario_name)
+         target = slot or (player if scenario_name == comp.scenario_name else None)
+         revision = (params.get("claim") or [None])[0]
+-        link = claims.console_link(player_id, target.claim_url) if target else None
++        link = _public_console_link(target, player_id) if target else None
+         if revision and (not link or parse_qs(urlsplit(link).query).get("claim") != [revision]):
+             self._send_html(410, web.error_page(410, "This VM link was replaced", "", back))
+             return
+         end = competition.effective_run_end(comp, player)
+         now = time.time()
+         access_end = max(player.finished_at or 0.0, end or 0.0) + claims.post_run_grace_s()
+-        if (target is None or not target.claim_url or target.box_released_at is not None
++        if (target is None or not target.claim_url
++                or claims.claim_url_expired(target, now)
++                or target.box_released_at is not None
+                 or target.status in ("releasing", "reclaiming")
+                 or (comp.scheduled_end_at is not None and now >= comp.scheduled_end_at)
+                 or (end is not None and now >= access_end)):
+             self._send_html(410, web.error_page(410, "VM unavailable", "", back))
+             return
+-        base, _secret = claims.config()
++        base, secret = claims.config()
+         if not base:
+             self._send_html(503, web.error_page(503, "Workshop unavailable", "", back))
+             return
+         try:
+-            result = workshop.open_vm(base, target.claim_uid) if target.claim_uid else {}
++            result = workshop.open_vm(
++                base, target.claim_uid, secret=secret) if target.claim_uid else {}
+         except workshop.WorkshopError as exc:
+             # Older Workshop releases supplied a short-lived console URL directly.
+             if getattr(exc, "status", None) != 405:
+@@ -226,18 +270,13 @@ class PublicRoutesMixin:
+         current_comp = self.store.get_competition(comp.id)
+         if (not current or current.claim_uid != target.claim_uid
+                 or current.claim_url != target.claim_url
++                or claims.claim_url_expired(current)
+                 or current.status in ("releasing", "reclaiming") or not current_comp
+                 or current_comp.status != "live"
+                 or (self._verified_player_id() != player_id and not is_admin)):
+             self._send_html(410, web.error_page(410, "VM unavailable", "", back))
+             return
+-        try:
+-            parsed = urlsplit(url) if isinstance(url, str) else None
+-            valid = (parsed is not None and parsed.scheme in ("https", "http")
+-                     and parsed.hostname and not any(ord(ch) < 32 for ch in url))
+-        except ValueError:
+-            valid = False
+-        if not valid:
++        if not workshop.valid_console_url(base, url):
+             self._send_html(502, web.error_page(502, "Could not open the VM", "", back))
+             return
+         self._redirect(url)
+@@ -255,13 +294,13 @@ class PublicRoutesMixin:
+         except Exception:
+             self._send_json(400, {"error": "malformed form"})
+             return
+-        if not claims.check_csrf(self.server_secret, player_id, form.get("csrf")):
++        if not _check_claims_csrf(self.server_secret, player_id, form.get("csrf")):
+             self._send_json(403, {"error": "invalid csrf token"})
+             return
+         comp = self.store.get_competition(player.competition_id)
+         back = claims._back_url(comp, self._public_base()) if comp else ""
+         slot = None
+-        wanted = str(form.get("scenario", "") or "")
++        wanted = _form_text(form, "scenario")
+         if wanted and comp is not None:
+             slot = self.store.get_run_slot(player_id, wanted)
+             if slot is None:
+@@ -270,7 +309,18 @@ class PublicRoutesMixin:
+         result = claims.reclaim(self.store, comp, player, back_url=back,
+                                 slot=slot, expected_url=form.get("expected_url"))
+         if result.get("url"):
+-            result["url"] = claims.console_link(player_id, result["url"], wanted or None)
++            # ``reclaim`` may return a portal URL while another request has
++            # already replaced the reservation.  Re-read the mirror/slot and
++            # only publish a revision link for the row that was actually
++            # stored; an expired portal URL must not be offered again here.
++            fresh = self.store.get_player(player_id)
++            target = (claims._claim_slot(self.store, comp, fresh, slot)
++                      if fresh is not None and comp is not None else None)
++            if target is None or target.claim_url != result["url"]:
++                result["url"] = None
++            else:
++                result["url"] = _public_console_link(
++                    target, player_id, wanted or None)
+         self.store.add_audit(
+             "player", "claim_reclaim", comp.id if comp else None, player_id,
+             details_json=json.dumps({"ok": bool(result.get("ok")),
+@@ -292,7 +342,7 @@ class PublicRoutesMixin:
+         self._redirect(run_url)
+ 
+     def _handle_public_join(self, slug: str) -> None:
+-        if self._rate_limited():
++        if self._rate_limited("public-join"):
+             return
+         if not self._same_origin_post():
+             self._send_html(403, web.error_page(
+@@ -316,7 +366,7 @@ class PublicRoutesMixin:
+                 return
+             self._send_html(409, web.join_form_page(comp, blocked_comp=current))
+             return
+-        name = str(form.get("name", ""))
++        name = _form_text(form, "name")
+         # The cookie is the primary identity, but a cleared cookie must not
+         # turn one person into two competitors: while a name is live in an
+         # active run it cannot be reused elsewhere.
+@@ -349,7 +399,11 @@ class PublicRoutesMixin:
+         player, _code, error = competition.create_player_with_code(
+             self.store, comp, name, self.server_secret)
+         if error:
+-            self._send_html(400, web.join_form_page(comp, error, submitted_name=name))
++            status = (409 if error ==
++                      "That name is already in use in another live competition."
++                      else 400)
++            self._send_html(status, web.join_form_page(
++                comp, error, submitted_name=name))
+             return
+         self.store.add_audit("player", "join_reserved", comp.id, player.player_id,
+                              details_json=json.dumps({"name": player.display_name}),
+@@ -367,7 +421,7 @@ class PublicRoutesMixin:
+         })
+ 
+     def _handle_public_recover(self, slug: str) -> None:
+-        if self._rate_limited():
++        if self._rate_limited("public-recover"):
+             return
+         if not self._same_origin_post():
+             self._send_html(403, web.error_page(
+@@ -389,8 +443,8 @@ class PublicRoutesMixin:
+             form = self._read_form()
+         except Exception:
+             form = {}
+-        name = str(form.get("name", ""))
+-        credential = str(form.get("recovery_code", "")).strip().lower().encode("utf-8")
++        name = _form_text(form, "name")
++        credential = _form_text(form, "recovery_code").strip().lower().encode("utf-8")
+         cookie = None
+         with self.store.atomic():
+             seated, current = self._current_player()
+@@ -398,8 +452,9 @@ class PublicRoutesMixin:
+                     and competition.validate_display_name(name) is None):
+                 other = self.store.find_active_player_by_name(competition.normalize_name(name))
+                 if other is not None and other.competition_id == comp.id:
+-                    expected = claims.seat_recovery_code(self.server_secret, other.player_id)
+-                    if hmac.compare_digest(expected.encode(), credential):
++                    if _verify_seat_recovery_code(
++                            self.server_secret, other.player_id, credential,
++                            time.time()):
+                         self.store.revoke_captain_sessions(other.player_id)
+                         cookie = self._player_cookie_header(other.player_id)
+                         self.store.add_audit(
+@@ -426,7 +481,8 @@ class PublicRoutesMixin:
+         recovery_code = ""
+         if (session == (player.player_id, None)
+                 and os.environ.get("HUITZILOPOCHTLI_DISABLE_NAME_RECOVERY") != "1"):
+-            recovery_code = claims.seat_recovery_code(self.server_secret, player.player_id)
++            recovery_code = claims.seat_recovery_code(
++                self.server_secret, player.player_id, now=time.time())
+         return {"team_members": self.store.list_team_members(player.player_id),
+                 "team_url": url, "recovery_code": recovery_code}
+ 
+@@ -490,7 +546,7 @@ class PublicRoutesMixin:
+         """POST /c/<slug>/team/<token>: the landing page's name form. The link is
+         the credential (128-bit, HMAC-hashed server-side); the CSRF token is derived
+         from the seat it resolves to."""
+-        if self._rate_limited():
++        if self._rate_limited("team-join"):
+             return
+         if not self._same_origin_post():
+             self._send_html(403, web.error_page(
+@@ -537,13 +593,13 @@ class PublicRoutesMixin:
+         except Exception:
+             form = {}
+         csrf = claims.player_csrf(self.server_secret, player.player_id)
+-        if not claims.check_csrf(self.server_secret, player.player_id,
+-                                 form.get("csrf")):
++        if not _check_claims_csrf(self.server_secret, player.player_id,
++                                  form.get("csrf")):
+             self._send_html(403, web.error_page(
+                 403, "Invalid CSRF token",
+                 "Go back, reload the page, and try again.", "/"))
+             return
+-        raw_name = str(form.get("name", ""))
++        raw_name = _form_text(form, "name")
+         handle = competition.validate_member_handle(raw_name)
+         if handle is None:
+             self._send_html(400, web.team_join_page(
+@@ -596,23 +652,34 @@ class PublicRoutesMixin:
+                 or not competition.is_active_player(player, current)):
+             self._redirect("/")
+             return
++        session = self._player_session()
++        if session != (player.player_id, None):
++            # Member sessions have handle_norm populated. Only a captain
++            # session may rotate the shared link or change team membership.
++            self._send_html(403, web.error_page(
++                403, "Captain access required",
++                "Only the team captain can manage the team link and members.",
++                f"/c/{comp.slug}/me"))
++            return
+         try:
+             form = self._read_form()
+         except Exception:
+             form = {}
+-        if not claims.check_csrf(self.server_secret, player.player_id,
+-                                 form.get("csrf")):
++        if not _check_claims_csrf(self.server_secret, player.player_id,
++                                  form.get("csrf")):
+             self._send_html(403, web.error_page(
+                 403, "Invalid CSRF token",
+                 "Go back, reload the page, and try again.",
+                 f"/c/{comp.slug}/me"))
+             return
+         action = form.get("action")
+-        handle = competition.validate_member_handle(str(form.get("handle", "")))
++        handle = competition.validate_member_handle(_form_text(form, "handle"))
+         with self.store.atomic():
+             fresh, current = self._current_player()
++            session = self._player_session()
+             if (fresh is None or fresh.player_id != player.player_id
+-                    or not competition.is_active_player(fresh, current)):
++                    or not competition.is_active_player(fresh, current)
++                    or session != (fresh.player_id, None)):
+                 changed = False
+             elif action == "rotate":
+                 changed = competition.rotate_team_token(self.store, fresh, self.server_secret)
+@@ -651,8 +718,8 @@ class PublicRoutesMixin:
+             form = self._read_form()
+         except Exception:
+             form = {}
+-        if not claims.check_csrf(self.server_secret, player.player_id,
+-                                 form.get("csrf")):
++        if not _check_claims_csrf(self.server_secret, player.player_id,
++                                  form.get("csrf")):
+             self._send_html(403, web.error_page(
+                 403, "Invalid CSRF token",
+                 "Go back, reload the page, and try again.", "/"))
+diff --git a/engine/server.py b/engine/server.py
+index 6074686..4941fa4 100644
+--- a/engine/server.py
++++ b/engine/server.py
+@@ -7,6 +7,7 @@ import dataclasses
+ import datetime
+ import hmac
+ import importlib
++import ipaddress
+ import json
+ import math
+ import os
+@@ -71,12 +72,43 @@ _SERVE_POLL_S = 0.2
+ _DRAIN_POLL_S = 0.05
+ 
+ 
++# The shipped engine unit uses TimeoutStopSec=20.  Keep three seconds for the
++# accept-loop poll and process teardown so an operator override cannot make
++# systemd kill the engine before its drain has had the requested budget.
++_ENGINE_TIMEOUT_STOP_S = 20.0
++_DRAIN_RESERVE_S = 3.0
++_MAX_DRAIN_TIMEOUT_S = _ENGINE_TIMEOUT_STOP_S - _DRAIN_RESERVE_S
++
++
+ def drain_timeout_s() -> float:
+     try:
+-        return max(0.0, float(os.environ.get(
+-            "HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", DEFAULT_DRAIN_TIMEOUT_S)))
+-    except (TypeError, ValueError):
++        value = float(os.environ.get(
++            "HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", DEFAULT_DRAIN_TIMEOUT_S))
++    except (TypeError, ValueError, OverflowError):
++        # Invalid text retains the historical default fallback.
++        return DEFAULT_DRAIN_TIMEOUT_S
++    if not math.isfinite(value):
++        # max(0.0, nan) and max(0.0, -inf) would otherwise hide both values
++        # before this check.  Non-finite overrides never become an unsignaled
++        # zero or a cap: use the documented default and make the choice visible.
++        print(
++            "WARNING: HUITZILOPOCHTLI_DRAIN_TIMEOUT_S is not finite; "
++            f"using default {DEFAULT_DRAIN_TIMEOUT_S:g}s",
++            file=sys.stderr,
++        )
+         return DEFAULT_DRAIN_TIMEOUT_S
++    value = max(0.0, value)
++    if value > _MAX_DRAIN_TIMEOUT_S:
++        # Cap rather than silently letting systemd truncate a longer drain.
++        value = _MAX_DRAIN_TIMEOUT_S
++        print(
++            "WARNING: HUITZILOPOCHTLI_DRAIN_TIMEOUT_S exceeds the "
++            f"TimeoutStopSec={_ENGINE_TIMEOUT_STOP_S:g}s budget; using "
++            f"{_MAX_DRAIN_TIMEOUT_S:g}s so DRAIN+{_DRAIN_RESERVE_S:g}s "
++            "fits within TimeoutStopSec",
++            file=sys.stderr,
++        )
++    return value
+ 
+ 
+ from engine.pools import ClaimsRuntime, DEFAULT_RUNTIME
+@@ -116,6 +148,71 @@ _SAFE_HOST_RE = re.compile(
+ )
+ 
+ 
++def _canonical_origin(value) -> Optional[str]:
++    """Return a comparable HTTP(S) origin, or ``None`` for an invalid value.
++
++    Browser ``Origin`` headers and the configured public URL are both allowed
++    to contain surrounding whitespace and default ports.  Canonicalizing the
++    scheme, host, and port makes those representations compare equal without
++    accepting paths, credentials, queries, or fragments.
++    """
++    if not isinstance(value, str):
++        return None
++    value = value.strip()
++    if not value or value.lower() == "null":
++        return None
++    try:
++        parsed = urlsplit(value)
++        scheme = parsed.scheme.lower()
++        if (scheme not in ("http", "https") or not parsed.hostname
++                or parsed.username is not None or parsed.password is not None
++                or parsed.path not in ("", "/") or parsed.query
++                or parsed.fragment or parsed.netloc.endswith(":")):
++            return None
++        port = parsed.port
++        hostname = parsed.hostname.lower()
++    except (ValueError, UnicodeError):
++        return None
++    if any(char.isspace() or ord(char) < 32 for char in hostname):
++        return None
++    default_port = 443 if scheme == "https" else 80
++    if ":" in hostname:  # bracket an IPv6 literal when rebuilding the origin
++        hostname = f"[{hostname}]"
++    netloc = hostname if port is None or port == default_port else f"{hostname}:{port}"
++    return f"{scheme}://{netloc}"
++
++
++_MAX_JSON_DEPTH = 512
++
++
++def _reject_json_constant(value: str):
++    raise ValueError(f"non-finite JSON constant {value}")
++
++
++def _strict_json_loads(raw: str):
++    """Decode bounded JSON and reject lone UTF-16 surrogates before handlers use it."""
++    try:
++        value = json.loads(raw, parse_constant=_reject_json_constant)
++    except RecursionError as exc:
++        raise ValueError("JSON nesting is too deep") from exc
++    stack = [(value, 0)]
++    while stack:
++        current, depth = stack.pop()
++        if depth > _MAX_JSON_DEPTH:
++            raise ValueError("JSON nesting is too deep")
++        if isinstance(current, str):
++            if any(0xD800 <= ord(char) <= 0xDFFF for char in current):
++                raise ValueError("JSON strings cannot contain lone surrogates")
++        elif isinstance(current, list):
++            stack.extend((item, depth + 1) for item in current)
++        elif isinstance(current, dict):
++            for key, item in current.items():
++                if any(0xD800 <= ord(char) <= 0xDFFF for char in key):
++                    raise ValueError("JSON strings cannot contain lone surrogates")
++                stack.append((item, depth + 1))
++    return value
++
++
+ def _csv_cell(value) -> str:
+     """Neutralise a spreadsheet formula in an exported cell: a player-typed
+     display name starting =,+,-,@,| (or tab/newline/leading-whitespace variants)
+@@ -156,25 +253,29 @@ class _RateLimiter:
+     _MAX_BUCKETS = 4096
+     _EVICT_IDLE_S = 120.0
+ 
+-    def allow(self, ip: str) -> bool:
++    def allow(self, ip: str, action: str = "default") -> bool:
+         if self.per_minute <= 0:
+             return True
+         now = time.monotonic()
++        # Keep the action in the key: one busy login endpoint must not exhaust
++        # the independent enrollment, join, or check-in budgets for a source.
++        # The tuple also preserves the old one-argument allow(ip) callers.
++        key = (action, ip)
+         with self._lock:
+-            if len(self._state) >= self._MAX_BUCKETS and ip not in self._state:
++            if len(self._state) >= self._MAX_BUCKETS and key not in self._state:
+                 cutoff = now - self._EVICT_IDLE_S
+                 self._state = {k: v for k, v in self._state.items()
+                                if v[1] >= cutoff}
+                 if len(self._state) >= self._MAX_BUCKETS:
+                     oldest = min(self._state.items(), key=lambda kv: kv[1][1])[0]
+                     self._state.pop(oldest, None)
+-            tokens, last = self._state.get(ip, (float(self.burst), now))
++            tokens, last = self._state.get(key, (float(self.burst), now))
+             tokens = min(float(self.burst),
+                          tokens + (now - last) * (self.per_minute / 60.0))
+             if tokens < 1.0:
+-                self._state[ip] = (tokens, now)
++                self._state[key] = (tokens, now)
+                 return False
+-            self._state[ip] = (tokens - 1.0, now)
++            self._state[key] = (tokens - 1.0, now)
+             return True
+ 
+ 
+@@ -327,7 +428,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+         return False
+ 
+     def _public_base(self) -> str:
+-        base = os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", "").rstrip("/")
++        base = _canonical_origin(os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", ""))
+         if base:
+             return base
+         raw_host = (self.headers.get("Host") or "").strip()
+@@ -343,15 +444,18 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+         sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+         if sfs and sfs not in ("same-origin", "none"):
+             return False
+-        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+-        if origin and origin != "null":
+-            expected = self._public_base()
+-            raw_host = (self.headers.get("Host") or "").strip()
+-            alt = {expected}
+-            if raw_host and _SAFE_HOST_RE.match(raw_host):
+-                alt.add(f"http://{raw_host}")
+-                alt.add(f"https://{raw_host}")
+-            if origin not in alt:
++        origin = (self.headers.get("Origin") or "").strip()
++        if origin:
++            # main() refuses to start without this setting, so the request Host
++            # header and bind address can never become an implicit allowlist.
++            configured = _canonical_origin(
++                os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", ""))
++            # ``Origin: null`` is not a meaningful same-origin value for a
++            # state-changing browser POST.  Treat it as a cross-site request
++            # rather than silently exempting sandboxed/opaque origins.
++            normalized_origin = _canonical_origin(origin)
++            if (normalized_origin is None or configured is None
++                    or normalized_origin != configured):
+                 return False
+         return True
+ 
+@@ -411,27 +515,43 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+         sec = "; Secure" if self._is_https() else ""
+         return f"huitz_player=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{sec}"
+ 
++    def _content_length(self) -> int:
++        """Read the one supported request-body framing without leaking parser
++        exceptions.  The stdlib HTTP server does not decode chunked bodies, so
++        accepting one as a zero-length body would leave bytes on the connection
++        and can desynchronize the next request."""
++        transfer_encoding = self.headers.get("Transfer-Encoding")
++        if transfer_encoding and transfer_encoding.strip().lower() != "identity":
++            raise ValueError(f"unsupported Transfer-Encoding: {transfer_encoding}")
++        raw = self.headers.get("Content-Length", "0") or "0"
++        try:
++            return int(raw)
++        except (TypeError, ValueError, OverflowError) as exc:
++            raise ValueError("bad Content-Length") from exc
++
+     def _read_form(self) -> dict:
+-        length = int(self.headers.get("Content-Length", "0") or "0")
++        length = self._content_length()
+         if length < 0 or length > self._MAX_BODY_BYTES:
+             raise ValueError("bad Content-Length")
+         raw = self.rfile.read(length) if length else b""
+-        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
++        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
++        if ctype == "multipart/form-data":
++            raise ValueError("multipart/form-data is not accepted")
+         if ctype == "application/json" and raw:
+-            data = json.loads(raw.decode("utf-8"))
++            data = _strict_json_loads(raw.decode("utf-8"))
+             return data if isinstance(data, dict) else {}
+-        from urllib.parse import parse_qs
+         parsed = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
+         return {k: v[0] for k, v in parsed.items()}
+ 
+     def _read_form_lists(self) -> dict:
+-        length = int(self.headers.get("Content-Length", "0") or "0")
++        length = self._content_length()
+         if length < 0 or length > self._MAX_BODY_BYTES:
+             raise ValueError("bad Content-Length")
+         raw = self.rfile.read(length) if length else b""
+-        from urllib.parse import parse_qs
+-        return parse_qs(raw.decode("utf-8", "replace"),
+-                        keep_blank_values=True)
++        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
++        if ctype == "multipart/form-data":
++            raise ValueError("multipart/form-data is not accepted")
++        return parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
+ 
+     def _admin_actor(self):
+         token = self.headers.get("X-HUITZILOPOCHTLI-Admin-Token")
+@@ -470,10 +590,18 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+     def _check_csrf(self, session, form: dict) -> bool:
+         if session is None:
+             return True
+-        provided = form.get("csrf") or self.headers.get("X-CSRF-Token", "")
+-        if not provided:
++        try:
++            provided = form.get("csrf") or self.headers.get("X-CSRF-Token", "")
++            if not provided:
++                return False
++            # Keep malformed Unicode (including JSON/form lone surrogates) and
++            # array-like values on the normal CSRF-failure path instead of
++            # raising during header/connection handling.
++            return hmac.compare_digest(
++                str(provided).encode("utf-8", "surrogatepass"),
++                str(session.csrf_token).encode("utf-8", "surrogatepass"))
++        except Exception:
+             return False
+-        return hmac.compare_digest(provided, session.csrf_token)
+ 
+     def _send_json(self, status: int, body) -> None:
+         payload = json.dumps(_jsonable(body)).encode("utf-8")
+@@ -487,7 +615,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+     _MAX_BODY_BYTES = 1 << 20  # 1 MiB hard cap (§11.1)
+ 
+     def _read_json_body(self) -> dict:
+-        length = int(self.headers.get("Content-Length", "0") or "0")
++        length = self._content_length()
+         if length < 0:
+             raise ValueError(f"negative Content-Length ({length})")
+         if length > self._MAX_BODY_BYTES:
+@@ -496,17 +624,14 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+         if not raw:
+             return {}
+ 
+-        def _reject_constant(value):
+-            # Python's json accepts NaN/Infinity by default; neither is JSON,
+-            # and canonicalization (signatures, audit storage) must be strict.
+-            raise ValueError(f"non-finite JSON constant {value}")
+-
+-        return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
++        # Python's json accepts NaN/Infinity by default; neither is JSON, and
++        # canonicalization (signatures, audit storage) must be strict.
++        return _strict_json_loads(raw.decode("utf-8"))
+ 
+     def _sig_header(self) -> bytes:
+         sig_b64 = self.headers.get("X-HUITZILOPOCHTLI-Sig", "")
+         try:
+-            return base64.b64decode(sig_b64) if sig_b64 else b""
++            return base64.b64decode(sig_b64, validate=True) if sig_b64 else b""
+         except Exception:
+             return b""
+ 
+@@ -815,13 +940,18 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+             self._handle_public_me()
+             return
+         if path == "/api/events":
++            if not self._acquire_event_ip_slot():
++                self._send_json(429, {"error": "per-client event stream capacity reached"})
++                return
+             if not self.server.event_slots.acquire(blocking=False):
++                self._release_event_ip_slot()
+                 self._send_json(503, {"error": "event stream capacity reached"})
+                 return
+             try:
+                 self._handle_events(parts.query)
+             finally:
+                 self.server.event_slots.release()
++                self._release_event_ip_slot()
+             return
+         if "text/html" in (self.headers.get("Accept") or ""):
+             self._send_html(404, web.error_page(404, "Not found",
+@@ -831,6 +961,34 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+ 
+ 
+ 
++    def _client_ip(self) -> str:
++        socket_ip = self.client_address[0] if self.client_address else "unknown"
++        if os.environ.get("HUITZILOPOCHTLI_TRUST_PROXY") != "1":
++            return socket_ip
++        forwarded = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
++        try:
++            return str(ipaddress.ip_address(forwarded))
++        except ValueError:
++            return socket_ip
++
++    def _acquire_event_ip_slot(self) -> bool:
++        ip = self._client_ip()
++        with self.server.event_ip_lock:
++            count = self.server.event_ip_counts.get(ip, 0)
++            if count >= 4:
++                return False
++            self.server.event_ip_counts[ip] = count + 1
++            return True
++
++    def _release_event_ip_slot(self) -> None:
++        ip = self._client_ip()
++        with self.server.event_ip_lock:
++            count = self.server.event_ip_counts.get(ip, 0)
++            if count <= 1:
++                self.server.event_ip_counts.pop(ip, None)
++            else:
++                self.server.event_ip_counts[ip] = count - 1
++
+     def _handle_events(self, query: str) -> None:
+         bus = getattr(self, "event_bus", None)
+         if bus is None:
+@@ -846,6 +1004,26 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+         elif comp_param:
+             comp_id = comp_param
+ 
++        player, _current = self._current_player()
++        admin_ok, _actor, _session, _via = self._admin_actor()
++        legacy_public = False
++        if player is None and not admin_ok and self.store is not None:
++            # Preserve the original anonymous bootstrap stream for a fresh
++            # deployment. Once competitions exist, every stream requires a
++            # player cookie or an administrator credential (EventSource can
++            # send the former automatically).
++            legacy_public = not self.store.list_competitions()
++        if player is None and not admin_ok and not legacy_public:
++            self._send_json(403, {"error": "event stream authentication required"})
++            return
++        if player is not None:
++            if comp_id is not None and comp_id != player.competition_id:
++                self._send_json(403, {"error": "event stream competition mismatch"})
++                return
++            # A player's global stream is filtered to that player's competition,
++            # never broadcast to every competition on the engine.
++            comp_id = player.competition_id
++
+         self.send_response(200)
+         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+         self.send_header("Cache-Control", "no-cache, no-store")
+@@ -873,11 +1051,16 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+             pass
+ 
+-    def _rate_limited(self) -> bool:
++    def _rate_limited(self, action: Optional[str] = None) -> bool:
+         if self.rate_limiter is None:
+             return False
+-        ip = self.client_address[0] if self.client_address else "unknown"
+-        if self.rate_limiter.allow(ip):
++        # Unowned route modules still call this without arguments.  Deriving a
++        # stable fallback from the request path keeps those callers compatible
++        # while owned callers can name an action class explicitly.
++        if action is None:
++            action = urlsplit(getattr(self, "path", "")).path or "unknown"
++        ip = self._client_ip()
++        if self.rate_limiter.allow(ip, action):
+             return False
+         self._send_json(429, {"error": "rate limited; retry later", "last_seq": None})
+         return True
+@@ -888,17 +1071,17 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+         wanted_tab = (parse_qs(parts.query).get("tab") or [""])[0]
+         self._admin_tab = wanted_tab if wanted_tab in web.ADMIN_COMP_TABS else ""
+         if path == "/enroll":
+-            if self._rate_limited():
++            if self._rate_limited("enroll"):
+                 return
+             self._handle_enroll()
+             return
+         if path == "/join":
+-            if self._rate_limited():
++            if self._rate_limited("join"):
+                 return
+             self._handle_join()
+             return
+         if path == "/checkin":
+-            if self._rate_limited():
++            if self._rate_limited("checkin"):
+                 return
+             self._handle_checkin()
+             return
+@@ -921,7 +1104,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+                 if not isinstance(body, dict):
+                     raise ValueError("expected a JSON object")
+                 comp = admin_operations.create_draft(self.store, body)
+-            except (ValueError, TypeError, KeyError) as exc:
++            except Exception as exc:
+                 self._send_json(400, {"error": str(exc)})
+                 return
+             admin_operations.record_create(
+@@ -955,7 +1138,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
+             self._handle_admin_create_token()
+             return
+         if path.startswith("/api/public/join/") and path.endswith("/claim"):
+-            if self._rate_limited():
++            if self._rate_limited("public-reclaim"):
+                 return
+             rest = path[len("/api/public/join/"):].strip("/").split("/")
+             if len(rest) == 2 and rest[1] == "claim":
+@@ -1000,6 +1183,8 @@ class _EngineHTTPServer(ThreadingHTTPServer):
+         self._slots = threading.BoundedSemaphore(max_conns)
+         self.event_slots = threading.BoundedSemaphore(
+             min(max_conns - 1, max(1, max_conns // 4)))
++        self.event_ip_lock = threading.Lock()
++        self.event_ip_counts = {}
+         # Requests being dispatched right now — the thing a stop waits for. Not
+         # the same as open connections: ThreadingHTTPServer keeps one thread per
+         # *connection*, and a connection that has said nothing parks in readline()
+@@ -1101,14 +1286,37 @@ class _EngineHTTPServer(ThreadingHTTPServer):
+             tls.close()
+ 
+ 
++def _require_public_url() -> str:
++    """Require the canonical external origin before opening the HTTP port.
++
++    Request Host headers are not trusted for CSRF origin checks: a missing
++    configuration must stop startup rather than silently changing the policy
++    from one request to the next.
++    """
++    value = os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", "")
++    canonical = _canonical_origin(value)
++    if canonical is None:
++        raise RuntimeError(
++            "HUITZILOPOCHTLI_PUBLIC_URL must be set to an absolute HTTP(S) origin")
++    return canonical
++
++
+ def _resolve_server_secret(store: Store) -> bytes:
+     secret_env = os.environ.get("HUITZILOPOCHTLI_SERVER_SECRET")
+     if secret_env:
+-        return secret_env.encode("utf-8")
++        secret = secret_env.encode("utf-8")
++        if len(secret) < 32:
++            raise RuntimeError(
++                "HUITZILOPOCHTLI_SERVER_SECRET must be at least 32 bytes")
++        return secret
+ 
+     stored = store.get_meta("server_secret")
+     if stored is not None:
+-        return base64.b64decode(stored)
++        secret = base64.b64decode(stored)
++        if len(secret) < 32:
++            raise RuntimeError(
++                "stored server secret must be at least 32 bytes; remove it to regenerate")
++        return secret
+ 
+     secret = secrets.token_bytes(32)
+     store.set_meta("server_secret", base64.b64encode(secret).decode("ascii"))
+@@ -1281,6 +1489,7 @@ def main() -> None:
+     # A previous engine in this process may have drained already; the stop flag
+     # is module state, not per-call state.
+     _STOP_EVENT.clear()
++    _require_public_url()
+     db_path = os.environ.get("HUITZILOPOCHTLI_DB_PATH", "huitzilopochtli.db")
+     store = Store(db_path)
+ 
+diff --git a/engine/workshop.py b/engine/workshop.py
+index 34a0ac1..29851e1 100644
+--- a/engine/workshop.py
++++ b/engine/workshop.py
+@@ -1,9 +1,14 @@
+ """Minimal stdlib client for workshop-vm-distribution's claim API. The engine
+ asks the portal to claim a VM and gets a Guacamole URL back; it never
+ receives Proxmox credentials."""
++import ipaddress
+ import json
++import os
++import queue
++import threading
+ import time
+ import urllib.error
++import urllib.parse
+ import urllib.request
+ from typing import Optional
+ 
+@@ -16,10 +21,257 @@ class WorkshopError(Exception):
+ #: check answers urllib's default "Python-urllib/x" User-Agent with HTTP 403
+ #: (error 1010). Identify the engine by name on every call.
+ USER_AGENT = "huitzilopochtli-engine/1.0"
++MAX_RESPONSE_BYTES = 4 * 1024 * 1024
++_MAX_JSON_DEPTH = 128
+ 
++# Keep the original callable so tests and embedders can monkeypatch urlopen
++# without also having to provide a complete OpenerDirector.  Real calls use a
++# private opener below; monkeypatched calls retain their original contract.
++_STDLIB_URLOPEN = urllib.request.urlopen
+ 
+-def _call(base_url: str, method: str, path: str, body: Optional[dict] = None,
+-          timeout: float = 15.0, headers: Optional[dict] = None) -> dict:
++
++def _origin(url: str) -> tuple:
++    """Return a normalized ``(scheme, hostname, port)`` origin tuple."""
++    try:
++        parsed = urllib.parse.urlsplit(url)
++        port = parsed.port
++    except (TypeError, ValueError):
++        return ("", "", None)
++    scheme = parsed.scheme.lower()
++    if port is None:
++        port = {"https": 443, "http": 80}.get(scheme)
++    return (scheme, (parsed.hostname or "").lower(), port)
++
++
++def _loopback(hostname: Optional[str]) -> bool:
++    if not hostname:
++        return False
++    if hostname.lower() == "localhost":
++        return True
++    try:
++        return ipaddress.ip_address(hostname).is_loopback
++    except ValueError:
++        return False
++
++
++def _local_development_host(hostname: Optional[str]) -> bool:
++    """Retain the conventional local ``portal`` hostname used by deployers.
++
++    A single-label hostname is not a public Internet origin.  In particular,
++    the development portal is commonly addressed as ``http://portal``; keep
++    that local alias without opening HTTP to arbitrary DNS names.
++    """
++    return bool(hostname and hostname.lower() == "portal")
++
++
++def _configured_origins(variable: str) -> set:
++    return {item.strip().lower() for item in
++            os.environ.get(variable, "").split(",") if item.strip()}
++
++
++def _validate_base_url(base_url: str) -> None:
++    try:
++        parsed = urllib.parse.urlsplit(base_url)
++        parsed.port
++    except ValueError as exc:
++        raise WorkshopError(f"invalid workshop portal URL: {exc}") from exc
++    origin = _origin(base_url)
++    allowed = origin in {
++        _origin(item) for item in
++        _configured_origins("HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS")
++    }
++    if (parsed.scheme not in ("https", "http") or not parsed.hostname
++            or parsed.username is not None or parsed.password is not None
++            or parsed.query or parsed.fragment
++            or (parsed.scheme == "http"
++                and not _loopback(parsed.hostname)
++                and not _local_development_host(parsed.hostname)
++                and not allowed)):
++        raise WorkshopError(
++            "workshop portal URL must use HTTPS, loopback, or an explicitly "
++            "allowed origin")
++
++
++def valid_console_url(base_url: str, value) -> bool:
++    """Allow portal console links only on the portal or a configured origin."""
++    if not isinstance(value, str) or any(
++            ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in value):
++        # Reject lone UTF-16 surrogates before a Location header is encoded.
++        return False
++    try:
++        parsed = urllib.parse.urlsplit(value)
++        parsed.port
++    except ValueError:
++        return False
++    if (parsed.scheme not in ("https", "http") or not parsed.hostname
++            or parsed.username is not None or parsed.password is not None
++            or parsed.fragment):
++        return False
++    base_origin = _origin(base_url)
++    configured = [_origin(item) for item in
++                  _configured_origins("HUITZILOPOCHTLI_CONSOLE_ALLOWED_ORIGINS")]
++    allowed = {base_origin, *configured}
++    origin = _origin(value)
++    if origin not in allowed:
++        return False
++    workshop_origins = {
++        _origin(item) for item in
++        _configured_origins("HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS")
++    }
++    allowed_http = {item for item in configured if item[0] == "http"}
++    # An explicitly allowed (or loopback) HTTP portal is itself a safe console
++    # origin; otherwise a non-loopback HTTP base would reject its own link.
++    if base_origin[0] == "http" and (
++            _loopback(base_origin[1]) or base_origin in workshop_origins):
++        allowed_http.add(base_origin)
++    return (parsed.scheme == "https" or _loopback(parsed.hostname)
++            or origin in allowed_http)
++
++
++def _json_object(raw: str):
++    def reject_constant(value):
++        raise ValueError(f"non-finite JSON number {value}")
++
++    value = json.loads(raw, parse_constant=reject_constant)
++    if not isinstance(value, (dict, list)):
++        raise ValueError("JSON response must be an object or array")
++    # Iterative so deeply nested hostile JSON cannot recurse during validation.
++    stack = [(value, 1)]
++    while stack:
++        current, level = stack.pop()
++        children = []
++        if isinstance(current, dict):
++            children = list(current.values())
++        elif isinstance(current, list):
++            children = current
++        for child in children:
++            if isinstance(child, (dict, list)):
++                if level >= _MAX_JSON_DEPTH:
++                    raise ValueError("JSON nesting is too deep")
++                stack.append((child, level + 1))
++    return value
++
++
++def _require_dict(value, operation: str) -> dict:
++    """Require the object shape consumed by a portal API operation."""
++    if not isinstance(value, dict):
++        raise WorkshopError(f"workshop returned an invalid {operation} response")
++    return value
++
++
++def _remaining(deadline: float) -> float:
++    remaining = deadline - time.monotonic()
++    if remaining <= 0:
++        raise WorkshopError("workshop portal request timed out")
++    return remaining
++
++
++def _check_deadline(deadline: float) -> None:
++    if time.monotonic() >= deadline:
++        raise WorkshopError("workshop portal request timed out")
++
++
++def _set_response_timeout(resp, deadline: float) -> None:
++    """Bound each socket operation by the *remaining* total deadline.
++
++    urllib's timeout is a per-socket-operation timeout.  Updating the socket
++    before every read is what makes a drip-fed response obey the total budget
++    rather than getting a fresh timeout for every packet.
++    """
++    try:
++        resp.fp.raw._sock.settimeout(_remaining(deadline))
++    except (AttributeError, OSError, ValueError):
++        # Test doubles and some HTTPResponse implementations do not expose the
++        # underlying socket.  The deadline is still checked between reads.
++        pass
++
++
++def _read_up_to(resp, limit: int, deadline: float) -> bytes:
++    """Read at most ``limit`` bytes while checking the total deadline.
++
++    A sized read is attempted first for real HTTP responses.  The no-argument
++    fallback keeps compatibility with the small response doubles used by the
++    existing claims tests; that fallback is deliberately read only once.
++    """
++    chunks = []
++    total = 0
++    while total < limit:
++        _check_deadline(deadline)
++        _set_response_timeout(resp, deadline)
++        try:
++            chunk = resp.read(min(65536, limit - total))
++        except TypeError:
++            chunk = resp.read()
++            if chunk:
++                chunks.append(chunk)
++                total += len(chunk)
++            break
++        if not chunk:
++            break
++        chunks.append(chunk)
++        total += len(chunk)
++    return b"".join(chunks)[:limit]
++
++
++class _WorkshopRedirectHandler(urllib.request.HTTPRedirectHandler):
++    """Reject unsafe redirects and give every redirect the remaining budget."""
++
++    def __init__(self, portal_origin: tuple, deadline: float):
++        self._portal_origin = portal_origin
++        self._deadline = deadline
++
++    @staticmethod
++    def _strip_credentials(req) -> None:
++        # HTTPRedirectHandler copies request headers by default.  Do not let a
++        # redirect (including a same-origin one) replay either credential.
++        for container in (req.headers, req.unredirected_hdrs):
++            for key in list(container):
++                if key.lower() in ("authorization", "x-huitz-secret"):
++                    del container[key]
++
++    def redirect_request(self, req, fp, code, msg, headers, newurl):
++        new = super().redirect_request(req, fp, code, msg, headers, newurl)
++        if new is None:
++            return None
++        if _origin(new.full_url) != self._portal_origin:
++            try:
++                fp.close()
++            except OSError:
++                pass
++            raise WorkshopError("workshop portal returned an unsafe redirect")
++        self._strip_credentials(new)
++        return new
++
++    def _error(self, req, fp, code, msg, headers):
++        # A POST must never be silently changed to a GET by a redirect.  Let
++        # the normal HTTPError path attach the status and bounded error body.
++        if req.get_method() == "POST":
++            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
++        # HTTPRedirectHandler passes req.timeout to the next opener.open();
++        # refresh it so redirects share one deadline rather than renewing it.
++        req.timeout = _remaining(self._deadline)
++        return super().http_error_302(req, fp, code, msg, headers)
++
++    # These are aliases in HTTPRedirectHandler, so overriding only
++    # http_error_302 would leave 301/303/307/308 using the stdlib behavior.
++    http_error_301 = _error
++    http_error_302 = _error
++    http_error_303 = _error
++    http_error_307 = _error
++    http_error_308 = _error
++
++
++def _open_request(req, timeout: float, handler: _WorkshopRedirectHandler):
++    # Preserve monkeypatched urlopen compatibility.  With the stdlib callable,
++    # use our opener so the redirect policy is actually enforced.
++    if urllib.request.urlopen is _STDLIB_URLOPEN:
++        return urllib.request.build_opener(handler).open(req, timeout=timeout)
++    return urllib.request.urlopen(req, timeout=timeout)
++
++
++def _call_sync(base_url: str, method: str, path: str, body: Optional[dict] = None,
++               timeout: float = 15.0, headers: Optional[dict] = None):
++    _validate_base_url(base_url)
+     url = base_url.rstrip("/") + path
+     data = json.dumps(body).encode("utf-8") if body is not None else None
+     h = {"User-Agent": USER_AGENT}
+@@ -27,29 +279,90 @@ def _call(base_url: str, method: str, path: str, body: Optional[dict] = None,
+         h["Content-Type"] = "application/json"
+     h.update(headers or {})
+     req = urllib.request.Request(url, data=data, method=method, headers=h)
++    deadline = time.monotonic() + max(0.001, timeout)
++    handler = _WorkshopRedirectHandler(_origin(url), deadline)
+     try:
+-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+-            raw = resp.read().decode("utf-8", "replace")
++        with _open_request(req, timeout, handler) as resp:
++            _check_deadline(deadline)
++            final_url = resp.geturl() if hasattr(resp, "geturl") else url
++            if _origin(final_url) != _origin(url) or (data is not None
++                                                       and final_url != url):
++                raise WorkshopError(
++                    "workshop portal returned an unsafe redirect")
+             try:
+-                return json.loads(raw) if raw else {}
+-            except ValueError as exc:
++                response_headers = getattr(resp, "headers", None)
++                length = (response_headers.get("Content-Length")
++                          if response_headers is not None else None)
++                parsed_length = int(length) if length is not None else None
++                if parsed_length is not None and parsed_length < 0:
++                    raise ValueError("negative Content-Length")
++            except (TypeError, ValueError, OverflowError) as exc:
+                 raise WorkshopError(
+-                    f"workshop portal returned non-JSON response: {exc}"
++                    f"workshop portal returned invalid Content-Length: {length}"
+                 ) from exc
++            if parsed_length is not None and parsed_length > MAX_RESPONSE_BYTES:
++                raise WorkshopError("workshop portal response is too large")
++            payload = _read_up_to(resp, MAX_RESPONSE_BYTES + 1, deadline)
++            if len(payload) > MAX_RESPONSE_BYTES:
++                raise WorkshopError("workshop portal response is too large")
++            _check_deadline(deadline)
++            try:
++                result = _json_object(payload.decode("utf-8")) if payload else {}
++            except (ValueError, RecursionError) as exc:
++                raise WorkshopError(
++                    f"workshop portal returned invalid JSON: {exc}") from exc
++            _check_deadline(deadline)
++            return result
+     except urllib.error.HTTPError as exc:
+-        raw = exc.read().decode("utf-8", "replace")
+         try:
+-            parsed = json.loads(raw) if raw else {}
+-        except ValueError:
++            raw = _read_up_to(exc, 65537, deadline).decode("utf-8", "replace")
++        except (urllib.error.URLError, OSError) as read_exc:
++            raise WorkshopError(
++                f"workshop portal unreachable: {read_exc}") from read_exc
++        try:
++            parsed = _json_object(raw) if raw else {}
++        except (ValueError, RecursionError):
+             parsed = {}
+         detail = parsed.get("detail") if isinstance(parsed, dict) else None
+         err = WorkshopError(detail or f"HTTP {exc.code}")
+         err.status = exc.code
+         raise err from exc
+     except (urllib.error.URLError, OSError) as exc:
++        reason = getattr(exc, "reason", exc)
++        if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError):
++            raise WorkshopError("workshop portal request timed out") from exc
+         raise WorkshopError(f"workshop portal unreachable: {exc}") from exc
+ 
+ 
++def _call(base_url: str, method: str, path: str, body: Optional[dict] = None,
++          timeout: float = 15.0, headers: Optional[dict] = None):
++    """Run one portal exchange with a wall-clock deadline for the whole call.
++
++    Socket timeouts alone are not a total deadline: a peer can trickle bytes
++    before each individual socket timeout expires.  The worker is daemonized so
++    a slow portal cannot keep the engine process alive after this call has
++    timed out, and its result is handed back through a one-slot queue.
++    """
++    completed = queue.Queue(maxsize=1)
++
++    def run() -> None:
++        try:
++            completed.put((True, _call_sync(base_url, method, path, body,
++                                            timeout, headers)))
++        except BaseException as exc:  # hand exceptions across the thread boundary
++            completed.put((False, exc))
++
++    worker = threading.Thread(target=run, name="huitz-workshop-call", daemon=True)
++    worker.start()
++    try:
++        ok, value = completed.get(timeout=max(0.001, timeout))
++    except queue.Empty as exc:
++        raise WorkshopError("workshop portal request timed out") from exc
++    if ok:
++        return value
++    raise value
++
++
+ def claim_vm(base_url: str, pool_code: str, *, code: Optional[str] = None,
+              secret: Optional[str] = None, back_url: str = "",
+              timeout: float = 15.0,
+@@ -73,24 +386,31 @@ def claim_vm(base_url: str, pool_code: str, *, code: Optional[str] = None,
+     if code and secret:
+         body["prebind"] = {"code": code, "back_url": back_url}
+         headers = {"X-Huitz-Secret": secret}
+-    return _call(base_url, "POST", "/api/claim", body, timeout, headers)
++    result = _call(base_url, "POST", "/api/claim", body, timeout, headers)
++    return _require_dict(result, "claim")
+ 
+ 
+ def push_prebind(base_url: str, uid: str, code: str, *, secret: str,
+                  back_url: str = "", timeout: float = 10.0) -> dict:
+-    return _call(base_url, "POST", "/api/prebind",
+-                 {"uid": uid, "code": code, "back_url": back_url},
+-                 timeout, headers={"X-Huitz-Secret": secret})
++    result = _call(base_url, "POST", "/api/prebind",
++                   {"uid": uid, "code": code, "back_url": back_url},
++                   timeout, headers={"X-Huitz-Secret": secret})
++    return _require_dict(result, "prebind")
+ 
+ 
+ def release_vm(base_url: str, uid: str, timeout: float = 10.0) -> dict:
+-    return _call(base_url, "POST", "/api/release", {"uid": uid}, timeout)
++    result = _call(base_url, "POST", "/api/release", {"uid": uid}, timeout)
++    return _require_dict(result, "release")
+ 
+ 
+-def open_vm(base_url: str, uid: str, timeout: float = 45.0) -> dict:
++def open_vm(base_url: str, uid: str, timeout: float = 45.0,
++            secret: Optional[str] = None) -> dict:
+     """Mint a console session without giving a browser the stable VM UID."""
+     from urllib.parse import quote
+-    return _call(base_url, "POST", f"/api/open/{quote(uid, safe='')}", timeout=timeout)
++    headers = {"X-Huitz-Secret": secret} if secret else None
++    result = _call(base_url, "POST", f"/api/open/{quote(uid, safe='')}",
++                   timeout=timeout, headers=headers)
++    return _require_dict(result, "open")
+ 
+ 
+ def poll_ticket(base_url: str, ticket: str, *, secret: Optional[str] = None,
+@@ -98,8 +418,9 @@ def poll_ticket(base_url: str, ticket: str, *, secret: Optional[str] = None,
+     """GET /api/redeem/<ticket>. The secret identifies the engine so its own
+     polling is not counted against the portal's per-IP rate limit."""
+     headers = {"X-Huitz-Secret": secret} if secret else None
+-    return _call(base_url, "GET", f"/api/redeem/{ticket}", timeout=timeout,
+-                 headers=headers)
++    result = _call(base_url, "GET", f"/api/redeem/{ticket}", timeout=timeout,
++                   headers=headers)
++    return _require_dict(result, "ticket")
+ 
+ 
+ def _admin_headers(admin_password: str) -> dict:
+@@ -167,6 +488,7 @@ def provision_pool(base_url: str, admin_password: str, slug: str, spec: dict,
+               if isinstance(p, dict)}
+     result = _call(base_url, "POST", "/api/admin/provision", body, timeout,
+                    headers=_admin_headers(admin_password))
++    result = _require_dict(result, "provision")
+     # Another engine call may create a same-named pool concurrently, and
+     # the portal deletes a config whose provision job was refused. Prefer a
+     # code this call did not see before the POST.
+@@ -204,9 +526,10 @@ def provision_more(base_url: str, admin_password: str, pool_code: str,
+     returns the job reply; callers poll ``pool_snapshot`` for progress. The
+     portal also records ``count`` as the pool's new ``vm_count``.
+     """
+-    return _call(base_url, "POST", "/api/admin/redeploy",
+-                 {"code": pool_code, "count": int(count)}, timeout,
+-                 headers=_admin_headers(admin_password))
++    result = _call(base_url, "POST", "/api/admin/redeploy",
++                   {"code": pool_code, "count": int(count)}, timeout,
++                   headers=_admin_headers(admin_password))
++    return _require_dict(result, "redeploy")
+ 
+ 
+ def delete_pool(base_url: str, admin_password: str, pool_code: str,
+@@ -314,9 +637,10 @@ def pause_pool(base_url: str, admin_password: str, pool_code: str, *,
+     result = _call(base_url, "POST",
+                    f"/api/admin/pools/{quote(pool_code, safe='')}/pause",
+                    body, timeout, headers=_admin_headers(admin_password))
+-    job_id = result.get("job_id") if isinstance(result, dict) else None
++    result = _require_dict(result, "pause")
++    job_id = result.get("job_id")
+     if not job_id:
+-        return result if isinstance(result, dict) else {}
++        return result
+     job = _wait_job(base_url, admin_password, str(job_id),
+                     timeout=timeout, wait_s=wait_s)
+     job["pool_code"] = pool_code
+@@ -339,9 +663,10 @@ def resume_pool(base_url: str, admin_password: str, pool_code: str, *,
+     result = _call(base_url, "POST",
+                    f"/api/admin/pools/{quote(pool_code, safe='')}/resume",
+                    body, timeout, headers=_admin_headers(admin_password))
+-    job_id = result.get("job_id") if isinstance(result, dict) else None
++    result = _require_dict(result, "resume")
++    job_id = result.get("job_id")
+     if not job_id:
+-        return result if isinstance(result, dict) else {}
++        return result
+     job = _wait_job(base_url, admin_password, str(job_id),
+                     timeout=timeout, wait_s=wait_s)
+     job["pool_code"] = pool_code
+@@ -361,6 +686,7 @@ def destroy_vms(base_url: str, admin_password: str, vmids,
+     result = _call(base_url, "POST", "/api/admin/destroy",
+                    {"mode": "specific", "vmids": ids}, timeout,
+                    headers=_admin_headers(admin_password))
++    result = _require_dict(result, "destroy")
+     job_id = result.get("job_id")
+     if not job_id:
+         return {"status": "done", "vmids": ids, "job_id": None}
+@@ -369,6 +695,7 @@ def destroy_vms(base_url: str, admin_password: str, vmids,
+     while True:
+         job = _call(base_url, "GET", f"/api/admin/job/{job_id}", timeout,
+                     headers=_admin_headers(admin_password))
++        job = _require_dict(job, "job")
+         if job.get("status") in ("done", "error"):
+             break
+         if time.monotonic() >= deadline:

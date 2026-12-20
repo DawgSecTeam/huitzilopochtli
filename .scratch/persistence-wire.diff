@@ -1,0 +1,296 @@
+diff --git a/engine/checkin.py b/engine/checkin.py
+index d223890..cb88b5b 100644
+--- a/engine/checkin.py
++++ b/engine/checkin.py
+@@ -251,10 +251,19 @@ def run_state_for(player, comp, now: float) -> "tuple[bool, str]":
+ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
+                     rubric: Optional[Rubric] = None,
+                     server_secret: bytes = b"", event_pool: Optional[list] = None,
+-                    next_checkin_s: int = 60) -> CheckinResponse:
++                    next_checkin_s: int = 60,
++                    remote_addr: Optional[str] = None) -> CheckinResponse:
+     """Fail-closed handler order (§14.2): protocol version, then signature, then
+     scenario checks, then seq; evaluation, SLA and the scheduler run in one
+     transaction so a retry is scored, not 409-rejected."""
++    # Verify, store, and evaluate the same canonical bundle.  In particular,
++    # NFC normalization must happen before lookup and evaluation rather than
++    # leaving the raw wire representation in the database.
++    try:
++        canonical_bytes = canon.canonicalize(dataclasses.asdict(bundle))
++        bundle = Bundle.from_dict(json.loads(canonical_bytes.decode("utf-8")))
++    except Exception as exc:
++        raise CheckinError(400, "malformed bundle") from exc
+     box = store.get_box(bundle.box_id)
+     if box is None:
+         raise CheckinError(403, "unknown box")
+@@ -275,7 +284,6 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
+             f"(engine expects major version {AGENT_VERSION.split('.')[0]})",
+         )
+ 
+-    canonical_bytes = canon.canonicalize(dataclasses.asdict(bundle))
+     public_key = base64.b64decode(box.public_key)
+     verified = verify_gate.verify(public_key, canonical_bytes, sig)
+     if verified is None:
+@@ -335,12 +343,26 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
+         try:
+             store.save_checkin(
+                 bundle.box_id, bundle.seq, received_at,
+-                json.dumps(dataclasses.asdict(bundle), default=str),
++                canonical_bytes.decode("utf-8"), sig=sig,
+             )
+         except sqlite3.IntegrityError:
+             fresh = store.get_box(bundle.box_id)
+             last = fresh.last_seq if fresh is not None else box.last_seq
+             raise CheckinError(409, "replay/stale seq", last_seq=last)
++        store.add_audit(
++            "system", "checkin", comp_id,
++            player.player_id if player is not None else None,
++            details_json=json.dumps({
++                "box_id": bundle.box_id,
++                "seq": bundle.seq,
++                "boot_id": bundle.boot_id,
++                "agent_version": bundle.agent_version,
++                "schema_version": bundle.schema_version,
++                "scenario_name": bundle.scenario_name,
++                "scenario_version": bundle.scenario_version,
++            }),
++            remote_addr=remote_addr,
++        )
+ 
+         # Competition-wide pause: acknowledge the check-in (seq already
+         # advanced, evidence saved) but evaluate nothing. No score/SLA write,
+diff --git a/engine/enrollment.py b/engine/enrollment.py
+index 2b9a1ea..7b3be0d 100644
+--- a/engine/enrollment.py
++++ b/engine/enrollment.py
+@@ -1,6 +1,9 @@
+ """POST /enroll handler logic. See architecture.md §9.6, §14.1."""
+ import base64
++import hashlib
++import json
+ import time
++from typing import Optional
+ 
+ from common import canon
+ from common.version import AGENT_VERSION
+@@ -33,11 +36,15 @@ class EnrollError(WireError):
+ 
+ 
+ def handle_enroll(store: Store, body: dict, sig: bytes,
+-                  next_checkin_s: int = DEFAULT_CHECKIN_INTERVAL_S) -> dict:
+-    """Verify the request is signed by the public_key it carries (proof of
+-    private-key possession), then atomically consume the token and create the
+-    box. Rejections carry an explicit status: bad/unknown token 400, bad
+-    signature 403, already consumed 409, expired 410."""
++                  next_checkin_s: int = DEFAULT_CHECKIN_INTERVAL_S,
++                  remote_addr: Optional[str] = None) -> dict:
++    """Verify the canonical request, then atomically consume its token, create
++    the box, and record the successful enrollment."""
++    try:
++        canonical_bytes = canon.canonicalize(body)
++        body = json.loads(canonical_bytes.decode("utf-8"))
++    except Exception as exc:
++        raise EnrollError(400, "malformed body: canonicalization failed") from exc
+     if not isinstance(body, dict):
+         raise EnrollError(400, "malformed body: expected a JSON object")
+     for key, expected_type in _REQUIRED_FIELDS.items():
+@@ -72,7 +79,6 @@ def handle_enroll(store: Store, body: dict, sig: bytes,
+     if token["expires_at"] < time.time():
+         raise EnrollError(410, "token expired")
+ 
+-    canonical_bytes = canon.canonicalize(body)
+     try:
+         signature_ok = verify_gate.verify(public_key, canonical_bytes, sig)
+     except Exception:
+@@ -82,25 +88,38 @@ def handle_enroll(store: Store, body: dict, sig: bytes,
+     if not signature_ok:
+         raise EnrollError(403, "bad signature")
+ 
+-    status = store.enroll_box_atomic(
+-        body["enrollment_token"],
+-        body["box_id"],
+-        body["public_key"],
+-        body["scenario_name"],
+-        body["scenario_version"],
+-    )
+-    if status == "unknown_token":
+-        raise EnrollError(400, "unknown token")
+-    if status == "scenario_mismatch":
+-        raise EnrollError(400, "scenario_name does not match the token's scenario")
+-    if status == "already_consumed":
+-        raise EnrollError(409, "token already consumed")
+-    if status == "duplicate_box":
+-        raise EnrollError(409, "box_id already enrolled")
+-    if status == "expired":
+-        raise EnrollError(410, "token expired")
+-    if status != "ok":
+-        raise EnrollError(400, f"enrollment failed: {status}")
++    with store.atomic():
++        status = store.enroll_box_atomic(
++            body["enrollment_token"],
++            body["box_id"],
++            body["public_key"],
++            body["scenario_name"],
++            body["scenario_version"],
++        )
++        if status == "unknown_token":
++            raise EnrollError(400, "unknown token")
++        if status == "scenario_mismatch":
++            raise EnrollError(400, "scenario_name does not match the token's scenario")
++        if status == "already_consumed":
++            raise EnrollError(409, "token already consumed")
++        if status == "duplicate_box":
++            raise EnrollError(409, "box_id already enrolled")
++        if status == "expired":
++            raise EnrollError(410, "token expired")
++        if status != "ok":
++            raise EnrollError(400, f"enrollment failed: {status}")
++        store.add_audit(
++            "system", "enroll",
++            details_json=json.dumps({
++                "box_id": body["box_id"],
++                "token_id_hash": hashlib.sha256(
++                    body["enrollment_token"].encode("utf-8")).hexdigest(),
++                "agent_version": body["agent_version"],
++                "scenario_name": body["scenario_name"],
++                "scenario_version": body["scenario_version"],
++            }),
++            remote_addr=remote_addr,
++        )
+ 
+     return {
+         "ok": True,
+diff --git a/engine/routes/api.py b/engine/routes/api.py
+index e097dcb..3179204 100644
+--- a/engine/routes/api.py
++++ b/engine/routes/api.py
+@@ -1,12 +1,14 @@
+ """Machine-to-machine JSON API routes (/join, /enroll, /checkin, admin API)."""
+ import dataclasses
+ import enum
++import hashlib
+ import json
+ import math
+ import secrets
+ import sys
+ import time
+ 
++from common import canon
+ from common.schema import Bundle
+ from engine import checkin, competition, enrollment, scenario as scenario_mod
+ from engine.checkin import CheckinError, handle_checkin
+@@ -26,6 +28,11 @@ def _jsonable(obj):
+     return obj
+ 
+ 
++def _canonical_object(body):
++    """Parse the exact NFC-normalized value used for verification and storage."""
++    return json.loads(canon.canonicalize(body).decode("utf-8"))
++
++
+ class ApiRoutesMixin:
+     """Wire-protocol and admin JSON API endpoints."""
+ 
+@@ -85,18 +92,28 @@ class ApiRoutesMixin:
+         if not isinstance(body, dict):
+             self._send_json(400, {"error": "malformed JSON body"})
+             return
++        try:
++            body = _canonical_object(body)
++        except (TypeError, ValueError, UnicodeError):
++            self._send_json(400, {"error": "malformed JSON body"})
++            return
+         sig = self._sig_header()
+         if self._box_header_mismatches(body.get("box_id")):
+             self._send_json(400, {"error": "X-HUITZILOPOCHTLI-Box does not match body box_id"})
+             return
+         status, payload = competition.handle_join(
+             self.store, body, sig, self.server_secret,
+-            next_checkin_s=self.next_checkin_s)
++            next_checkin_s=self.next_checkin_s,
++            remote_addr=self.client_address[0] if self.client_address else None)
+         if status == 200:
+-            self.store.add_audit("system", "box_join", details_json=json.dumps(
+-                {"box_id": body.get("box_id"), "player_id": payload.get("player_id")}),
+-                remote_addr=self.client_address[0] if self.client_address else None)
+             player = self.store.get_player_by_box(body.get("box_id", ""))
++            self.store.add_audit(
++                "system", "box_join",
++                competition_id=player.competition_id if player is not None else None,
++                player_id=player.player_id if player is not None else payload.get("player_id"),
++                details_json=json.dumps(
++                    {"box_id": body.get("box_id"), "player_id": payload.get("player_id")}),
++                remote_addr=self.client_address[0] if self.client_address else None)
+             self._notify_score(
+                 player.competition_id if player is not None else None,
+                 reason="join",
+@@ -117,13 +134,19 @@ class ApiRoutesMixin:
+         if not isinstance(body, dict):
+             self._send_json(400, {"error": "malformed JSON body"})
+             return
++        try:
++            body = _canonical_object(body)
++        except (TypeError, ValueError, UnicodeError):
++            self._send_json(400, {"error": "malformed JSON body"})
++            return
+         sig = self._sig_header()
+         if self._box_header_mismatches(body.get("box_id")):
+             self._send_json(400, {"error": "X-HUITZILOPOCHTLI-Box does not match body box_id"})
+             return
+         try:
+             result = enrollment.handle_enroll(
+-                self.store, body, sig, next_checkin_s=self.next_checkin_s)
++                self.store, body, sig, next_checkin_s=self.next_checkin_s,
++                remote_addr=self.client_address[0] if self.client_address else None)
+         except EnrollError as e:
+             self._send_json(e.status_code, {"error": e.message})
+             return
+@@ -136,6 +159,7 @@ class ApiRoutesMixin:
+             self._send_json(400, {"error": "malformed JSON body", "last_seq": None})
+             return
+         try:
++            body = _canonical_object(body)
+             bundle = Bundle.from_dict(body)
+         except Exception:
+             self._send_json(400, {"error": "malformed bundle", "last_seq": None})
+@@ -152,6 +176,7 @@ class ApiRoutesMixin:
+             response = handle_checkin(
+                 self.store, bundle, sig, None, self.server_secret, None,
+                 next_checkin_s=self.next_checkin_s,
++                remote_addr=self.client_address[0] if self.client_address else None,
+             )
+         except CheckinError as e:
+             self._send_json(
+@@ -180,6 +205,12 @@ class ApiRoutesMixin:
+         if not ok:
+             self._send_json(status, {"error": msg})
+             return
++        # Resolve the concrete actor as well as the coarse authorization result;
++        # audit records must identify the token, session user, or Basic user.
++        ok, actor, _session, _via_header = self._admin_actor()
++        if not ok:
++            self._send_json(403, {"error": "bad admin token or credentials"})
++            return
+         try:
+             body = self._read_json_body()
+             if not isinstance(body, dict):
+@@ -198,7 +229,18 @@ class ApiRoutesMixin:
+             self._send_json(400, {"error": "malformed body; expected {scenario_name, ttl_s?: number}"})
+             return
+         token = secrets.token_urlsafe(32)
+-        self.store.create_token(token, scenario_name, expires_at)
++        details = {
++            "scenario_name": scenario_name,
++            "ttl_s": ttl_s,
++            "expires_at": expires_at,
++            "token_id_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
++        }
++        with self.store.atomic():
++            self.store.create_token(token, scenario_name, expires_at)
++            self.store.add_audit(
++                actor or "admin", "token_issue", details_json=json.dumps(details),
++                remote_addr=self.client_address[0] if self.client_address else None,
++            )
+         self._send_json(
+             200, {"token": token, "scenario_name": scenario_name, "expires_at": expires_at}
+         )

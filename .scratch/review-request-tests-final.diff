@@ -1,0 +1,153 @@
+diff --git a/tests/integration/boxbuilder/test_engine_client.py b/tests/integration/boxbuilder/test_engine_client.py
+index 7a5fe1e..684e816 100644
+--- a/tests/integration/boxbuilder/test_engine_client.py
++++ b/tests/integration/boxbuilder/test_engine_client.py
+@@ -46,6 +46,7 @@ def engine_server(tmp_path):
+     env.update({
+         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
+         "HUITZILOPOCHTLI_PORT": str(port),
++        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
+         "HUITZILOPOCHTLI_DB_PATH": str(db),
+         "HUITZILOPOCHTLI_ADMIN_TOKEN": ADMIN_TOKEN,
+     })
+diff --git a/tests/integration/test_admin_audit_page.py b/tests/integration/test_admin_audit_page.py
+index 90a6a43..c122779 100644
+--- a/tests/integration/test_admin_audit_page.py
++++ b/tests/integration/test_admin_audit_page.py
+@@ -71,6 +71,7 @@ def _spawn_engine(tmp_path, port):
+     env.update({
+         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
+         "HUITZILOPOCHTLI_PORT": str(port),
++        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
+         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
+         "HUITZILOPOCHTLI_ADMIN_TOKEN": "audit-test-token",
+         "HUITZILOPOCHTLI_ADMIN_USER": "admin",
+diff --git a/tests/integration/test_admin_endpoints.py b/tests/integration/test_admin_endpoints.py
+index 5ccb97a..c2eed7e 100644
+--- a/tests/integration/test_admin_endpoints.py
++++ b/tests/integration/test_admin_endpoints.py
+@@ -72,6 +72,9 @@ def _spawn_engine(env_overrides: dict, port: int) -> subprocess.Popen:
+                    os.path.join(tempfile.gettempdir(),
+                                 f"huitz-test-noboxes-{os.getpid()}"))
+     env["HUITZILOPOCHTLI_PORT"] = str(port)
++    if "HUITZILOPOCHTLI_PUBLIC_URL" not in env:
++        scheme = "https" if env.get("HUITZILOPOCHTLI_TLS_CERT") else "http"
++        env["HUITZILOPOCHTLI_PUBLIC_URL"] = f"{scheme}://127.0.0.1:{port}"
+     proc = subprocess.Popen(
+         [sys.executable, "-m", "engine.server"],
+         cwd=REPO_ROOT,
+diff --git a/tests/integration/test_competition_admin_ui.py b/tests/integration/test_competition_admin_ui.py
+index 24320ef..d5dcfc4 100644
+--- a/tests/integration/test_competition_admin_ui.py
++++ b/tests/integration/test_competition_admin_ui.py
+@@ -74,6 +74,7 @@ def test_admin_login_page_start_and_csrf(tmp_path):
+     env.update({
+         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
+         "HUITZILOPOCHTLI_PORT": str(port),
++        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
+         "HUITZILOPOCHTLI_ADMIN_TOKEN": "token",
+         "HUITZILOPOCHTLI_ADMIN_PASSWORD": "pass",
+         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
+@@ -219,6 +220,7 @@ def test_reissue_shows_the_fresh_code_once_and_roster_never(tmp_path):
+     env.update({
+         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
+         "HUITZILOPOCHTLI_PORT": str(port),
++        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
+         "HUITZILOPOCHTLI_ADMIN_TOKEN": "token",
+         "HUITZILOPOCHTLI_ADMIN_PASSWORD": "pass",
+         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
+@@ -301,6 +303,7 @@ def test_picker_ignores_uploaded_records_without_a_box_folder(tmp_path):
+     env.update({
+         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
+         "HUITZILOPOCHTLI_PORT": str(port),
++        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
+         "HUITZILOPOCHTLI_ADMIN_TOKEN": "token",
+         "HUITZILOPOCHTLI_ADMIN_PASSWORD": "pass",
+         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
+diff --git a/tests/integration/test_competition_http.py b/tests/integration/test_competition_http.py
+index 29003cf..deadd53 100644
+--- a/tests/integration/test_competition_http.py
++++ b/tests/integration/test_competition_http.py
+@@ -297,6 +297,7 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
+         "HUITZILOPOCHTLI_WORKSHOP_URL": f"http://127.0.0.1:{workshop_port}",
+         "HUITZILOPOCHTLI_WORKSHOP_SECRET": "ws-secret",
+         "HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD": "portal-pw",
++        "HUITZILOPOCHTLI_CONSOLE_ALLOWED_ORIGINS": "https://console.example",
+         "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
+         "HUITZILOPOCHTLI_BOXES_DIR": str(tmp_path / "boxes"),
+         "HUITZILOPOCHTLI_AUTOWARM": "0",
+diff --git a/tests/integration/test_ranked_loopback.py b/tests/integration/test_ranked_loopback.py
+index 4f16ba0..fd8ca97 100644
+--- a/tests/integration/test_ranked_loopback.py
++++ b/tests/integration/test_ranked_loopback.py
+@@ -83,6 +83,7 @@ class _EngineProc:
+         env = dict(os.environ)
+         env["HUITZILOPOCHTLI_DB_PATH"] = self.db_path
+         env["HUITZILOPOCHTLI_PORT"] = str(self.port)
++        env["HUITZILOPOCHTLI_PUBLIC_URL"] = self.base_url
+         env["HUITZILOPOCHTLI_ADMIN_TOKEN"] = admin_token
+         env["PYTHONUNBUFFERED"] = "1"
+         if env_extra:
+diff --git a/tests/integration/test_ranked_protocol_errors.py b/tests/integration/test_ranked_protocol_errors.py
+index 5e93da1..23925e8 100644
+--- a/tests/integration/test_ranked_protocol_errors.py
++++ b/tests/integration/test_ranked_protocol_errors.py
+@@ -455,7 +455,7 @@ def test_checkin_deeply_nested_raw_is_400_not_500(engine, scenario,
+     status, parsed, _ = _post(engine, "/checkin", raw_json.encode(),
+                               headers={"X-HUITZILOPOCHTLI-Sig": "AAAA"})
+     assert status == 400, (status, parsed)
+-    assert "malformed bundle" in parsed["error"]
++    assert "malformed JSON body" in parsed["error"]
+ 
+ 
+ def test_enroll_deeply_nested_body_is_400_not_500(engine):
+diff --git a/tests/integration/test_scenario_version_guard.py b/tests/integration/test_scenario_version_guard.py
+index fc77879..b101526 100644
+--- a/tests/integration/test_scenario_version_guard.py
++++ b/tests/integration/test_scenario_version_guard.py
+@@ -67,6 +67,7 @@ def _spawn(tmp_path, boxes_root, port):
+     env.update({
+         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
+         "HUITZILOPOCHTLI_PORT": str(port),
++        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
+         "HUITZILOPOCHTLI_ADMIN_TOKEN": "token",
+         "HUITZILOPOCHTLI_ADMIN_PASSWORD": "pass",
+         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
+diff --git a/tests/integration/test_scheduled_end_http.py b/tests/integration/test_scheduled_end_http.py
+index 3e35d19..c09dc79 100644
+--- a/tests/integration/test_scheduled_end_http.py
++++ b/tests/integration/test_scheduled_end_http.py
+@@ -77,6 +77,7 @@ def _start_server(tmp_path):
+     env.update({
+         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
+         "HUITZILOPOCHTLI_PORT": str(port),
++        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
+         "HUITZILOPOCHTLI_ADMIN_TOKEN": "token",
+         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
+         "HUITZILOPOCHTLI_BOXES_DIR": str(tmp_path / "boxes"),
+diff --git a/tests/integration/test_tls_and_secret.py b/tests/integration/test_tls_and_secret.py
+index 4caca20..b0cdc39 100644
+--- a/tests/integration/test_tls_and_secret.py
++++ b/tests/integration/test_tls_and_secret.py
+@@ -71,6 +71,9 @@ def _spawn_engine(env_overrides: dict, port: int) -> subprocess.Popen:
+                    os.path.join(tempfile.gettempdir(),
+                                 f"huitz-test-noboxes-{os.getpid()}"))
+     env["HUITZILOPOCHTLI_PORT"] = str(port)
++    if "HUITZILOPOCHTLI_PUBLIC_URL" not in env:
++        scheme = "https" if env.get("HUITZILOPOCHTLI_TLS_CERT") else "http"
++        env["HUITZILOPOCHTLI_PUBLIC_URL"] = f"{scheme}://127.0.0.1:{port}"
+     proc = subprocess.Popen(
+         [sys.executable, "-m", "engine.server"],
+         cwd=REPO_ROOT,
+diff --git a/tests/integration/test_unavailable_mail_checks.py b/tests/integration/test_unavailable_mail_checks.py
+index 5e6e539..5133553 100644
+--- a/tests/integration/test_unavailable_mail_checks.py
++++ b/tests/integration/test_unavailable_mail_checks.py
+@@ -52,6 +52,7 @@ def engine(tmp_path):
+     env = dict(os.environ)
+     env["HUITZILOPOCHTLI_DB_PATH"] = db_path
+     env["HUITZILOPOCHTLI_PORT"] = str(port)
++    env["HUITZILOPOCHTLI_PUBLIC_URL"] = f"http://127.0.0.1:{port}"
+     env["HUITZILOPOCHTLI_ADMIN_TOKEN"] = ADMIN_TOKEN
+     env["HUITZILOPOCHTLI_TLS_CERT"] = ""
+     env["HUITZILOPOCHTLI_TLS_KEY"] = ""

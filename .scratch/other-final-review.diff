@@ -1,0 +1,97 @@
+diff --git a/common/matchers.py b/common/matchers.py
+index 4d36f70..26f229b 100644
+--- a/common/matchers.py
++++ b/common/matchers.py
+@@ -59,13 +59,57 @@ MATCHERS: dict[str, Callable[[dict, dict], tuple]] = {}
+ 
+ # stdlib re has no per-match timeout and holds the GIL while running, so the
+ # haystack is capped; pathological trusted patterns are an operator concern.
+-_REGEX_HAYSTACK_LIMIT = 1_000_000
++_REGEX_HAYSTACK_LIMIT = 8 * 1024
++
++
++def _reject_nested_quantifiers(pattern: str, compiled: "re.Pattern") -> None:
++    """Reject the exponential nested-repeat shapes that can stall stdlib ``re``.
++
++    Python versions without the parser internals retain the small-haystack bound;
++    supported versions inspect the parsed tree rather than attempting a match.
++    """
++    parser = getattr(re, "_parser", None)
++    if parser is None:
++        return
++    constants = getattr(re, "_constants", None)
++    repeats = {getattr(constants, name) for name in
++               ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")
++               if constants is not None and hasattr(constants, name)}
++
++    def walk(value, inside_repeat: bool = False) -> None:
++        # ``re._parser.parse`` returns a SubPattern on supported Python
++        # versions; it is a sequence-like object rather than a list/tuple.
++        data = getattr(value, "data", None)
++        if isinstance(data, list):
++            value = data
++        if isinstance(value, list):
++            for item in value:
++                walk(item, inside_repeat)
++            return
++        if not isinstance(value, tuple):
++            return
++        if len(value) == 2 and value[0] in repeats:
++            if inside_repeat:
++                raise re.error("nested quantifiers are not supported")
++            walk(value[1][2], True)
++            return
++        for item in value:
++            walk(item, inside_repeat)
++
++    walk(parser.parse(pattern, compiled.flags))
+ 
+ 
+ @functools.lru_cache(maxsize=512)
+ def _compile_pattern(pattern: str) -> "re.Pattern":
+     """Bounded cached compile of a regex pattern (patterns recur across check-ins)."""
+-    return re.compile(pattern)
++    compiled = re.compile(pattern)
++    _reject_nested_quantifiers(pattern, compiled)
++    return compiled
++
++
++def _regex_haystack_too_large(value: str) -> bool:
++    # A character count alone is not a byte bound for non-ASCII evidence.
++    return len(value.encode("utf-8", "surrogatepass")) > _REGEX_HAYSTACK_LIMIT
+ 
+ 
+ def _strict_eq(actual, expected) -> bool:
+@@ -338,7 +382,7 @@ def _regex(matcher: dict, raw: dict) -> tuple:
+     if actual is None:
+         return False, f"{field} is None; cannot match pattern {pattern!r}"
+     haystack = str(actual)
+-    if len(haystack) > _REGEX_HAYSTACK_LIMIT:
++    if _regex_haystack_too_large(haystack):
+         return False, f"{field} exceeds length limit {_REGEX_HAYSTACK_LIMIT}; not evaluated"
+     try:
+         compiled = _compile_pattern(pattern)
+@@ -538,7 +582,7 @@ def _data_regex(matcher: dict, raw: dict) -> tuple:
+     if actual is None:
+         return False, f"data.{field} is None; cannot match pattern {pattern!r}"
+     haystack = str(actual)
+-    if len(haystack) > _REGEX_HAYSTACK_LIMIT:
++    if _regex_haystack_too_large(haystack):
+         return False, f"data.{field} exceeds length limit {_REGEX_HAYSTACK_LIMIT}; not evaluated"
+     try:
+         compiled = _compile_pattern(pattern)
+diff --git a/engine/events.py b/engine/events.py
+index 519e010..cd4e9b9 100644
+--- a/engine/events.py
++++ b/engine/events.py
+@@ -74,8 +74,9 @@ class EventBus:
+         item = (event_type, data)
+         for sub in targets:
+             if (sub.competition_id is None
+-                    or competition_id is None
+                     or sub.competition_id == competition_id):
++                # Orphan events are global broadcasts, not members of any one
++                # competition; filtered subscribers must not receive them.
+                 sub.push(item)
+ 
+     def notify_score(self, competition_id: Optional[str] = None, **extra) -> None:

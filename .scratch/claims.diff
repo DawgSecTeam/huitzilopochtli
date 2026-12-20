@@ -1,0 +1,664 @@
+diff --git a/engine/claims.py b/engine/claims.py
+index a2bbcaf..a544d50 100644
+--- a/engine/claims.py
++++ b/engine/claims.py
+@@ -15,7 +15,7 @@ import re
+ import threading
+ import time
+ from typing import Optional
+-from urllib.parse import urlencode
++from urllib.parse import quote, urlencode
+ 
+ from engine import competition, scenario as scenario_mod, workshop
+ from engine.pools import (  # noqa: F401
+@@ -107,6 +107,11 @@ RETRY_MIN_INTERVAL = 15.0
+ MAX_RETRY_BACKOFF = 300.0
+ CODE_TTL_S = 1800
+ CODE_REFRESH_MARGIN = 600.0
++# Recovery credentials are deliberately shorter-lived than the browser session.
++# The window keeps the existing 40-hex-character, stateless credential format:
++# both the dashboard and the recovery form derive the same code until the next
++# window, then the old code stops verifying.
++SEAT_RECOVERY_WINDOW_S = 24 * 60 * 60
+ 
+ 
+ def player_csrf(server_secret: bytes, player_id: str) -> str:
+@@ -115,12 +120,39 @@ def player_csrf(server_secret: bytes, player_id: str) -> str:
+ 
+ 
+ def check_csrf(server_secret: bytes, player_id: str, token) -> bool:
+-    return bool(token) and hmac.compare_digest(
+-        player_csrf(server_secret, player_id), str(token))
++    """Compare a submitted CSRF token without leaking form-decoding errors.
++
++    ``str`` is used deliberately: JSON form values can be arrays or numbers,
++    while Unicode strings may contain a lone surrogate.  Both are converted to
++    bytes with ``surrogatepass`` so ``hmac.compare_digest`` never receives an
++    unsupported string pair or raises a UTF-8 ``UnicodeEncodeError``.  Malformed
++    values simply fail verification, just as an ordinary wrong token does.
++    """
++    try:
++        if not token:
++            return False
++        supplied = str(token).encode("utf-8", "surrogatepass")
++        expected = player_csrf(server_secret, player_id).encode(
++            "utf-8", "surrogatepass")
++        return hmac.compare_digest(expected, supplied)
++    except Exception:
++        return False
+ 
+ 
+-def seat_recovery_code(server_secret: bytes, player_id: str) -> str:
+-    return hmac.new(server_secret, b"huitz-recover:" + player_id.encode(),
++def seat_recovery_code(server_secret: bytes, player_id: str,
++                       now: Optional[float] = None) -> str:
++    """Return the current time-windowed seat recovery credential.
++
++    A recovery code must not be a permanent bearer credential for the seat.
++    Including the UTC-day window in the HMAC makes the code expire at the next
++    window boundary without requiring a schema change or a second verification
++    call site.  ``now`` is injectable for deterministic lifecycle tests.
++    """
++    now = time.time() if now is None else now
++    window = int(now // SEAT_RECOVERY_WINDOW_S)
++    message = (b"huitz-recover:" + player_id.encode("utf-8") + b":" +
++               str(window).encode("ascii"))
++    return hmac.new(server_secret, message,
+                     hashlib.sha256).hexdigest()[:40]
+ 
+ 
+@@ -468,9 +500,22 @@ def _poll_locked(store: Store, player: PlayerRecord, *, now: Optional[float] = N
+                                       secret=secret or None)
+     except workshop.WorkshopError as exc:
+         _record_error(store, player, exc, slot=slot)
++        if getattr(exc, "status", None) in (404, 410):
++            # The portal no longer knows this ticket (for example after a
++            # portal restart or VM retirement).  Leave the seat claimable so
++            # the sweeper can mint a replacement instead of polling forever.
++            _set_claim_state(store, comp, player, slot, claim_ticket=None)
+         return store.get_player(player.player_id)
+     status = result.get("status")
+-    if status == "ready" and (result.get("open_url") or result.get("url")):
++    if status == "ready" and (result.get("uid")
++                              or result.get("open_url") or result.get("url")):
++        if result.get("uid") and not (result.get("open_url") or result.get("url")):
++            # Redeem responses may contain only the stable VM uid.  The portal
++            # exposes that same uid at /r/<uid>; deriving it here avoids
++            # stranding an otherwise ready ticket forever.
++            result = dict(result)
++            result["open_url"] = (f"{base.rstrip('/')}/r/"
++                                  f"{quote(str(result['uid']), safe='')}")
+         _apply_ready(store, player, result, comp=comp, slot=slot)
+     elif status in ("error", "expired"):
+         _record_error(store, player, result.get("detail")
+diff --git a/engine/competition.py b/engine/competition.py
+index ff9d592..90b1831 100644
+--- a/engine/competition.py
++++ b/engine/competition.py
+@@ -23,7 +23,9 @@ from engine.store import (CompetitionRecord, JoinCodeCollision, PlayerRecord,
+                           Store, normalize_name)
+ 
+ _CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+-_CODE_LEN = 4
++# Six characters keep a full online sweep comfortably outside one 30-minute
++# code lifetime (and make the old ~19.8-bit space unnecessary).
++_CODE_LEN = 6
+ _NAME_MAX = 40
+ _MEMBER_MAX = 60
+ _SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+@@ -55,6 +57,10 @@ def validate_display_name(name) -> Optional[str]:
+         return f"Name must be at most {_NAME_MAX} characters."
+     if any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in cleaned):
+         return "Name contains control characters."
++    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in cleaned):
++        # JSON form decoding can produce lone surrogates.  Reject them before
++        # SQLite or UTF-8 rendering ever sees the value.
++        return "Name contains lone surrogates."
+     return None
+ 
+ 
+@@ -80,6 +86,10 @@ def validate_member_handle(raw) -> Optional[str]:
+         return None
+     if any(ord(ch) < 32 and ch not in (" ", "\t") or 0x7F <= ord(ch) <= 0x9F for ch in raw):
+         return None
++    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw):
++        # Reject lone JSON surrogates before SQLite or an HTML response tries
++        # to encode the handle as strict UTF-8.
++        return None
+     cleaned = _WS_RE.sub(" ", raw.strip())
+     if not cleaned or len(cleaned) > _MEMBER_MAX:
+         return None
+@@ -591,20 +601,38 @@ def schedule_end(store: Store, comp: CompetitionRecord,
+                  when: Optional[float], *, now: Optional[float] = None) -> CompetitionRecord:
+     """Set (``when`` as an epoch) or clear (``None``) the competition's scheduled
+     end: metadata only. When the time arrives the sweeper ends the competition
+-    exactly as an admin End would."""
++    exactly as an admin End would.
++
++    The expected status and previous schedule are checked in the same write as
++    the update.  A concurrent End, or a second Schedule End request, therefore
++    wins rather than leaving a stale schedule behind the competition's status.
++    """
+     now = time.time() if now is None else now
+-    if comp.status not in ("draft", "live"):
+-        raise ScheduleRefused(
+-            f"only a draft or live competition can schedule its end; "
+-            f"this one is {comp.status}")
+     if when is not None:
+         when = float(when)
+         if when <= now:
+             raise ScheduleRefused("that time is in the past; pick a future moment")
+         if when > now + MAX_SCHEDULE_HORIZON_S:
+             raise ScheduleRefused("that time is too far out (30 days at most)")
+-    store.update_competition(comp.id, scheduled_end_at=when)
+-    return store.get_competition(comp.id)
++    with store.atomic():
++        fresh = store.get_competition(comp.id)
++        if fresh is None or fresh.status not in ("draft", "live"):
++            status = fresh.status if fresh is not None else "missing"
++            raise ScheduleRefused(
++                f"only a draft or live competition can schedule its end; "
++                f"this one is {status}")
++        if paused(fresh):
++            raise ScheduleRefused(
++                "This competition is paused; resume it before setting a scheduled end.")
++        changed = store.update_competition(
++            comp.id, scheduled_end_at=when,
++            expected_statuses=("draft", "live"),
++            expected_scheduled_end_at=comp.scheduled_end_at)
++        if not changed:
++            raise ScheduleRefused(
++                "The competition changed while the scheduled end was being saved; "
++                "reload and try again.")
++        return store.get_competition(comp.id)
+ 
+ 
+ def sweep_scheduled_ends(store: Store, *, now: Optional[float] = None,
+@@ -836,6 +864,14 @@ def create_player_with_code(store: Store, comp: CompetitionRecord,
+         count = store.count_players(fresh_comp.id)
+         if fresh_comp.max_players and count >= fresh_comp.max_players:
+             return None, None, "This competition is full."
++        # The public route's occupancy check is only a precheck.  Keep the
++        # find-and-create inside this transaction so two live competitions cannot
++        # both seat the same normalized name when their requests race.
++        existing = store.find_active_player_by_name(norm)
++        if existing is not None:
++            if existing.competition_id == fresh_comp.id:
++                return None, None, "That name is already taken in this competition."
++            return None, None, "That name is already in use in another live competition."
+         for _ in range(5):
+             code = generate_join_code()
+             try:
+diff --git a/engine/leaderboard.py b/engine/leaderboard.py
+index 51b257e..65f4800 100644
+--- a/engine/leaderboard.py
++++ b/engine/leaderboard.py
+@@ -9,16 +9,24 @@ from engine.store import Store
+ 
+ def get_leaderboard(store: Store, scenario_name: str) -> list:
+     rows = store.get_scores(scenario_name)
+-    return [
+-        {
+-            "rank": idx + 1,
++    result = []
++    previous_total = None
++    previous_rank = 0
++    for position, row in enumerate(rows, start=1):
++        # Match the competition scoreboard: equal totals share the standard
++        # competition rank (1, 2, 2, 4), rather than exposing row order as
++        # though it were a sporting tiebreak.
++        if row.total != previous_total:
++            previous_rank = position
++            previous_total = row.total
++        result.append({
++            "rank": previous_rank,
+             "box_id": row.box_id,
+             "scenario_name": row.scenario_name,
+             "total": row.total,
+             "updated_at": row.updated_at,
+-        }
+-        for idx, row in enumerate(rows)
+-    ]
++        })
++    return result
+ 
+ 
+ def competitions_for_scenario(store: Store, scenario_name: str) -> list:
+diff --git a/engine/routes/admin.py b/engine/routes/admin.py
+index 12acb2c..65f7d54 100644
+--- a/engine/routes/admin.py
++++ b/engine/routes/admin.py
+@@ -505,7 +505,15 @@ class AdminRoutesMixin:
+             raw = str(form.get("ends_at", "")).strip()
+             if not raw:
+                 was = comp.scheduled_end_at
+-                self.store.update_competition(comp.id, scheduled_end_at=None)
++                try:
++                    competition.schedule_end(self.store, comp, None)
++                except competition.ScheduleRefused as exc:
++                    if session is None:
++                        self._send_json(409, {"error": str(exc)})
++                    else:
++                        self._render_admin_competition(session, comp.id,
++                                                       error=str(exc))
++                    return
+                 self.store.add_audit(
+                     actor, "competition_schedule_end_cleared", comp.id,
+                     details_json=json.dumps({"scheduled_end_at": was}),
+@@ -918,13 +926,22 @@ class AdminRoutesMixin:
+                 self._redirect(f"/admin/competitions/{comp.id}")
+             return
+         if action == "end":
+-            admin_operations.end_competition(self.store, comp.id, actor, remote_addr)
+-            pool = claims.cleanup_pool(self.store, self.store.get_competition(comp.id))
+-            if pool["destroy_pending"]:
+-                self.store.add_audit("system", "competition_pool_cleanup_pending", comp.id)
++            changed = admin_operations.end_competition(
++                self.store, comp.id, actor, remote_addr)
++            if changed:
++                pool = claims.cleanup_pool(
++                    self.store, self.store.get_competition(comp.id))
++                if pool["destroy_pending"]:
++                    self.store.add_audit(
++                        "system", "competition_pool_cleanup_pending", comp.id)
++                cleanup_pending = pool["destroy_pending"]
++            else:
++                # The store transition already ended this competition.  Repeating
++                # End must not duplicate cleanup or its audit trail.
++                cleanup_pending = False
+             if session is None:
+                 self._send_json(200, {
+-                    "ok": True, "action": action, "cleanup_pending": pool["destroy_pending"],
++                    "ok": True, "action": action, "cleanup_pending": cleanup_pending,
+                     "competition": competition.public_competition_payload(
+                         self.store, self.store.get_competition(comp.id)),
+                 })
+@@ -992,6 +1009,7 @@ class AdminRoutesMixin:
+         if not ok:
+             self._send_json(403, {"error": "admin authentication required"})
+             return
++        remote_addr = self.client_address[0] if self.client_address else None
+         try:
+             form = self._read_form()
+         except Exception:
+@@ -1018,7 +1036,8 @@ class AdminRoutesMixin:
+                 self._send_json(409, {"error": "this seat is no longer active"})
+                 return
+             code = claims.seat_recovery_code(self.server_secret, player_id)
+-            self.store.add_audit(actor, "player_recovery_code", comp.id, player_id)
++            self.store.add_audit(actor, "player_recovery_code", comp.id, player_id,
++                                 remote_addr=remote_addr)
+             if session is None:
+                 self._send_json(200, {"recovery_code": code})
+             else:
+@@ -1028,48 +1047,74 @@ class AdminRoutesMixin:
+                 self._redirect(f"/admin/competitions/{comp.id}/teams")
+             return
+         if action == "reissue":
+-            if player.status not in ("invited", "running") or not has_unbound_slot:
+-                self._send_json(409, {"error": "reissue is only for players without a bound box"})
+-                return
+-            if not has_any_bound:
+-                self.store.update_player(
+-                    player.player_id, status="invited", box_id=None)
+-            try:
+-                code = claims.mint_join_code(self.store, player,
+-                                             self.server_secret,
+-                                             time.time() + 1800)
+-            except RuntimeError as exc:
+-                self._send_html(500, web.error_page(
+-                    500, "Could not reissue a code", str(exc),
+-                    f"/admin/competitions/{comp.id}" if comp else "/admin",
+-                    admin=True))
+-                return
+-            base, secret = claims.config()
+-            if comp and base and secret:
+-                uids = []
+-                if slots:
+-                    uids = [s.claim_uid for s in slots if s.claim_uid and not s.box_id]
+-                elif player.claim_uid:
+-                    uids = [player.claim_uid]
+-                for uid in uids:
++            # Serialize mint + prebind for a seat and revalidate its state in the
++            # same transaction.  Two stale Reissue requests must not leave the
++            # database with one code while the portal has another.
++            with claims._player_lock(player.player_id):
++                with self.store.atomic():
++                    player = self.store.get_player(player_id)
++                    if player is None:
++                        self._send_html(404, web.error_page(
++                            404, "Player not found",
++                            "They may have been removed from the competition.",
++                            "/admin", admin=True))
++                        return
++                    comp = self.store.get_competition(player.competition_id)
++                    slots = self.store.list_run_slots(player.player_id)
++                    has_any_bound = bool(
++                        player.box_id or any(s.box_id for s in slots))
++                    has_unbound_slot = (
++                        any(not s.box_id and not s.box_released_at
++                            for s in slots)
++                        if slots else
++                        (player.status == "invited" and not player.box_id))
++                    if (player.status not in ("invited", "running")
++                            or not has_unbound_slot):
++                        self._send_json(
++                            409, {"error": "reissue is only for players without a bound box"})
++                        return
++                    if not has_any_bound:
++                        self.store.update_player(
++                            player.player_id, status="invited", box_id=None)
+                     try:
+-                        workshop.push_prebind(
+-                            base, uid, code, secret=secret,
+-                            back_url=claims._back_url(comp, self._public_base()))
+-                    except workshop.WorkshopError:
+-                        pass
+-            self.store.add_audit(actor, "player_reissue", comp.id if comp else None,
+-                                 player.player_id, json.dumps({"code": code}))
+-            if session is None:
+-                self._send_json(200, {"ok": True, "player_id": player.player_id,
+-                                      "join_code": code})
++                        code = claims.mint_join_code(
++                            self.store, player, self.server_secret,
++                            time.time() + 1800)
++                    except RuntimeError as exc:
++                        self._send_html(500, web.error_page(
++                            500, "Could not reissue a code", str(exc),
++                            f"/admin/competitions/{comp.id}" if comp else "/admin",
++                            admin=True))
++                        return
++                    self.store.add_audit(
++                        actor, "player_reissue", comp.id if comp else None,
++                        player.player_id, json.dumps({"code": code}),
++                        remote_addr=remote_addr)
++                base, secret = claims.config()
++                if comp and base and secret:
++                    uids = []
++                    if slots:
++                        uids = [s.claim_uid for s in slots
++                                if s.claim_uid and not s.box_id]
++                    elif player.claim_uid:
++                        uids = [player.claim_uid]
++                    for uid in uids:
++                        try:
++                            workshop.push_prebind(
++                                base, uid, code, secret=secret,
++                                back_url=claims._back_url(comp, self._public_base()))
++                        except workshop.WorkshopError:
++                            pass
++                if session is None:
++                    self._send_json(200, {"ok": True, "player_id": player.player_id,
++                                          "join_code": code})
++                    return
++                if self.flash_store is not None and comp:
++                    self.flash_store.put(
++                        session.session_hash, comp.id,
++                        f"Reissued code for {player.display_name}: {code}")
++                self._redirect(f"/admin/competitions/{comp.id}" if comp else "/admin")
+                 return
+-            if self.flash_store is not None and comp:
+-                self.flash_store.put(session.session_hash, comp.id,
+-                                     f"Reissued code for "
+-                                     f"{player.display_name}: {code}")
+-            self._redirect(f"/admin/competitions/{comp.id}" if comp else "/admin")
+-            return
+         if action == "retry-claim":
+             if player.status not in ("invited", "running") or not has_unbound_slot:
+                 self._send_json(409, {"error": "only an unbound slot can claim a VM"})
+@@ -1091,7 +1136,8 @@ class AdminRoutesMixin:
+                                  comp.id if comp else None, player.player_id,
+                                  details_json=json.dumps(
+                                      {"ok": bool(result.get("ok")),
+-                                      "error": result.get("error")}))
++                                      "error": result.get("error")}),
++                                 remote_addr=remote_addr)
+             if session is None:
+                 self._send_json(200 if result.get("ok") else 502, result)
+                 return
+@@ -1104,7 +1150,11 @@ class AdminRoutesMixin:
+                                                "keep -- this seat has no box "
+                                                "yet; remove it instead"})
+                 return
+-            self.store.set_player_status(player.player_id, "disqualified")
++            if not self.store.set_player_status(
++                    player.player_id, "disqualified", expected=player.status):
++                self._send_json(409, {"error": "player status changed; reload and try again"})
++                return
++
+         elif action == "reinstate":
+             if player.status != "disqualified":
+                 self._send_json(409, {"error": "only a disqualified player "
+@@ -1118,7 +1168,11 @@ class AdminRoutesMixin:
+                 prior = "running"
+             else:
+                 prior = "invited"
+-            self.store.set_player_status(player.player_id, prior)
++            if not self.store.set_player_status(
++                    player.player_id, prior, expected="disqualified"):
++                self._send_json(409, {"error": "player status changed; reload and try again"})
++                return
++
+         elif action == "remove":
+             with claims.portal_operation(player.competition_id) as allowed:
+                 with claims._player_lock(player.player_id):
+@@ -1146,7 +1200,8 @@ class AdminRoutesMixin:
+                              comp.id if comp else None, player.player_id,
+                              details_json=json.dumps({
+                                  "released_vm": released,
+-                                 "keeps_playing": action == "disqualify"}))
++                                 "keeps_playing": action == "disqualify"}),
++                             remote_addr=remote_addr)
+         if session is None:
+             self._send_json(200, {"ok": True, "action": action})
+             return
+diff --git a/engine/routes/public.py b/engine/routes/public.py
+index d7ac8cd..4f8ba55 100644
+--- a/engine/routes/public.py
++++ b/engine/routes/public.py
+@@ -11,6 +11,36 @@ from urllib.parse import parse_qs, urlsplit
+ from engine import claims, competition, web, workshop
+ 
+ 
++def _verify_seat_recovery_code(server_secret: bytes, player_id: str,
++                               credential: bytes, now: float) -> bool:
++    """Verify against one explicit UTC-day window, including its boundary."""
++    expected = claims.seat_recovery_code(server_secret, player_id, now=now)
++    return hmac.compare_digest(expected.encode("ascii"), credential)
++
++
++def _form_text(form: dict, key: str) -> str:
++    """Return a form value only when it is safe for SQLite and UTF-8 HTML."""
++    try:
++        value = str(form.get(key, ""))
++        value.encode("utf-8")
++        return value
++    except Exception:
++        # JSON decoders can produce lone UTF-16 surrogates.  Treat them like
++        # malformed form input rather than letting a later bind or render drop
++        # the connection with UnicodeEncodeError.
++        return ""
++
++
++def _check_claims_csrf(server_secret: bytes, player_id: str, token) -> bool:
++    """Coerce array-like tokens and turn decoding/comparison errors into a miss."""
++    if not token:
++        return False
++    try:
++        return claims.check_csrf(server_secret, player_id, str(token))
++    except Exception:
++        return False
++
++
+ class PublicRoutesMixin:
+     """Public player-facing routes (join, recover, claim status, team, leave)."""
+ 
+@@ -205,12 +235,13 @@ class PublicRoutesMixin:
+                 or (end is not None and now >= access_end)):
+             self._send_html(410, web.error_page(410, "VM unavailable", "", back))
+             return
+-        base, _secret = claims.config()
++        base, secret = claims.config()
+         if not base:
+             self._send_html(503, web.error_page(503, "Workshop unavailable", "", back))
+             return
+         try:
+-            result = workshop.open_vm(base, target.claim_uid) if target.claim_uid else {}
++            result = workshop.open_vm(
++                base, target.claim_uid, secret=secret) if target.claim_uid else {}
+         except workshop.WorkshopError as exc:
+             # Older Workshop releases supplied a short-lived console URL directly.
+             if getattr(exc, "status", None) != 405:
+@@ -231,13 +262,7 @@ class PublicRoutesMixin:
+                 or (self._verified_player_id() != player_id and not is_admin)):
+             self._send_html(410, web.error_page(410, "VM unavailable", "", back))
+             return
+-        try:
+-            parsed = urlsplit(url) if isinstance(url, str) else None
+-            valid = (parsed is not None and parsed.scheme in ("https", "http")
+-                     and parsed.hostname and not any(ord(ch) < 32 for ch in url))
+-        except ValueError:
+-            valid = False
+-        if not valid:
++        if not workshop.valid_console_url(base, url):
+             self._send_html(502, web.error_page(502, "Could not open the VM", "", back))
+             return
+         self._redirect(url)
+@@ -255,13 +280,13 @@ class PublicRoutesMixin:
+         except Exception:
+             self._send_json(400, {"error": "malformed form"})
+             return
+-        if not claims.check_csrf(self.server_secret, player_id, form.get("csrf")):
++        if not _check_claims_csrf(self.server_secret, player_id, form.get("csrf")):
+             self._send_json(403, {"error": "invalid csrf token"})
+             return
+         comp = self.store.get_competition(player.competition_id)
+         back = claims._back_url(comp, self._public_base()) if comp else ""
+         slot = None
+-        wanted = str(form.get("scenario", "") or "")
++        wanted = _form_text(form, "scenario")
+         if wanted and comp is not None:
+             slot = self.store.get_run_slot(player_id, wanted)
+             if slot is None:
+@@ -316,7 +341,7 @@ class PublicRoutesMixin:
+                 return
+             self._send_html(409, web.join_form_page(comp, blocked_comp=current))
+             return
+-        name = str(form.get("name", ""))
++        name = _form_text(form, "name")
+         # The cookie is the primary identity, but a cleared cookie must not
+         # turn one person into two competitors: while a name is live in an
+         # active run it cannot be reused elsewhere.
+@@ -349,7 +374,11 @@ class PublicRoutesMixin:
+         player, _code, error = competition.create_player_with_code(
+             self.store, comp, name, self.server_secret)
+         if error:
+-            self._send_html(400, web.join_form_page(comp, error, submitted_name=name))
++            status = (409 if error ==
++                      "That name is already in use in another live competition."
++                      else 400)
++            self._send_html(status, web.join_form_page(
++                comp, error, submitted_name=name))
+             return
+         self.store.add_audit("player", "join_reserved", comp.id, player.player_id,
+                              details_json=json.dumps({"name": player.display_name}),
+@@ -389,8 +418,8 @@ class PublicRoutesMixin:
+             form = self._read_form()
+         except Exception:
+             form = {}
+-        name = str(form.get("name", ""))
+-        credential = str(form.get("recovery_code", "")).strip().lower().encode("utf-8")
++        name = _form_text(form, "name")
++        credential = _form_text(form, "recovery_code").strip().lower().encode("utf-8")
+         cookie = None
+         with self.store.atomic():
+             seated, current = self._current_player()
+@@ -398,8 +427,9 @@ class PublicRoutesMixin:
+                     and competition.validate_display_name(name) is None):
+                 other = self.store.find_active_player_by_name(competition.normalize_name(name))
+                 if other is not None and other.competition_id == comp.id:
+-                    expected = claims.seat_recovery_code(self.server_secret, other.player_id)
+-                    if hmac.compare_digest(expected.encode(), credential):
++                    if _verify_seat_recovery_code(
++                            self.server_secret, other.player_id, credential,
++                            time.time()):
+                         self.store.revoke_captain_sessions(other.player_id)
+                         cookie = self._player_cookie_header(other.player_id)
+                         self.store.add_audit(
+@@ -426,7 +456,8 @@ class PublicRoutesMixin:
+         recovery_code = ""
+         if (session == (player.player_id, None)
+                 and os.environ.get("HUITZILOPOCHTLI_DISABLE_NAME_RECOVERY") != "1"):
+-            recovery_code = claims.seat_recovery_code(self.server_secret, player.player_id)
++            recovery_code = claims.seat_recovery_code(
++                self.server_secret, player.player_id, now=time.time())
+         return {"team_members": self.store.list_team_members(player.player_id),
+                 "team_url": url, "recovery_code": recovery_code}
+ 
+@@ -537,13 +568,13 @@ class PublicRoutesMixin:
+         except Exception:
+             form = {}
+         csrf = claims.player_csrf(self.server_secret, player.player_id)
+-        if not claims.check_csrf(self.server_secret, player.player_id,
+-                                 form.get("csrf")):
++        if not _check_claims_csrf(self.server_secret, player.player_id,
++                                  form.get("csrf")):
+             self._send_html(403, web.error_page(
+                 403, "Invalid CSRF token",
+                 "Go back, reload the page, and try again.", "/"))
+             return
+-        raw_name = str(form.get("name", ""))
++        raw_name = _form_text(form, "name")
+         handle = competition.validate_member_handle(raw_name)
+         if handle is None:
+             self._send_html(400, web.team_join_page(
+@@ -596,23 +627,34 @@ class PublicRoutesMixin:
+                 or not competition.is_active_player(player, current)):
+             self._redirect("/")
+             return
++        session = self._player_session()
++        if session != (player.player_id, None):
++            # Member sessions have handle_norm populated. Only a captain
++            # session may rotate the shared link or change team membership.
++            self._send_html(403, web.error_page(
++                403, "Captain access required",
++                "Only the team captain can manage the team link and members.",
++                f"/c/{comp.slug}/me"))
++            return
+         try:
+             form = self._read_form()
+         except Exception:
+             form = {}
+-        if not claims.check_csrf(self.server_secret, player.player_id,
+-                                 form.get("csrf")):
++        if not _check_claims_csrf(self.server_secret, player.player_id,
++                                  form.get("csrf")):
+             self._send_html(403, web.error_page(
+                 403, "Invalid CSRF token",
+                 "Go back, reload the page, and try again.",
+                 f"/c/{comp.slug}/me"))
+             return
+         action = form.get("action")
+-        handle = competition.validate_member_handle(str(form.get("handle", "")))
++        handle = competition.validate_member_handle(_form_text(form, "handle"))
+         with self.store.atomic():
+             fresh, current = self._current_player()
++            session = self._player_session()
+             if (fresh is None or fresh.player_id != player.player_id
+-                    or not competition.is_active_player(fresh, current)):
++                    or not competition.is_active_player(fresh, current)
++                    or session != (fresh.player_id, None)):
+                 changed = False
+             elif action == "rotate":
+                 changed = competition.rotate_team_token(self.store, fresh, self.server_secret)
+@@ -651,8 +693,8 @@ class PublicRoutesMixin:
+             form = self._read_form()
+         except Exception:
+             form = {}
+-        if not claims.check_csrf(self.server_secret, player.player_id,
+-                                 form.get("csrf")):
++        if not _check_claims_csrf(self.server_secret, player.player_id,
++                                  form.get("csrf")):
+             self._send_html(403, web.error_page(
+                 403, "Invalid CSRF token",
+                 "Go back, reload the page, and try again.", "/"))

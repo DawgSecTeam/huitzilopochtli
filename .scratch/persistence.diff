@@ -1,0 +1,650 @@
+diff --git a/engine/checkin.py b/engine/checkin.py
+index d223890..cb88b5b 100644
+--- a/engine/checkin.py
++++ b/engine/checkin.py
+@@ -251,10 +251,19 @@ def run_state_for(player, comp, now: float) -> "tuple[bool, str]":
+ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
+                     rubric: Optional[Rubric] = None,
+                     server_secret: bytes = b"", event_pool: Optional[list] = None,
+-                    next_checkin_s: int = 60) -> CheckinResponse:
++                    next_checkin_s: int = 60,
++                    remote_addr: Optional[str] = None) -> CheckinResponse:
+     """Fail-closed handler order (§14.2): protocol version, then signature, then
+     scenario checks, then seq; evaluation, SLA and the scheduler run in one
+     transaction so a retry is scored, not 409-rejected."""
++    # Verify, store, and evaluate the same canonical bundle.  In particular,
++    # NFC normalization must happen before lookup and evaluation rather than
++    # leaving the raw wire representation in the database.
++    try:
++        canonical_bytes = canon.canonicalize(dataclasses.asdict(bundle))
++        bundle = Bundle.from_dict(json.loads(canonical_bytes.decode("utf-8")))
++    except Exception as exc:
++        raise CheckinError(400, "malformed bundle") from exc
+     box = store.get_box(bundle.box_id)
+     if box is None:
+         raise CheckinError(403, "unknown box")
+@@ -275,7 +284,6 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
+             f"(engine expects major version {AGENT_VERSION.split('.')[0]})",
+         )
+ 
+-    canonical_bytes = canon.canonicalize(dataclasses.asdict(bundle))
+     public_key = base64.b64decode(box.public_key)
+     verified = verify_gate.verify(public_key, canonical_bytes, sig)
+     if verified is None:
+@@ -335,12 +343,26 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
+         try:
+             store.save_checkin(
+                 bundle.box_id, bundle.seq, received_at,
+-                json.dumps(dataclasses.asdict(bundle), default=str),
++                canonical_bytes.decode("utf-8"), sig=sig,
+             )
+         except sqlite3.IntegrityError:
+             fresh = store.get_box(bundle.box_id)
+             last = fresh.last_seq if fresh is not None else box.last_seq
+             raise CheckinError(409, "replay/stale seq", last_seq=last)
++        store.add_audit(
++            "system", "checkin", comp_id,
++            player.player_id if player is not None else None,
++            details_json=json.dumps({
++                "box_id": bundle.box_id,
++                "seq": bundle.seq,
++                "boot_id": bundle.boot_id,
++                "agent_version": bundle.agent_version,
++                "schema_version": bundle.schema_version,
++                "scenario_name": bundle.scenario_name,
++                "scenario_version": bundle.scenario_version,
++            }),
++            remote_addr=remote_addr,
++        )
+ 
+         # Competition-wide pause: acknowledge the check-in (seq already
+         # advanced, evidence saved) but evaluate nothing. No score/SLA write,
+diff --git a/engine/enrollment.py b/engine/enrollment.py
+index 2b9a1ea..7b3be0d 100644
+--- a/engine/enrollment.py
++++ b/engine/enrollment.py
+@@ -1,6 +1,9 @@
+ """POST /enroll handler logic. See architecture.md §9.6, §14.1."""
+ import base64
++import hashlib
++import json
+ import time
++from typing import Optional
+ 
+ from common import canon
+ from common.version import AGENT_VERSION
+@@ -33,11 +36,15 @@ class EnrollError(WireError):
+ 
+ 
+ def handle_enroll(store: Store, body: dict, sig: bytes,
+-                  next_checkin_s: int = DEFAULT_CHECKIN_INTERVAL_S) -> dict:
+-    """Verify the request is signed by the public_key it carries (proof of
+-    private-key possession), then atomically consume the token and create the
+-    box. Rejections carry an explicit status: bad/unknown token 400, bad
+-    signature 403, already consumed 409, expired 410."""
++                  next_checkin_s: int = DEFAULT_CHECKIN_INTERVAL_S,
++                  remote_addr: Optional[str] = None) -> dict:
++    """Verify the canonical request, then atomically consume its token, create
++    the box, and record the successful enrollment."""
++    try:
++        canonical_bytes = canon.canonicalize(body)
++        body = json.loads(canonical_bytes.decode("utf-8"))
++    except Exception as exc:
++        raise EnrollError(400, "malformed body: canonicalization failed") from exc
+     if not isinstance(body, dict):
+         raise EnrollError(400, "malformed body: expected a JSON object")
+     for key, expected_type in _REQUIRED_FIELDS.items():
+@@ -72,7 +79,6 @@ def handle_enroll(store: Store, body: dict, sig: bytes,
+     if token["expires_at"] < time.time():
+         raise EnrollError(410, "token expired")
+ 
+-    canonical_bytes = canon.canonicalize(body)
+     try:
+         signature_ok = verify_gate.verify(public_key, canonical_bytes, sig)
+     except Exception:
+@@ -82,25 +88,38 @@ def handle_enroll(store: Store, body: dict, sig: bytes,
+     if not signature_ok:
+         raise EnrollError(403, "bad signature")
+ 
+-    status = store.enroll_box_atomic(
+-        body["enrollment_token"],
+-        body["box_id"],
+-        body["public_key"],
+-        body["scenario_name"],
+-        body["scenario_version"],
+-    )
+-    if status == "unknown_token":
+-        raise EnrollError(400, "unknown token")
+-    if status == "scenario_mismatch":
+-        raise EnrollError(400, "scenario_name does not match the token's scenario")
+-    if status == "already_consumed":
+-        raise EnrollError(409, "token already consumed")
+-    if status == "duplicate_box":
+-        raise EnrollError(409, "box_id already enrolled")
+-    if status == "expired":
+-        raise EnrollError(410, "token expired")
+-    if status != "ok":
+-        raise EnrollError(400, f"enrollment failed: {status}")
++    with store.atomic():
++        status = store.enroll_box_atomic(
++            body["enrollment_token"],
++            body["box_id"],
++            body["public_key"],
++            body["scenario_name"],
++            body["scenario_version"],
++        )
++        if status == "unknown_token":
++            raise EnrollError(400, "unknown token")
++        if status == "scenario_mismatch":
++            raise EnrollError(400, "scenario_name does not match the token's scenario")
++        if status == "already_consumed":
++            raise EnrollError(409, "token already consumed")
++        if status == "duplicate_box":
++            raise EnrollError(409, "box_id already enrolled")
++        if status == "expired":
++            raise EnrollError(410, "token expired")
++        if status != "ok":
++            raise EnrollError(400, f"enrollment failed: {status}")
++        store.add_audit(
++            "system", "enroll",
++            details_json=json.dumps({
++                "box_id": body["box_id"],
++                "token_id_hash": hashlib.sha256(
++                    body["enrollment_token"].encode("utf-8")).hexdigest(),
++                "agent_version": body["agent_version"],
++                "scenario_name": body["scenario_name"],
++                "scenario_version": body["scenario_version"],
++            }),
++            remote_addr=remote_addr,
++        )
+ 
+     return {
+         "ok": True,
+diff --git a/engine/routes/api.py b/engine/routes/api.py
+index e097dcb..85a7e65 100644
+--- a/engine/routes/api.py
++++ b/engine/routes/api.py
+@@ -1,12 +1,14 @@
+ """Machine-to-machine JSON API routes (/join, /enroll, /checkin, admin API)."""
+ import dataclasses
+ import enum
++import hashlib
+ import json
+ import math
+ import secrets
+ import sys
+ import time
+ 
++from common import canon
+ from common.schema import Bundle
+ from engine import checkin, competition, enrollment, scenario as scenario_mod
+ from engine.checkin import CheckinError, handle_checkin
+@@ -26,6 +28,11 @@ def _jsonable(obj):
+     return obj
+ 
+ 
++def _canonical_object(body):
++    """Parse the exact NFC-normalized value used for verification and storage."""
++    return json.loads(canon.canonicalize(body).decode("utf-8"))
++
++
+ class ApiRoutesMixin:
+     """Wire-protocol and admin JSON API endpoints."""
+ 
+@@ -85,6 +92,11 @@ class ApiRoutesMixin:
+         if not isinstance(body, dict):
+             self._send_json(400, {"error": "malformed JSON body"})
+             return
++        try:
++            body = _canonical_object(body)
++        except (TypeError, ValueError, UnicodeError):
++            self._send_json(400, {"error": "malformed JSON body"})
++            return
+         sig = self._sig_header()
+         if self._box_header_mismatches(body.get("box_id")):
+             self._send_json(400, {"error": "X-HUITZILOPOCHTLI-Box does not match body box_id"})
+@@ -117,13 +129,19 @@ class ApiRoutesMixin:
+         if not isinstance(body, dict):
+             self._send_json(400, {"error": "malformed JSON body"})
+             return
++        try:
++            body = _canonical_object(body)
++        except (TypeError, ValueError, UnicodeError):
++            self._send_json(400, {"error": "malformed JSON body"})
++            return
+         sig = self._sig_header()
+         if self._box_header_mismatches(body.get("box_id")):
+             self._send_json(400, {"error": "X-HUITZILOPOCHTLI-Box does not match body box_id"})
+             return
+         try:
+             result = enrollment.handle_enroll(
+-                self.store, body, sig, next_checkin_s=self.next_checkin_s)
++                self.store, body, sig, next_checkin_s=self.next_checkin_s,
++                remote_addr=self.client_address[0] if self.client_address else None)
+         except EnrollError as e:
+             self._send_json(e.status_code, {"error": e.message})
+             return
+@@ -136,6 +154,7 @@ class ApiRoutesMixin:
+             self._send_json(400, {"error": "malformed JSON body", "last_seq": None})
+             return
+         try:
++            body = _canonical_object(body)
+             bundle = Bundle.from_dict(body)
+         except Exception:
+             self._send_json(400, {"error": "malformed bundle", "last_seq": None})
+@@ -152,6 +171,7 @@ class ApiRoutesMixin:
+             response = handle_checkin(
+                 self.store, bundle, sig, None, self.server_secret, None,
+                 next_checkin_s=self.next_checkin_s,
++                remote_addr=self.client_address[0] if self.client_address else None,
+             )
+         except CheckinError as e:
+             self._send_json(
+@@ -180,6 +200,12 @@ class ApiRoutesMixin:
+         if not ok:
+             self._send_json(status, {"error": msg})
+             return
++        # Resolve the concrete actor as well as the coarse authorization result;
++        # audit records must identify the token, session user, or Basic user.
++        ok, actor, _session, _via_header = self._admin_actor()
++        if not ok:
++            self._send_json(403, {"error": "bad admin token or credentials"})
++            return
+         try:
+             body = self._read_json_body()
+             if not isinstance(body, dict):
+@@ -198,7 +224,18 @@ class ApiRoutesMixin:
+             self._send_json(400, {"error": "malformed body; expected {scenario_name, ttl_s?: number}"})
+             return
+         token = secrets.token_urlsafe(32)
+-        self.store.create_token(token, scenario_name, expires_at)
++        details = {
++            "scenario_name": scenario_name,
++            "ttl_s": ttl_s,
++            "expires_at": expires_at,
++            "token_id_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
++        }
++        with self.store.atomic():
++            self.store.create_token(token, scenario_name, expires_at)
++            self.store.add_audit(
++                actor or "admin", "token_issue", details_json=json.dumps(details),
++                remote_addr=self.client_address[0] if self.client_address else None,
++            )
+         self._send_json(
+             200, {"token": token, "scenario_name": scenario_name, "expires_at": expires_at}
+         )
+diff --git a/engine/store.py b/engine/store.py
+index d55ec04..c5733c3 100644
+--- a/engine/store.py
++++ b/engine/store.py
+@@ -2,8 +2,8 @@
+ import contextlib
+ import json
+ import os
+-import re
+ import sqlite3
++import sys
+ import threading
+ import time
+ import uuid
+@@ -11,14 +11,11 @@ from dataclasses import dataclass, field
+ from typing import Optional
+ 
+ from common.schema import SLA_HISTORY_MAX
+-from engine.store_schema import SCHEMA as _SCHEMA
+-
+-_WS_RUN_RE = re.compile(r"\s+")
+-
+-
+-def normalize_name(name: str) -> str:
+-    return _WS_RUN_RE.sub(" ", name.strip()).lower()
+-
++from engine.store_schema import (
++    schema_deferred_statements,
++    schema_table_names,
++    schema_table_statements,
++)
+ 
+ def _load_sla_history(raw) -> list:
+     if not raw:
+@@ -51,6 +48,7 @@ from engine.store_records import (  # noqa: F401
+     CompetitionRecord,
+     JoinCodeCollision,
+     PlayerRecord,
++    normalize_name,
+     RunSlotRecord,
+     ScoreRow,
+     SlaStateRecord,
+@@ -65,7 +63,9 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
+         # Reentrant so Store methods can run inside atomic() on the same thread.
+         self._lock = threading.RLock()
+         self._txn_depth = 0
++        database_existed = False
+         if db_path != ":memory:":
++            database_existed = os.path.exists(db_path)
+             directory = os.path.dirname(os.path.abspath(db_path))
+             if directory and not os.path.isdir(directory):
+                 os.makedirs(directory, mode=0o700, exist_ok=True)
+@@ -84,8 +84,36 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
+             self._conn.execute("PRAGMA busy_timeout=5000")
+             if db_path != ":memory:":
+                 self._conn.execute("PRAGMA journal_mode=WAL")
+-            self._conn.executescript(_SCHEMA)
++
++            # Capture file existence before os.open(..., O_CREAT): an existing
++            # empty SQLite file is still an existing database and must produce
++            # a warning when its expected tables are absent.  Inspect the
++            # database itself as well, since SQLite internal tables do not count
++            # as application schema.
++            existing_tables = {
++                row["name"] for row in self._conn.execute(
++                    "SELECT name FROM sqlite_master "
++                    "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
++                ).fetchall()
++            }
++            expected_tables = set(schema_table_names())
++            missing_tables = sorted(expected_tables - existing_tables)
++            if database_existed and missing_tables:
++                print(
++                    "WARNING: existing database is missing expected table(s): "
++                    + ", ".join(missing_tables),
++                    file=sys.stderr,
++                    flush=True,
++                )
++
++            # Create tables first.  Migrations add reference columns before any
++            # deferred index is executed, so old schemas cannot crash on an
++            # index such as idx_boxes_competition.
++            for statement in schema_table_statements():
++                self._conn.execute(statement)
+             self._migrate_schema()
++            for statement in schema_deferred_statements():
++                self._conn.execute(statement)
+             self._conn.commit()
+ 
+ 
+@@ -209,11 +237,18 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
+             )
+             self._commit()
+ 
+-    def list_audit(self, limit: int = 200) -> list:
++    def list_audit(self, limit: int = 200,
++                   competition_id: Optional[str] = None) -> list:
+         with self._lock:
+-            rows = self._conn.execute(
+-                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
+-            ).fetchall()
++            if competition_id is None:
++                rows = self._conn.execute(
++                    "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
++                ).fetchall()
++            else:
++                rows = self._conn.execute(
++                    "SELECT * FROM audit_log WHERE competition_id = ? "
++                    "ORDER BY id DESC LIMIT ?", (competition_id, limit)
++                ).fetchall()
+         return [AuditRecord(
+             id=r["id"], ts=r["ts"], actor=r["actor"], action=r["action"],
+             competition_id=r["competition_id"], player_id=r["player_id"],
+diff --git a/engine/store_migrations.py b/engine/store_migrations.py
+index 2ba1447..efc90e7 100644
+--- a/engine/store_migrations.py
++++ b/engine/store_migrations.py
+@@ -3,6 +3,9 @@ import json
+ import sqlite3
+ import time
+ 
++from engine.store_records import normalize_name
++from engine.store_schema import schema_table_columns
++
+ 
+ class MigrationsMixin:
+     """In-place SQLite schema migrations shared by Store."""
+@@ -11,8 +14,52 @@ class MigrationsMixin:
+         rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+         return {row["name"]: row for row in rows}
+ 
++    @staticmethod
++    def _quoted_identifier(value: str) -> str:
++        return '"' + value.replace('"', '""') + '"'
++
++    def _heal_missing_columns(self) -> set:
++        """Add every missing schema column before running shape migrations.
++
++        Some migrations (and most queries) refer to columns directly.  Discovering
++        declarations from the in-memory current schema also covers newer tables
++        and columns which are not listed in the older, hand-written ALTER groups.
++        """
++        healed = set()
++        for table, columns in schema_table_columns().items():
++            actual = self._table_columns(table)
++            if not actual:
++                continue
++            for column, metadata in columns.items():
++                if column in actual:
++                    continue
++                column_type = metadata["type"] or "TEXT"
++                declaration = column_type
++                default = metadata["dflt_value"]
++                if metadata["notnull"] or metadata["pk"]:
++                    declaration += " NOT NULL"
++                if default is not None:
++                    declaration += f" DEFAULT {default}"
++                elif metadata["notnull"] or metadata["pk"]:
++                    # SQLite cannot add a NOT NULL column without a default to
++                    # a table which already contains rows.
++                    declaration += " DEFAULT " + (
++                        "''" if column_type.upper() == "TEXT" else "0"
++                    )
++                self._conn.execute(
++                    f"ALTER TABLE {self._quoted_identifier(table)} "
++                    f"ADD COLUMN {self._quoted_identifier(column)} {declaration}"
++                )
++                healed.add((table, column))
++        return healed
++
+     def _migrate_schema(self) -> None:
+         """Bring a pre-1.0 database up to the current shape in place."""
++        # Keep the pre-healing shape for migrations which must distinguish a
++        # column added by generic healing from one which was already present.
++        score_cols_before = self._table_columns("scores")
++        scenario_cols_before = self._table_columns("scenarios")
++        healed_columns = self._heal_missing_columns()
+         tables = {
+             row["name"] for row in self._conn.execute(
+                 "SELECT name FROM sqlite_master WHERE type='table'"
+@@ -23,8 +70,14 @@ class MigrationsMixin:
+             pk_cols = [name for name, row in scenario_cols.items() if row["pk"]]
+             if "scenario_version" not in scenario_cols or pk_cols != [
+                     "scenario_name", "scenario_version"]:
++                version_column = (
++                    "scenario_version"
++                    if "scenario_version" in scenario_cols_before
++                    else "NULL AS scenario_version"
++                )
+                 rows = self._conn.execute(
+-                    "SELECT scenario_name, rubric_json, adversary_json, uploaded_at "
++                    "SELECT scenario_name, " + version_column + ", rubric_json, "
++                    "adversary_json, uploaded_at, services_json, pool_json "
+                     "FROM scenarios"
+                 ).fetchall() if scenario_cols else []
+                 self._conn.execute("DROP TABLE IF EXISTS scenarios__new")
+@@ -33,31 +86,40 @@ class MigrationsMixin:
+                     "scenario_name TEXT NOT NULL, scenario_version INTEGER NOT NULL, "
+                     "rubric_json TEXT NOT NULL, adversary_json TEXT NOT NULL, "
+                     "uploaded_at REAL NOT NULL, "
++                    "services_json TEXT NOT NULL DEFAULT '[]', pool_json TEXT, "
+                     "PRIMARY KEY (scenario_name, scenario_version))"
+                 )
+                 for row in rows:
+-                    try:
+-                        rubric = json.loads(row["rubric_json"])
+-                        version = rubric.get("scenario_version", 0)
+-                        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
++                    version = row["scenario_version"]
++                    if version is None:
++                        try:
++                            rubric = json.loads(row["rubric_json"])
++                            version = rubric.get("scenario_version", 0)
++                        except (ValueError, TypeError, AttributeError):
+                             version = 0
+-                    except (ValueError, TypeError, AttributeError):
++                    if isinstance(version, bool) or not isinstance(version, int) or version < 0:
+                         version = 0
+                     self._conn.execute(
+                         "INSERT OR REPLACE INTO scenarios__new "
+                         "(scenario_name, scenario_version, rubric_json, "
+-                        "adversary_json, uploaded_at) VALUES (?, ?, ?, ?, ?)",
++                        "adversary_json, uploaded_at, services_json, pool_json) "
++                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         (row["scenario_name"], version, row["rubric_json"],
+-                         row["adversary_json"], row["uploaded_at"]),
++                         row["adversary_json"], row["uploaded_at"],
++                         row["services_json"], row["pool_json"]),
+                     )
+                 self._conn.execute("DROP TABLE scenarios")
+                 self._conn.execute("ALTER TABLE scenarios__new RENAME TO scenarios")
+ 
+         score_cols = self._table_columns("scores")
+-        if score_cols and "first_scored_at" not in score_cols:
+-            self._conn.execute(
+-                "ALTER TABLE scores ADD COLUMN first_scored_at REAL NOT NULL DEFAULT 0"
+-            )
++        if score_cols and "first_scored_at" not in score_cols_before:
++            # Generic healing may already have added the column.  Only issue
++            # the legacy ALTER for a genuinely missing column, then backfill
++            # either way so old rows receive their original score time.
++            if "first_scored_at" not in score_cols:
++                self._conn.execute(
++                    "ALTER TABLE scores ADD COLUMN first_scored_at REAL NOT NULL DEFAULT 0"
++                )
+             self._conn.execute(
+                 "UPDATE scores SET first_scored_at = updated_at WHERE first_scored_at = 0"
+             )
+@@ -153,7 +215,9 @@ class MigrationsMixin:
+         # Self-serve joins dedup on a normalized handle; rebuild the
+         # exact-string team_members shape in place, norms computed here.
+         tm_cols = self._table_columns("team_members")
+-        if tm_cols and "handle_norm" not in tm_cols:
++        if tm_cols and (
++                "handle_norm" not in tm_cols
++                or ("team_members", "handle_norm") in healed_columns):
+             rows = self._conn.execute(
+                 "SELECT player_id, handle, added_at FROM team_members"
+             ).fetchall()
+diff --git a/engine/store_schema.py b/engine/store_schema.py
+index f2585bd..37fff0c 100644
+--- a/engine/store_schema.py
++++ b/engine/store_schema.py
+@@ -1,4 +1,7 @@
+ """SQLite schema for engine/store.py. See architecture.md §11.2."""
++import re
++import sqlite3
++
+ 
+ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS boxes (
+@@ -28,6 +31,7 @@ CREATE TABLE IF NOT EXISTS checkins (
+     seq INTEGER NOT NULL,
+     received_at REAL NOT NULL,
+     bundle_json TEXT NOT NULL,
++    sig BLOB,
+     UNIQUE(box_id, seq)
+ );
+ 
+@@ -73,6 +77,8 @@ CREATE TABLE IF NOT EXISTS scenarios (
+     rubric_json TEXT NOT NULL,
+     adversary_json TEXT NOT NULL,
+     uploaded_at REAL NOT NULL,
++    services_json TEXT NOT NULL DEFAULT '[]',
++    pool_json TEXT,
+     PRIMARY KEY (scenario_name, scenario_version)
+ );
+ 
+@@ -300,6 +306,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
+ );
+ CREATE INDEX IF NOT EXISTS idx_audit_log_competition ON audit_log(competition_id);
+ 
++-- Audit history is evidence: application code appends rows but cannot rewrite
++-- or remove them through ordinary SQL.  Migrations never rebuild audit_log.
++CREATE TRIGGER IF NOT EXISTS audit_log_append_only_update
++BEFORE UPDATE ON audit_log
++BEGIN
++    SELECT RAISE(ABORT, 'audit_log is append-only');
++END;
++CREATE TRIGGER IF NOT EXISTS audit_log_append_only_delete
++BEFORE DELETE ON audit_log
++BEGIN
++    SELECT RAISE(ABORT, 'audit_log is append-only');
++END;
++
+ CREATE TABLE IF NOT EXISTS admin_operations (
+     id TEXT PRIMARY KEY,
+     kind TEXT NOT NULL,
+@@ -312,3 +331,66 @@ CREATE TABLE IF NOT EXISTS admin_operations (
+     UNIQUE (kind, request_key)
+ );
+ """
++
++
++def _without_comments(statement: str) -> str:
++    return re.sub(r"--[^\n]*", "", statement)
++
++
++def _table_name(statement: str):
++    match = re.search(
++        r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`[]?([A-Za-z_][A-Za-z0-9_]*)",
++        _without_comments(statement),
++        re.IGNORECASE,
++    )
++    return match.group(1) if match else None
++
++
++def schema_statements():
++    """Split the schema without relying on executescript's ordering.
++
++    In particular, table creation must precede migrations while index creation
++    must follow them: an old database can have a table without a column that a
++    later index references.
++    """
++    statements = []
++    pending = ""
++    for line in SCHEMA.splitlines(keepends=True):
++        pending += line
++        if sqlite3.complete_statement(pending):
++            if _without_comments(pending).strip():
++                statements.append(pending)
++            pending = ""
++    if _without_comments(pending).strip():
++        statements.append(pending)
++    return statements
++
++
++def schema_table_statements():
++    return [s for s in schema_statements() if _table_name(s) is not None]
++
++
++def schema_deferred_statements():
++    return [s for s in schema_statements() if _table_name(s) is None]
++
++
++def schema_table_names():
++    return [_table_name(s) for s in schema_table_statements()]
++
++
++def schema_table_columns():
++    """Return the current schema's column metadata, keyed by table/column."""
++    connection = sqlite3.connect(":memory:")
++    connection.row_factory = sqlite3.Row
++    try:
++        for statement in schema_table_statements():
++            connection.execute(statement)
++        return {
++            table: {
++                row["name"]: dict(row)
++                for row in connection.execute(f'PRAGMA table_info("{table}")')
++            }
++            for table in schema_table_names()
++        }
++    finally:
++        connection.close()

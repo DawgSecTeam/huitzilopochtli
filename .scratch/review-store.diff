@@ -1,0 +1,113 @@
+diff --git a/engine/store.py b/engine/store.py
+index d55ec04..c5733c3 100644
+--- a/engine/store.py
++++ b/engine/store.py
+@@ -2,8 +2,8 @@
+ import contextlib
+ import json
+ import os
+-import re
+ import sqlite3
++import sys
+ import threading
+ import time
+ import uuid
+@@ -11,14 +11,11 @@ from dataclasses import dataclass, field
+ from typing import Optional
+ 
+ from common.schema import SLA_HISTORY_MAX
+-from engine.store_schema import SCHEMA as _SCHEMA
+-
+-_WS_RUN_RE = re.compile(r"\s+")
+-
+-
+-def normalize_name(name: str) -> str:
+-    return _WS_RUN_RE.sub(" ", name.strip()).lower()
+-
++from engine.store_schema import (
++    schema_deferred_statements,
++    schema_table_names,
++    schema_table_statements,
++)
+ 
+ def _load_sla_history(raw) -> list:
+     if not raw:
+@@ -51,6 +48,7 @@ from engine.store_records import (  # noqa: F401
+     CompetitionRecord,
+     JoinCodeCollision,
+     PlayerRecord,
++    normalize_name,
+     RunSlotRecord,
+     ScoreRow,
+     SlaStateRecord,
+@@ -65,7 +63,9 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
+         # Reentrant so Store methods can run inside atomic() on the same thread.
+         self._lock = threading.RLock()
+         self._txn_depth = 0
++        database_existed = False
+         if db_path != ":memory:":
++            database_existed = os.path.exists(db_path)
+             directory = os.path.dirname(os.path.abspath(db_path))
+             if directory and not os.path.isdir(directory):
+                 os.makedirs(directory, mode=0o700, exist_ok=True)
+@@ -84,8 +84,36 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
+             self._conn.execute("PRAGMA busy_timeout=5000")
+             if db_path != ":memory:":
+                 self._conn.execute("PRAGMA journal_mode=WAL")
+-            self._conn.executescript(_SCHEMA)
++
++            # Capture file existence before os.open(..., O_CREAT): an existing
++            # empty SQLite file is still an existing database and must produce
++            # a warning when its expected tables are absent.  Inspect the
++            # database itself as well, since SQLite internal tables do not count
++            # as application schema.
++            existing_tables = {
++                row["name"] for row in self._conn.execute(
++                    "SELECT name FROM sqlite_master "
++                    "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
++                ).fetchall()
++            }
++            expected_tables = set(schema_table_names())
++            missing_tables = sorted(expected_tables - existing_tables)
++            if database_existed and missing_tables:
++                print(
++                    "WARNING: existing database is missing expected table(s): "
++                    + ", ".join(missing_tables),
++                    file=sys.stderr,
++                    flush=True,
++                )
++
++            # Create tables first.  Migrations add reference columns before any
++            # deferred index is executed, so old schemas cannot crash on an
++            # index such as idx_boxes_competition.
++            for statement in schema_table_statements():
++                self._conn.execute(statement)
+             self._migrate_schema()
++            for statement in schema_deferred_statements():
++                self._conn.execute(statement)
+             self._conn.commit()
+ 
+ 
+@@ -209,11 +237,18 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
+             )
+             self._commit()
+ 
+-    def list_audit(self, limit: int = 200) -> list:
++    def list_audit(self, limit: int = 200,
++                   competition_id: Optional[str] = None) -> list:
+         with self._lock:
+-            rows = self._conn.execute(
+-                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
+-            ).fetchall()
++            if competition_id is None:
++                rows = self._conn.execute(
++                    "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
++                ).fetchall()
++            else:
++                rows = self._conn.execute(
++                    "SELECT * FROM audit_log WHERE competition_id = ? "
++                    "ORDER BY id DESC LIMIT ?", (competition_id, limit)
++                ).fetchall()
+         return [AuditRecord(
+             id=r["id"], ts=r["ts"], actor=r["actor"], action=r["action"],
+             competition_id=r["competition_id"], player_id=r["player_id"],
