@@ -105,7 +105,7 @@ def test_checkin_success_returns_response(tmp_path):
 
 def _http_error(code):
     """Build a urllib.error.HTTPError whose .read() yields a body, the shape
-    urllib.request.urlopen raises for any non-200 response."""
+    urllib raises for any non-200 response."""
     import io
     import urllib.error
     return urllib.error.HTTPError(
@@ -120,8 +120,8 @@ def test_send_canonical_5xx_is_transient_network_failure():
     # permanent rejection that drops the scored evidence.
     client = TransportClient("http://engine.example", FakeIdentity(),
                              queue_path="/tmp/unused-q")
-    with patch("agent.transport.urllib.request.urlopen",
-               side_effect=_http_error(503)):
+    with patch("agent.transport.urllib.request.build_opener") as mock_build:
+        mock_build.return_value.open.side_effect = _http_error(503)
         try:
             client._send_canonical(b'{"x":1}')
             raise AssertionError("expected _NetworkFailure for 503")
@@ -132,8 +132,8 @@ def test_send_canonical_5xx_is_transient_network_failure():
 def test_send_canonical_429_is_transient_network_failure():
     client = TransportClient("http://engine.example", FakeIdentity(),
                              queue_path="/tmp/unused-q")
-    with patch("agent.transport.urllib.request.urlopen",
-               side_effect=_http_error(429)):
+    with patch("agent.transport.urllib.request.build_opener") as mock_build:
+        mock_build.return_value.open.side_effect = _http_error(429)
         try:
             client._send_canonical(b'{"x":1}')
             raise AssertionError("expected _NetworkFailure for 429")
@@ -146,8 +146,8 @@ def test_send_canonical_4xx_is_permanent_rejection():
     # it must NOT be re-queued (it can never succeed).
     client = TransportClient("http://engine.example", FakeIdentity(),
                              queue_path="/tmp/unused-q")
-    with patch("agent.transport.urllib.request.urlopen",
-               side_effect=_http_error(409)):
+    with patch("agent.transport.urllib.request.build_opener") as mock_build:
+        mock_build.return_value.open.side_effect = _http_error(409)
         try:
             client._send_canonical(b'{"x":1}')
             raise AssertionError("expected a permanent rejection for 409")
@@ -155,6 +155,80 @@ def test_send_canonical_4xx_is_permanent_rejection():
             raise AssertionError("409 must NOT be a _NetworkFailure")
         except Exception:
             pass
+
+
+def test_origin_of_normalizes_default_ports():
+    from agent.transport import _origin_of
+    assert _origin_of("https://engine.example/checkin") == \
+        _origin_of("https://engine.example:443/x") == \
+        ("https", "engine.example", 443)
+    assert _origin_of("http://engine.example") == ("http", "engine.example", 80)
+    assert _origin_of("https://engine.example:8443") == \
+        ("https", "engine.example", 8443)
+
+
+def test_redirect_handler_refuses_cross_origin():
+    """#157/#129: urllib's default redirect handler copies the signed
+    X-HUITZILOPOCHTLI-Sig/Box headers onto the redirected request; a
+    cross-origin 302 would leak them. The handler must refuse (return None)
+    any origin change while still following same-origin redirects."""
+    import urllib.request
+
+    from agent.transport import _origin_of, _SameOriginRedirectHandler
+
+    handler = _SameOriginRedirectHandler(_origin_of("https://engine.example"))
+    req = urllib.request.Request(
+        "https://engine.example/checkin", data=b"{}", method="POST",
+        headers={"X-HUITZILOPOCHTLI-Sig": "sig"})
+
+    # Cross-origin host, scheme, and port are all refused.
+    assert handler.redirect_request(
+        req, None, 302, "Found", {}, "https://evil.example/checkin") is None
+    assert handler.redirect_request(
+        req, None, 302, "Found", {}, "http://engine.example/checkin") is None
+    assert handler.redirect_request(
+        req, None, 302, "Found", {}, "https://engine.example:8443/checkin") is None
+
+    # Same-origin redirects are still followed.
+    followed = handler.redirect_request(
+        req, None, 302, "Found", {}, "https://engine.example/checkin/again")
+    assert followed is not None
+    assert followed.full_url == "https://engine.example/checkin/again"
+
+
+def test_send_canonical_installs_same_origin_redirect_handler():
+    """_send_canonical must build its opener with the same-origin redirect
+    handler; a refused cross-origin 302 surfaces as an HTTPError and fails
+    closed as a permanent rejection (the signed headers are never forwarded)."""
+    from unittest.mock import MagicMock
+
+    from agent.transport import (
+        PermanentRejection, _origin_of, _SameOriginRedirectHandler,
+    )
+
+    client = TransportClient("https://engine.example", FakeIdentity(),
+                             queue_path="/tmp/unused-q")
+    seen = []
+
+    def fake_build(*handlers):
+        seen.extend(handlers)
+        opener = MagicMock()
+        opener.open.side_effect = _http_error(302)
+        return opener
+
+    with patch("agent.transport.urllib.request.build_opener",
+               side_effect=fake_build):
+        try:
+            client._send_canonical(b'{"x":1}')
+            raise AssertionError("expected PermanentRejection for refused 302")
+        except PermanentRejection:
+            pass
+        except _NetworkFailure:
+            raise AssertionError("a refused redirect must NOT be retried")
+
+    handlers = [h for h in seen if isinstance(h, _SameOriginRedirectHandler)]
+    assert len(handlers) == 1
+    assert handlers[0]._origin == _origin_of("https://engine.example")
 
 
 class _HungCheck:

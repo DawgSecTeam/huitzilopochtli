@@ -9,6 +9,7 @@ import socket
 import sys
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from typing import TYPE_CHECKING
@@ -156,6 +157,37 @@ class _NetworkFailure(Exception):
 
 class _ResponseParseFailure(Exception):
     """Engine returned 200 but body didn't parse; retry rather than drop."""
+
+
+def _origin_of(url: str) -> tuple:
+    """(scheme, host, port) for redirect comparison, default ports normalized."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = {"http": 80, "https": 443}.get(scheme)
+    return (scheme, (parts.hostname or "").lower(), port)
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only within the engine's own origin.
+
+    urllib's default redirect handler copies the request headers — including
+    X-HUITZILOPOCHTLI-Sig and X-HUITZILOPOCHTLI-Box — onto the redirected
+    request, so a cross-origin 302 would forward the signed check-in headers
+    to a third party. Returning None makes the opener raise HTTPError for
+    the 3xx instead of following it."""
+
+    def __init__(self, origin: tuple):
+        self._origin = origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if _origin_of(newurl) != self._origin:
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class PermanentRejection(Exception):
@@ -361,8 +393,15 @@ class TransportClient:
             method="POST",
         )
         ctx = build_ssl_context(self.ca_cert_path)
+        # Own opener (not the urlopen default): the redirect handler must
+        # refuse cross-origin redirects so the signed headers are never
+        # forwarded off-origin, and the TLS context rides on the handler.
+        opener = urllib.request.build_opener(
+            _SameOriginRedirectHandler(_origin_of(self.engine_url)),
+            urllib.request.HTTPSHandler(context=ctx),
+        )
         try:
-            with urllib.request.urlopen(req, context=ctx, timeout=_TIMEOUT_S) as resp:
+            with opener.open(req, timeout=_TIMEOUT_S) as resp:
                 status = resp.status
                 resp_body = resp.read()
         except urllib.error.HTTPError as e:
