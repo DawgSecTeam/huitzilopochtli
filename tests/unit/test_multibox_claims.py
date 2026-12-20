@@ -88,11 +88,12 @@ def portal_env(monkeypatch):
 
 def test_start_seat_claims_one_vm_per_lineup_entry(monkeypatch, store, multi):
     comp, player, code = multi
-    seen = []
+    seen, ttls = [], []
 
     def fake_claim(base, pool, code=None, secret=None, back_url=None,
-                   timeout=None):
+                   timeout=None, min_ttl_seconds=None):
         seen.append((pool, code))
+        ttls.append(min_ttl_seconds)
         return {"status": "ready", "open_url": f"http://portal/{pool}",
                 "uid": f"u-{pool}", "expires_at": time.time() + 7200}
 
@@ -100,6 +101,8 @@ def test_start_seat_claims_one_vm_per_lineup_entry(monkeypatch, store, multi):
     results = claims.start_seat(store, comp, player, back_url="x")
     assert len(results) == 2
     assert {p for p, _c in seen} == {"CODEA", "CODEB"}
+    # Every slot's box outlives the seat's run, whichever entry it is for.
+    assert all(ttl and ttl >= comp.duration_s for ttl in ttls), ttls
     assert all(c == code for _p, c in seen)
     slots = {s.scenario_name: s for s in store.list_run_slots(player.player_id)}
     assert slots["MB-A"].claim_url == "http://portal/CODEA"
@@ -114,7 +117,7 @@ def test_single_box_claim_uses_the_mirror_and_legacy_lock(monkeypatch,
     seen = []
 
     def fake_claim(base, pool, code=None, secret=None, back_url=None,
-                   timeout=None):
+                   timeout=None, min_ttl_seconds=None):
         seen.append(pool)
         return {"status": "ready", "open_url": "http://portal/one",
                 "uid": "u1", "expires_at": time.time() + 7200}
@@ -243,7 +246,7 @@ def test_sweep_retries_unbound_slot_of_a_running_seat(monkeypatch, store,
     claimed = []
 
     def fake_claim(base, pool, code=None, secret=None, back_url=None,
-                    timeout=None):
+                    timeout=None, min_ttl_seconds=None):
         claimed.append(pool)
         return {"status": "ready", "open_url": f"http://portal/{pool}",
                 "uid": f"u-{pool}", "expires_at": 9_000_000_000}

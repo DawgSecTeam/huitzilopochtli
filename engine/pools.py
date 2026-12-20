@@ -35,6 +35,8 @@ class ClaimsRuntime:
         self.sweep_backoff_lock = threading.Lock()
         self.sweep_cursor: dict = {}
         self.sweep_cursor_lock = threading.Lock()
+        self.headroom_last: dict = {}
+        self.headroom_last_lock = threading.Lock()
         self.portal_lock = threading.Lock()
         self.portal_operations: dict = {}
         self.cleaning: set = set()
@@ -102,6 +104,8 @@ class ClaimsRuntime:
             self.sweep_backoff.pop(comp_id, None)
         with self.sweep_cursor_lock:
             self.sweep_cursor.pop(comp_id, None)
+        with self.headroom_last_lock:
+            self.headroom_last.pop(comp_id, None)
 
 
 DEFAULT_RUNTIME = ClaimsRuntime()
@@ -155,6 +159,74 @@ def post_run_grace_s() -> float:
             "HUITZILOPOCHTLI_POST_RUN_GRACE_S", POST_RUN_GRACE_DEFAULT)))
     except (TypeError, ValueError):
         return POST_RUN_GRACE_DEFAULT
+
+
+#: The portal's own claim clock when a pool config carries nothing:
+#: ``guac_link_ttl_seconds`` defaults to 7200 in workshop-vm-distribution. It
+#: stays the FLOOR here -- a run-aware TTL may lengthen a claim, never shorten
+#: what an operator configured.
+PORTAL_DEFAULT_CLAIM_TTL_S = 7200
+#: Headroom on top of (run length + the release grace the sweeper waits), so a
+#: portal clock can't lapse between two sweeps of the same deadline.
+CLAIM_TTL_SLACK_S = 300
+#: A ``duration_s`` this long is a bad value, not an event; refuse to park a
+#: box for it. Far beyond any real run, so it never bites a legitimate clock.
+CLAIM_TTL_MAX_S = 30 * 24 * 3600
+#: How far past a run deadline a bound box must still be alive for the portal
+#: clock to count as having headroom.
+CLAIM_TTL_MARGIN_S = 300.0
+
+
+def _ttl_seconds(value, fallback: int = PORTAL_DEFAULT_CLAIM_TTL_S) -> int:
+    """A TTL out of a hand-editable config: an int, or the fallback."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        try:
+            value = int(float(value))
+        except (TypeError, ValueError):
+            return fallback
+    return value if value > 0 else fallback
+
+
+def claim_ttl_floor_s(comp: Optional[CompetitionRecord],
+                      ends_at: Optional[float] = None,
+                      *, now: Optional[float] = None) -> int:
+    """The claim TTL a bound box needs to survive its whole run.
+
+    The portal expires every claimed VM on a clock of its own
+    (``guac_link_ttl_seconds``, 2h by default) and its reaper destroys whatever
+    is past it -- bound boxes included, with the engine's run clock still
+    showing time left (the Dec-12 tryout: VM 1038 purged mid-run). The engine
+    is the only side that knows the run length, so it says so at claim time:
+    the time this seat still has to run, plus the post-run grace the sweeper
+    waits before releasing the box, plus slack.
+
+    ``ends_at`` is a seat clock that already started (a second box claimed
+    mid-run); with no started clock the box needs one full fixed-length run.
+    With neither usable -- no competition row, a clock the engine never
+    validated -- this returns the portal default, so the claim is exactly what
+    it was before. A run shorter than a pool's configured TTL is unchanged as
+    well: that TTL is the floor, never the ceiling."""
+    grace = int(post_run_grace_s()) + CLAIM_TTL_SLACK_S
+    duration = getattr(comp, "duration_s", None)
+    if isinstance(ends_at, (int, float)) and not isinstance(ends_at, bool):
+        remaining = int(ends_at - (time.time() if now is None else now))
+        if remaining > 0:
+            return max(PORTAL_DEFAULT_CLAIM_TTL_S,
+                       min(remaining + grace, CLAIM_TTL_MAX_S))
+    if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
+        return PORTAL_DEFAULT_CLAIM_TTL_S
+    needed = duration + grace
+    return max(PORTAL_DEFAULT_CLAIM_TTL_S, min(needed, CLAIM_TTL_MAX_S))
+
+
+def pool_claim_ttl_s(spec: Optional[dict],
+                     comp: Optional[CompetitionRecord]) -> int:
+    """The link TTL to create a pool with: never below what the scenario (or an
+    admin override) asked for, and never below one full run of this
+    competition. Provisions pools that stay correct even for a claim that comes
+    through the portal's own page instead of the engine."""
+    configured = _ttl_seconds((spec or {}).get("guac_link_ttl_seconds"))
+    return max(configured, claim_ttl_floor_s(comp))
 
 
 def public_base() -> str:
@@ -444,8 +516,13 @@ def _ensure_pool_locked(store: Store, comp: CompetitionRecord,
             # Creating a pool *is* a provisioning request: it clones the
             # scenario's whole ``vm_count``. It goes through the queue like any
             # other, so a fresh pool cannot jump the global VM budget.
-            code = _pqueue.DEFAULT_QUEUE.create(comp.id, base, password,
-                                                comp.slug, spec, name)
+            # The pool's link TTL is raised to cover this competition's run:
+            # the portal reaps whatever passes that clock, bound boxes
+            # included, so a pool cloned for a 3h run must not expire at 2h.
+            code = _pqueue.DEFAULT_QUEUE.create(
+                comp.id, base, password, comp.slug,
+                {**spec, "guac_link_ttl_seconds": pool_claim_ttl_s(spec, comp)},
+                name)
             source = "provisioned"
         with store.atomic():
             if store.pool_pin_conflict(comp.id, scenario_name, code, name):
@@ -830,14 +907,74 @@ def _pool_vmids(base: str, password: str, pool_name: str, pool_code: str,
 
 
 def extend_pool_expiry(store: Store, comp: CompetitionRecord,
-                       extension_s: int, *, margin_s: float = 300.0) -> dict:
+                       extension_s: Optional[int], *,
+                       margin_s: float = 300.0) -> dict:
     """Bump the portal's reclaim clock when overtime would outlive it (the
-    portal expires VMs on its own schedule, independent of the engine's clocks)."""
+    portal expires VMs on its own schedule, independent of the engine's clocks).
+    With ``extension_s`` None the bump is sized to the deadlines at risk."""
     with portal_operation(comp.id) as allowed:
         fresh = store.get_competition(comp.id)
         if not allowed or fresh is None or fresh.status != "live":
             return {"bumped": False, "reason": "the competition has ended"}
         return _extend_pool_expiry(store, fresh, extension_s, margin_s)
+
+
+#: Portal retry floor after an attempt that found work to do: a sweep tick is
+#: seconds apart, a claim clock that needs a bump is measured in hours.
+HEADROOM_RETRY_S = 300.0
+
+
+def _headroom_deferred(comp_id: str, now: float,
+                       runtime: Optional[ClaimsRuntime] = None) -> bool:
+    """True when this competition already asked the portal for a bump recently."""
+    runtime = runtime or DEFAULT_RUNTIME
+    with runtime.headroom_last_lock:
+        last = runtime.headroom_last.get(comp_id, 0.0)
+    return bool(last) and now - last < HEADROOM_RETRY_S
+
+
+def _headroom_note(comp_id: str, now: float,
+                   runtime: Optional[ClaimsRuntime] = None) -> None:
+    """Record that this competition touched the portal for a clock bump."""
+    runtime = runtime or DEFAULT_RUNTIME
+    with runtime.headroom_last_lock:
+        if len(runtime.headroom_last) > 512:
+            runtime.headroom_last.clear()
+        runtime.headroom_last[comp_id] = now
+
+
+def ensure_bound_claim_headroom(store: Store, comp: CompetitionRecord, *,
+                                now: Optional[float] = None,
+                                margin_s: float = CLAIM_TTL_MARGIN_S) -> dict:
+    """Sweep-time safety net under the run-aware claim TTL: bump the portal
+    clock of any *bound* box that would otherwise expire before its seat's run
+    ends.
+
+    A claim now carries a TTL derived from the competition's own clock
+    (``claim_ttl_floor_s``), so on a current portal nothing is ever tight and
+    this returns without touching the portal at all. It exists for the pools
+    that predate that -- a pool created with the 2h default behind a 3h run
+    clock, which is how a tryout box got reaped mid-run -- and for a portal
+    that has not picked up the claim-time hint yet. Local checks only until
+    something actually needs extending, then at most once per
+    ``HEADROOM_RETRY_S`` per competition so a failing portal is not hammered
+    every tick."""
+    now = time.time() if now is None else now
+    if _headroom_deferred(comp.id, now):
+        return {"bumped": False, "reason": "headroom check deferred"}
+    with portal_operation(comp.id) as allowed:
+        fresh = store.get_competition(comp.id)
+        if not allowed or fresh is None or fresh.status != "live":
+            return {"bumped": False, "reason": "the competition is not live"}
+        if competition.paused(fresh):
+            return {"bumped": False, "reason": "the competition is paused"}
+        result = _extend_pool_expiry(store, fresh, None, margin_s)
+    if result.get("reason") != "portal reclaim clocks have headroom":
+        _headroom_note(comp.id, now)
+    if result.get("bumped"):
+        store.add_audit("system", "competition_claim_headroom_bumped", comp.id,
+                        details_json=json.dumps({"hours": result.get("hours")}))
+    return result
 
 
 def _extend_pool_expiry(store, comp, extension_s, margin_s):
@@ -872,7 +1009,13 @@ def _extend_pool_expiry(store, comp, extension_s, margin_s):
         if not legacy:
             return {"bumped": False, "reason": "portal reclaim clocks have headroom"}
         tight = [(p, None) for p in legacy]
-    hours = max(1, -(-int(extension_s) // 3600))
+    # Whole hours, and never fewer than the seconds that put the latest tight
+    # deadline (plus margin) behind us: an overtime bump must not leave a bound
+    # box expiring before the run it just extended.
+    seconds = int(extension_s) if extension_s else 0
+    seconds = max(seconds, int(max(p.ends_at for p, _s in tight)
+                               + margin_s - time.time()))
+    hours = max(1, -(-seconds // 3600))
     outcomes = []
     entries = {slot.scenario_name if slot else comp.scenario_name for _player, slot in tight}
     for s_name, code, stored_name in pins:
