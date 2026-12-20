@@ -24,6 +24,25 @@ _MAX_LOGO_BYTES = 150 * 1024
 _MAX_README_BYTES = 64 * 1024
 
 
+def _resolve_theme_asset(ref: str, yaml_path: str, what: str) -> str:
+    """Resolve a theme asset path, confined to the scenario directory.
+
+    The file's contents are embedded into the signed manifest, which is
+    distributed to every participant — so ``../`` traversal, absolute paths,
+    and symlinks escaping the scenario directory must be rejected outright
+    rather than read.
+    """
+    base = os.path.realpath(os.path.dirname(yaml_path) or ".")
+    candidate = ref if os.path.isabs(ref) else os.path.join(base, ref)
+    real = os.path.realpath(candidate)
+    if real != base and not real.startswith(base + os.sep):
+        raise ValueError(
+            f"theme.{what} must resolve inside the scenario directory "
+            f"({base}), got {ref!r}"
+        )
+    return real
+
+
 def _build_manifest_theme(theme_raw: Optional[dict], yaml_path: str) -> tuple:
     """Build the cosmetic theme subset that ships in the Manifest.
 
@@ -41,7 +60,7 @@ def _build_manifest_theme(theme_raw: Optional[dict], yaml_path: str) -> tuple:
 
     logo = theme_raw.get("logo")
     if logo:
-        logo_path = logo if os.path.isabs(logo) else os.path.join(os.path.dirname(yaml_path), logo)
+        logo_path = _resolve_theme_asset(logo, yaml_path, "logo")
         if not os.path.isfile(logo_path):
             raise ValueError(f"theme.logo not found: {logo_path}")
         with open(logo_path, "rb") as f:
@@ -56,7 +75,7 @@ def _build_manifest_theme(theme_raw: Optional[dict], yaml_path: str) -> tuple:
     readme = theme_raw.get("readme")
     text = None
     if readme:
-        readme_path = readme if os.path.isabs(readme) else os.path.join(os.path.dirname(yaml_path), readme)
+        readme_path = _resolve_theme_asset(readme, yaml_path, "readme")
         if not os.path.isfile(readme_path):
             raise ValueError(f"theme.readme not found: {readme_path}")
         with open(readme_path, "r", encoding="utf-8") as f:
