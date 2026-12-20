@@ -947,6 +947,48 @@ def _require_public_url() -> str:
     return canonical
 
 
+def _is_loopback_bind(host: str) -> bool:
+    """True when the bind address can only ever face the local machine.
+
+    All of 127.0.0.0/8 is loopback (RFC 1122) and ``::1`` is the IPv6
+    loopback. Wildcard binds (``0.0.0.0``, ``::``) and any specific external
+    address are NOT loopback.
+    """
+    if not host:
+        return False
+    host = host.strip().lower()
+    if host in ("localhost", "::1"):
+        return True
+    return host.startswith("127.")
+
+
+def _enforce_tls_for_bind(bind_host: str, tls_cert: Optional[str],
+                          tls_key: Optional[str]) -> None:
+    """Refuse to serve plaintext HTTP on a non-loopback bind (#141/#102).
+
+    A missing cert/key pair is tolerated on loopback, or when the operator
+    explicitly opts out with HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1; anything else
+    fails startup instead of silently exposing check-in traffic (box
+    signatures, score responses, directives) on the network.
+    """
+    if tls_cert and tls_key:
+        return
+    if _is_loopback_bind(bind_host):
+        return
+    if os.environ.get("HUITZILOPOCHTLI_ALLOW_PLAINTEXT") == "1":
+        print(
+            "WARNING: HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1; serving plaintext HTTP "
+            f"on non-loopback bind {bind_host}",
+            file=sys.stderr,
+        )
+        return
+    raise RuntimeError(
+        f"refusing to bind {bind_host} without TLS: set HUITZILOPOCHTLI_TLS_CERT "
+        "and HUITZILOPOCHTLI_TLS_KEY, bind to a loopback address, or set "
+        "HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1 to explicitly allow plaintext"
+    )
+
+
 def _resolve_server_secret(store: Store) -> bytes:
     secret_env = os.environ.get("HUITZILOPOCHTLI_SERVER_SECRET")
     if secret_env:
@@ -1171,6 +1213,7 @@ def main() -> None:
         context.load_cert_chain(tls_cert, tls_key)
         scheme = "https"
     else:
+        _enforce_tls_for_bind(bind_host, tls_cert, tls_key)
         print(
             "WARNING: running without TLS; set HUITZILOPOCHTLI_TLS_CERT/HUITZILOPOCHTLI_TLS_KEY "
             "to enable it"
