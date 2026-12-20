@@ -7,7 +7,6 @@ ensure_configuration/ensure_attachment's idempotency and content-addressing logi
 """
 import json
 import os
-from types import SimpleNamespace
 
 import pytest
 
@@ -44,14 +43,19 @@ def test_resolve_vulndb_url_precedence(monkeypatch):
 
 
 def test_run_vulndb_cli_accepts_pretty_printed_json(monkeypatch, tmp_path):
-    cli_dir = tmp_path / "cli"
-    monkeypatch.setattr(vulndb, "resolve_vulndb_cli_dir", lambda explicit=None: str(cli_dir))
-    result = SimpleNamespace(
-        returncode=0,
-        stdout='[\n  {"name": "example"}\n]\n',
-        stderr="",
+    """Pretty-printed (multi-line) JSON output still parses via the
+    last-line/full-output fallback. Drives a real fake CLI subprocess —
+    the capture path is bounded_proc.run_capped, not a mockable run()."""
+    vdir = tmp_path / "vulndb-cli"
+    pkg = vdir / "vulndb_cli"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "cli.py").write_text("# marker for resolve_vulndb_cli_dir\n")
+    (pkg / "__main__.py").write_text(
+        "import json\nprint(json.dumps([{'name': 'example'}], indent=2))\n"
     )
-    monkeypatch.setattr(vulndb.subprocess, "run", lambda *args, **kwargs: result)
+    monkeypatch.setattr(vulndb, "resolve_vulndb_cli_dir",
+                        lambda explicit=None: str(vdir))
     assert vulndb._run_vulndb_cli(["list", "--json"], "http://catalog") == [
         {"name": "example"}
     ]
@@ -298,3 +302,36 @@ def test_upload_attachment_accepts_plain_basename(fake_vulndb, tmp_path):
     src.write_bytes(b"x")
     att = vulndb.upload_attachment(base_url, config, str(src), "payload.bin")
     assert att["original_name"] == "payload.bin"
+
+
+def _install_noisy_vulndb_cli(tmp_path, nbytes=100000):
+    """A fake vulndb-cli that emits `nbytes` on stdout."""
+    vdir = tmp_path / "vulndb-cli"
+    pkg = vdir / "vulndb_cli"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "cli.py").write_text("# marker for resolve_vulndb_cli_dir\n")
+    (pkg / "__main__.py").write_text(f"print('y' * {nbytes})\n")
+    return str(vdir)
+
+
+def test_run_vulndb_cli_rejects_output_over_the_capture_limit(tmp_path, monkeypatch):
+    """#138: same unbounded-capture issue as nakon (#137) — output over the
+    cap must fail closed instead of buffering without limit."""
+    vdir = _install_noisy_vulndb_cli(tmp_path)
+    monkeypatch.setattr(vulndb, "resolve_vulndb_cli_dir",
+                        lambda explicit=None: vdir)
+    monkeypatch.setattr(vulndb, "_OUTPUT_LIMIT_BYTES", 1024)
+    with pytest.raises(vulndb.VulndbError, match="output capture limit"):
+        vulndb._run_vulndb_cli(["list", "--json"], "http://catalog")
+
+
+def test_run_vulndb_cli_output_under_the_limit_still_parses(tmp_path, monkeypatch):
+    vdir = _install_noisy_vulndb_cli(tmp_path, nbytes=100)
+    monkeypatch.setattr(vulndb, "resolve_vulndb_cli_dir",
+                        lambda explicit=None: vdir)
+    monkeypatch.setattr(vulndb, "_OUTPUT_LIMIT_BYTES", 65536)
+    # 100 y's is not JSON -> unparseable-output error, proving the small
+    # output flowed through the bounded capture path.
+    with pytest.raises(vulndb.VulndbError, match="unparseable JSON"):
+        vulndb._run_vulndb_cli(["list", "--json"], "http://catalog")

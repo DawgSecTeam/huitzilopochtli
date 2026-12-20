@@ -11,7 +11,12 @@ import subprocess
 import sys
 import tempfile
 
+from boxbuilder.bounded_proc import OutputLimitExceeded, run_capped
+
 _DEFAULT_VULNDB_URL = "http://127.0.0.1:3000"
+# Per-stream cap on captured vulndb-cli output (see bounded_proc): a runaway
+# CLI must not be able to exhaust the parent's memory.
+_OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024
 _BOXBUILDER_DIR = os.path.dirname(os.path.abspath(__file__))
 _THEME_SEED_DIR = os.path.join(_BOXBUILDER_DIR, "vulndb_theme_configs")
 _VULN_SEED_DIR = os.path.join(_BOXBUILDER_DIR, "vulndb_vuln_configs")
@@ -140,14 +145,13 @@ def _run_vulndb_cli(args: list, base_url: str, stdin_str: str = None,
                     timeout: int = 60, cli_dir: str = None):
     """`python3 -m vulndb_cli <args> --url <base> --yes` (cwd=cli_dir),
     parsing the last stdout JSON line; None on empty output. --yes always:
-    no TTY here, and every write was already boxbuilder's decision."""
+    no TTY here, and every write was already boxbuilder's decision.
+    Output capture is size-bounded (bounded_proc.run_capped)."""
     cli_dir = cli_dir or resolve_vulndb_cli_dir()
     cmd = [sys.executable, "-m", "vulndb_cli", *args, "--url", base_url, "--yes"]
     try:
-        result = subprocess.run(
-            cmd, cwd=cli_dir, capture_output=True, text=True,
-            input=stdin_str, timeout=timeout,
-        )
+        result = run_capped(cmd, cwd=cli_dir, input_text=stdin_str,
+                            timeout=timeout, limit=_OUTPUT_LIMIT_BYTES)
     except FileNotFoundError as e:
         raise VulndbError(f"failed to invoke vulndb-cli: {e}") from e
     except subprocess.TimeoutExpired as e:
@@ -155,6 +159,12 @@ def _run_vulndb_cli(args: list, base_url: str, stdin_str: str = None,
             f"vulndb-cli timed out after {timeout}s: {' '.join(args)}",
             returncode=124,
             stderr=(e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or "")),
+        ) from e
+    except OutputLimitExceeded as e:
+        raise VulndbError(
+            f"vulndb-cli {' '.join(args)} exceeded the output capture limit "
+            f"({e.limit} bytes on {e.stream})",
+            returncode=1,
         ) from e
 
     if result.returncode != 0:
