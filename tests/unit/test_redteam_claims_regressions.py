@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from common.schema import SCHEMA_VERSION
-from engine import admin_operations, claims, competition, leaderboard
+from engine import admin_operations, claims, competition, leaderboard, pools
 from engine import scenario as scenario_mod, sweeper
 from engine import workshop
 from engine.routes import public as public_routes
@@ -311,7 +311,9 @@ def test_reissue_requests_keep_database_and_portal_on_the_same_code(
     slot = store.list_run_slots(player.player_id)[0]
     store.set_slot_claim(slot.slot_id, "https://portal.example/r/vm-1",
                          uid="vm-1", ticket="claim-ticket")
-    monkeypatch.setattr(claims, "config", lambda: ("https://portal.example", "secret"))
+    # The refactored reissue handler reads pools.config() (claims.config is
+    # only a re-export; patching it does not affect pools' own lookups).
+    monkeypatch.setattr(pools, "config", lambda: ("https://portal.example", "secret"))
     real_mint = claims.mint_join_code
     mint_lock = threading.Lock()
     push_lock = threading.Lock()
@@ -339,7 +341,7 @@ def test_reissue_requests_keep_database_and_portal_on_the_same_code(
             assert release_first_push.wait(5)
 
     monkeypatch.setattr(claims, "mint_join_code", mint)
-    monkeypatch.setattr(claims.workshop, "push_prebind", push)
+    monkeypatch.setattr(workshop, "push_prebind", push)
     handlers = [_PlayerActionHandler(store), _PlayerActionHandler(store)]
     errors = []
 
@@ -413,10 +415,12 @@ def test_public_console_open_still_opens_a_current_reservation(
     store.update_player(
         player.player_id, claim_url="https://portal.example/r/current",
         claim_uid="current-vm", claim_expires_at=time.time() + 600)
-    monkeypatch.setattr(claims, "config",
+    # The refactored console-open handler reads pools.config() and
+    # workshop.open_vm directly; patch the modules it actually uses.
+    monkeypatch.setattr(pools, "config",
                         lambda: ("https://portal.example", "secret"))
     monkeypatch.setattr(
-        claims.workshop, "open_vm",
+        workshop, "open_vm",
         lambda *_args, **_kwargs: {"url": "https://portal.example/r/current"})
     handler = _PublicOpenHandler(store, player.player_id)
     handler._handle_console_open(player.player_id, "")
