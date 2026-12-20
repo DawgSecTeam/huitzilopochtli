@@ -1,5 +1,6 @@
 """Honor and ranked agent runtime orchestration (stdlib-only)."""
 import json
+import math
 import os
 import random
 import shutil
@@ -829,7 +830,10 @@ def _ranked_loop(config, manifest, ctx) -> None:
         interval = config.checkin_interval_s
         if last_response is not None:
             nxt = last_response.next_checkin_s
-            if isinstance(nxt, (int, float)) and not isinstance(nxt, bool) and nxt > 0:
+            if (isinstance(nxt, (int, float)) and not isinstance(nxt, bool)
+                    and math.isfinite(nxt) and nxt > 0):
+                # json.loads accepts Infinity/NaN literals; a non-finite
+                # engine value must never reach time.sleep().
                 interval = nxt
         if run_finished:
             interval = max(interval, 60)

@@ -279,6 +279,57 @@ def test_ranked_loop_survives_bad_directive_and_honors_next_checkin_s(
     assert (tmp_path / "report.html").exists()
 
 
+def test_ranked_loop_ignores_non_finite_next_checkin_s(tmp_path, monkeypatch):
+    """#165/#111: Python's json.loads accepts Infinity/NaN literals, so a
+    malicious or broken engine can send next_checkin_s=Infinity. It must
+    not reach time.sleep() (OverflowError) — the loop falls back to the
+    configured checkin interval."""
+    import math
+
+    from common.schema import Mode
+
+    config = _FakeConfig(tmp_path)
+    config.report_path = str(tmp_path / "report.html")
+    config.checkin_interval_s = 7
+    config.mode = Mode.RANKED
+    manifest = _FakeManifest()
+    manifest.checks = []
+    manifest.theme = None
+
+    class _InfClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def checkin(self, bundle):
+            return _FakeResponse(directives=[],
+                                 next_checkin_s=float("inf"))
+
+    sleeps = []
+
+    def _fake_sleep(s):
+        sleeps.append(s)
+        if len(sleeps) >= 2:
+            raise _StopLoop
+
+    monkeypatch.setattr(runtime.agent.transport, "TransportClient", _InfClient)
+    monkeypatch.setattr(runtime.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(runtime.agent.collector, "run_all", lambda checks, ctx: [])
+    monkeypatch.setattr("agent.runtime._ensure_enrolled", lambda *a: False)
+
+    identity = agent.identity.Identity(
+        box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
+    monkeypatch.setattr(runtime.agent.identity, "load_or_create",
+                        lambda path: identity)
+
+    with pytest.raises(_StopLoop):
+        runtime.run_ranked(config, manifest, ctx=None)
+
+    assert len(sleeps) == 2
+    for s in sleeps:
+        assert math.isfinite(s), f"non-finite sleep interval: {s!r}"
+        assert 7 <= s <= 8.1  # configured 7 s interval + bounded jitter
+
+
 def test_run_over_response_is_rendered_before_exit(tmp_path, monkeypatch):
     """The run-over response must be published, not dropped: its frozen score
     carries the forensics results — including 'answered — not correct' — that
