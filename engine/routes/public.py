@@ -11,6 +11,45 @@ from urllib.parse import parse_qs, urlsplit
 from engine import claims, competition, web, workshop
 
 
+def _verify_seat_recovery_code(server_secret: bytes, player_id: str,
+                               credential: bytes, now: float) -> bool:
+    """Verify against one explicit UTC-day window, including its boundary."""
+    expected = claims.seat_recovery_code(server_secret, player_id, now=now)
+    return hmac.compare_digest(expected.encode("ascii"), credential)
+
+
+def _form_text(form: dict, key: str) -> str:
+    """Return a form value only when it is safe for SQLite and UTF-8 HTML."""
+    try:
+        value = str(form.get(key, ""))
+        value.encode("utf-8")
+        return value
+    except Exception:
+        # JSON decoders can produce lone UTF-16 surrogates.  Treat them like
+        # malformed form input rather than letting a later bind or render drop
+        # the connection with UnicodeEncodeError.
+        return ""
+
+
+def _check_claims_csrf(server_secret: bytes, player_id: str, token) -> bool:
+    """Coerce array-like tokens and turn decoding/comparison errors into a miss."""
+    if not token:
+        return False
+    try:
+        return claims.check_csrf(server_secret, player_id, str(token))
+    except Exception:
+        return False
+
+
+def _public_console_link(record, player_id: str, scenario_name=None):
+    """Return a revision link only while the portal reservation is valid."""
+    if claims.claim_url_expired(record):
+        return None
+    url = (record.get("claim_url") if isinstance(record, dict)
+           else record.claim_url)
+    return claims.console_link(player_id, url, scenario_name)
+
+
 class PublicRoutesMixin:
     """Public player-facing routes (join, recover, claim status, team, leave)."""
 
@@ -80,16 +119,18 @@ class PublicRoutesMixin:
     def _player_box_links(self, comp, player):
         boxes = competition.seat_boxes_view(self.store, comp, player)
         for box in boxes:
-            box["claim_url"] = claims.console_link(player.player_id, box["claim_url"],
-                                                   box["scenario_name"])
+            box["claim_url"] = _public_console_link(
+                box, player.player_id, box["scenario_name"])
             box.pop("claim_uid", None)
+            box.pop("claim_expires_at", None)
         return boxes
 
     def _render_player_run(self, comp, player, query: str, *, admin: bool) -> None:
         csrf = claims.player_csrf(self.server_secret, player.player_id)
         fragment = parse_qs(query).get("frag", [""])[0]
         boxes = self._player_box_links(comp, player)
-        view_player = replace(player, claim_url=claims.console_link(player.player_id, player.claim_url))
+        view_player = replace(
+            player, claim_url=_public_console_link(player, player.player_id))
         if fragment == "player-boxes":
             # Claim data is written by the claim worker and the sweeper.
             # A browser refresh should never wait on a portal request.
@@ -130,7 +171,7 @@ class PublicRoutesMixin:
                 "player_id": player.player_id, "name": player.display_name,
                 "status": player.status, "box_id": player.box_id,
                 "started_at": player.started_at, "ends_at": player.ends_at,
-                "claim_url": claims.console_link(player.player_id, player.claim_url),
+                "claim_url": _public_console_link(player, player.player_id),
             },
             "competition": competition.public_competition_payload(self.store, comp)
             if comp else None,
@@ -160,7 +201,7 @@ class PublicRoutesMixin:
             "competition_slug": comp.slug if comp else None,
         }
         payload.update(claims.describe(player))
-        payload["claim_url"] = claims.console_link(player.player_id, player.claim_url)
+        payload["claim_url"] = _public_console_link(player, player.player_id)
         if comp is not None:
             boxes = self._player_box_links(comp, player)
             if boxes:
@@ -173,7 +214,7 @@ class PublicRoutesMixin:
                 or (self._verified_player_id() != player_id and not is_admin)):
             self._send_html(403, web.error_page(403, "Player session required", "", "/"))
             return
-        if self._rate_limited():
+        if self._rate_limited("console-open"):
             return
         player = self.store.get_player(player_id)
         comp = self.store.get_competition(player.competition_id) if player else None
@@ -192,25 +233,28 @@ class PublicRoutesMixin:
         slot = self.store.get_run_slot(player_id, scenario_name)
         target = slot or (player if scenario_name == comp.scenario_name else None)
         revision = (params.get("claim") or [None])[0]
-        link = claims.console_link(player_id, target.claim_url) if target else None
+        link = _public_console_link(target, player_id) if target else None
         if revision and (not link or parse_qs(urlsplit(link).query).get("claim") != [revision]):
             self._send_html(410, web.error_page(410, "This VM link was replaced", "", back))
             return
         end = competition.effective_run_end(comp, player)
         now = time.time()
         access_end = max(player.finished_at or 0.0, end or 0.0) + claims.post_run_grace_s()
-        if (target is None or not target.claim_url or target.box_released_at is not None
+        if (target is None or not target.claim_url
+                or claims.claim_url_expired(target, now)
+                or target.box_released_at is not None
                 or target.status in ("releasing", "reclaiming")
                 or (comp.scheduled_end_at is not None and now >= comp.scheduled_end_at)
                 or (end is not None and now >= access_end)):
             self._send_html(410, web.error_page(410, "VM unavailable", "", back))
             return
-        base, _secret = claims.config()
+        base, secret = claims.config()
         if not base:
             self._send_html(503, web.error_page(503, "Workshop unavailable", "", back))
             return
         try:
-            result = workshop.open_vm(base, target.claim_uid) if target.claim_uid else {}
+            result = workshop.open_vm(
+                base, target.claim_uid, secret=secret) if target.claim_uid else {}
         except workshop.WorkshopError as exc:
             # Older Workshop releases supplied a short-lived console URL directly.
             if getattr(exc, "status", None) != 405:
@@ -226,18 +270,13 @@ class PublicRoutesMixin:
         current_comp = self.store.get_competition(comp.id)
         if (not current or current.claim_uid != target.claim_uid
                 or current.claim_url != target.claim_url
+                or claims.claim_url_expired(current)
                 or current.status in ("releasing", "reclaiming") or not current_comp
                 or current_comp.status != "live"
                 or (self._verified_player_id() != player_id and not is_admin)):
             self._send_html(410, web.error_page(410, "VM unavailable", "", back))
             return
-        try:
-            parsed = urlsplit(url) if isinstance(url, str) else None
-            valid = (parsed is not None and parsed.scheme in ("https", "http")
-                     and parsed.hostname and not any(ord(ch) < 32 for ch in url))
-        except ValueError:
-            valid = False
-        if not valid:
+        if not workshop.valid_console_url(base, url):
             self._send_html(502, web.error_page(502, "Could not open the VM", "", back))
             return
         self._redirect(url)
@@ -255,13 +294,13 @@ class PublicRoutesMixin:
         except Exception:
             self._send_json(400, {"error": "malformed form"})
             return
-        if not claims.check_csrf(self.server_secret, player_id, form.get("csrf")):
+        if not _check_claims_csrf(self.server_secret, player_id, form.get("csrf")):
             self._send_json(403, {"error": "invalid csrf token"})
             return
         comp = self.store.get_competition(player.competition_id)
         back = claims._back_url(comp, self._public_base()) if comp else ""
         slot = None
-        wanted = str(form.get("scenario", "") or "")
+        wanted = _form_text(form, "scenario")
         if wanted and comp is not None:
             slot = self.store.get_run_slot(player_id, wanted)
             if slot is None:
@@ -270,7 +309,18 @@ class PublicRoutesMixin:
         result = claims.reclaim(self.store, comp, player, back_url=back,
                                 slot=slot, expected_url=form.get("expected_url"))
         if result.get("url"):
-            result["url"] = claims.console_link(player_id, result["url"], wanted or None)
+            # ``reclaim`` may return a portal URL while another request has
+            # already replaced the reservation.  Re-read the mirror/slot and
+            # only publish a revision link for the row that was actually
+            # stored; an expired portal URL must not be offered again here.
+            fresh = self.store.get_player(player_id)
+            target = (claims._claim_slot(self.store, comp, fresh, slot)
+                      if fresh is not None and comp is not None else None)
+            if target is None or target.claim_url != result["url"]:
+                result["url"] = None
+            else:
+                result["url"] = _public_console_link(
+                    target, player_id, wanted or None)
         self.store.add_audit(
             "player", "claim_reclaim", comp.id if comp else None, player_id,
             details_json=json.dumps({"ok": bool(result.get("ok")),
@@ -292,7 +342,7 @@ class PublicRoutesMixin:
         self._redirect(run_url)
 
     def _handle_public_join(self, slug: str) -> None:
-        if self._rate_limited():
+        if self._rate_limited("public-join"):
             return
         if not self._same_origin_post():
             self._send_html(403, web.error_page(
@@ -316,7 +366,7 @@ class PublicRoutesMixin:
                 return
             self._send_html(409, web.join_form_page(comp, blocked_comp=current))
             return
-        name = str(form.get("name", ""))
+        name = _form_text(form, "name")
         # The cookie is the primary identity, but a cleared cookie must not
         # turn one person into two competitors: while a name is live in an
         # active run it cannot be reused elsewhere.
@@ -349,7 +399,11 @@ class PublicRoutesMixin:
         player, _code, error = competition.create_player_with_code(
             self.store, comp, name, self.server_secret)
         if error:
-            self._send_html(400, web.join_form_page(comp, error, submitted_name=name))
+            status = (409 if error ==
+                      "That name is already in use in another live competition."
+                      else 400)
+            self._send_html(status, web.join_form_page(
+                comp, error, submitted_name=name))
             return
         self.store.add_audit("player", "join_reserved", comp.id, player.player_id,
                              details_json=json.dumps({"name": player.display_name}),
@@ -367,7 +421,7 @@ class PublicRoutesMixin:
         })
 
     def _handle_public_recover(self, slug: str) -> None:
-        if self._rate_limited():
+        if self._rate_limited("public-recover"):
             return
         if not self._same_origin_post():
             self._send_html(403, web.error_page(
@@ -389,8 +443,8 @@ class PublicRoutesMixin:
             form = self._read_form()
         except Exception:
             form = {}
-        name = str(form.get("name", ""))
-        credential = str(form.get("recovery_code", "")).strip().lower().encode("utf-8")
+        name = _form_text(form, "name")
+        credential = _form_text(form, "recovery_code").strip().lower().encode("utf-8")
         cookie = None
         with self.store.atomic():
             seated, current = self._current_player()
@@ -398,8 +452,9 @@ class PublicRoutesMixin:
                     and competition.validate_display_name(name) is None):
                 other = self.store.find_active_player_by_name(competition.normalize_name(name))
                 if other is not None and other.competition_id == comp.id:
-                    expected = claims.seat_recovery_code(self.server_secret, other.player_id)
-                    if hmac.compare_digest(expected.encode(), credential):
+                    if _verify_seat_recovery_code(
+                            self.server_secret, other.player_id, credential,
+                            time.time()):
                         self.store.revoke_captain_sessions(other.player_id)
                         cookie = self._player_cookie_header(other.player_id)
                         self.store.add_audit(
@@ -426,7 +481,8 @@ class PublicRoutesMixin:
         recovery_code = ""
         if (session == (player.player_id, None)
                 and os.environ.get("HUITZILOPOCHTLI_DISABLE_NAME_RECOVERY") != "1"):
-            recovery_code = claims.seat_recovery_code(self.server_secret, player.player_id)
+            recovery_code = claims.seat_recovery_code(
+                self.server_secret, player.player_id, now=time.time())
         return {"team_members": self.store.list_team_members(player.player_id),
                 "team_url": url, "recovery_code": recovery_code}
 
@@ -490,7 +546,7 @@ class PublicRoutesMixin:
         """POST /c/<slug>/team/<token>: the landing page's name form. The link is
         the credential (128-bit, HMAC-hashed server-side); the CSRF token is derived
         from the seat it resolves to."""
-        if self._rate_limited():
+        if self._rate_limited("team-join"):
             return
         if not self._same_origin_post():
             self._send_html(403, web.error_page(
@@ -537,13 +593,13 @@ class PublicRoutesMixin:
         except Exception:
             form = {}
         csrf = claims.player_csrf(self.server_secret, player.player_id)
-        if not claims.check_csrf(self.server_secret, player.player_id,
-                                 form.get("csrf")):
+        if not _check_claims_csrf(self.server_secret, player.player_id,
+                                  form.get("csrf")):
             self._send_html(403, web.error_page(
                 403, "Invalid CSRF token",
                 "Go back, reload the page, and try again.", "/"))
             return
-        raw_name = str(form.get("name", ""))
+        raw_name = _form_text(form, "name")
         handle = competition.validate_member_handle(raw_name)
         if handle is None:
             self._send_html(400, web.team_join_page(
@@ -596,23 +652,34 @@ class PublicRoutesMixin:
                 or not competition.is_active_player(player, current)):
             self._redirect("/")
             return
+        session = self._player_session()
+        if session != (player.player_id, None):
+            # Member sessions have handle_norm populated. Only a captain
+            # session may rotate the shared link or change team membership.
+            self._send_html(403, web.error_page(
+                403, "Captain access required",
+                "Only the team captain can manage the team link and members.",
+                f"/c/{comp.slug}/me"))
+            return
         try:
             form = self._read_form()
         except Exception:
             form = {}
-        if not claims.check_csrf(self.server_secret, player.player_id,
-                                 form.get("csrf")):
+        if not _check_claims_csrf(self.server_secret, player.player_id,
+                                  form.get("csrf")):
             self._send_html(403, web.error_page(
                 403, "Invalid CSRF token",
                 "Go back, reload the page, and try again.",
                 f"/c/{comp.slug}/me"))
             return
         action = form.get("action")
-        handle = competition.validate_member_handle(str(form.get("handle", "")))
+        handle = competition.validate_member_handle(_form_text(form, "handle"))
         with self.store.atomic():
             fresh, current = self._current_player()
+            session = self._player_session()
             if (fresh is None or fresh.player_id != player.player_id
-                    or not competition.is_active_player(fresh, current)):
+                    or not competition.is_active_player(fresh, current)
+                    or session != (fresh.player_id, None)):
                 changed = False
             elif action == "rotate":
                 changed = competition.rotate_team_token(self.store, fresh, self.server_secret)
@@ -651,8 +718,8 @@ class PublicRoutesMixin:
             form = self._read_form()
         except Exception:
             form = {}
-        if not claims.check_csrf(self.server_secret, player.player_id,
-                                 form.get("csrf")):
+        if not _check_claims_csrf(self.server_secret, player.player_id,
+                                  form.get("csrf")):
             self._send_html(403, web.error_page(
                 403, "Invalid CSRF token",
                 "Go back, reload the page, and try again.", "/"))

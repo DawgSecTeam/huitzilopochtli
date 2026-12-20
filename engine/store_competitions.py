@@ -8,6 +8,9 @@ from typing import Optional
 from engine.store_records import CompetitionRecord
 
 
+_UNSET = object()
+
+
 class CompetitionsMixin:
     """Competition lifecycle, lineup, and pool pinning queries."""
 
@@ -310,7 +313,8 @@ class CompetitionsMixin:
             ).fetchall()
         return [self._competition_from_row(r) for r in rows]
 
-    def update_competition(self, comp_id: str, **fields) -> None:
+    def update_competition(self, comp_id: str, *, expected_statuses=None,
+                           expected_scheduled_end_at=_UNSET, **fields) -> bool:
         allowed = {"slug", "name", "scenario_name", "scenario_version", "status",
                    "join_open", "max_players", "max_team_members", "duration_s",
                    "workshop_pool_code", "workshop_pool_name", "auto_end",
@@ -326,13 +330,24 @@ class CompetitionsMixin:
                                         "leaderboard_hidden")
                         and isinstance(v, bool) else v)
         if not sets:
-            return
+            return False
+        where = "id = ?"
         vals.append(comp_id)
+        if expected_statuses is not None:
+            if isinstance(expected_statuses, str):
+                expected_statuses = (expected_statuses,)
+            placeholders = ",".join("?" for _ in expected_statuses)
+            where += f" AND status IN ({placeholders})"
+            vals.extend(expected_statuses)
+        if expected_scheduled_end_at is not _UNSET:
+            where += " AND scheduled_end_at IS ?"
+            vals.append(expected_scheduled_end_at)
         with self._lock:
-            self._conn.execute(
-                f"UPDATE competitions SET {', '.join(sets)} WHERE id = ?", vals
+            cur = self._conn.execute(
+                f"UPDATE competitions SET {', '.join(sets)} WHERE {where}", vals
             )
             self._commit()
+            return cur.rowcount == 1
 
     def start_competition(self, comp_id: str) -> bool:
         now = time.time()
@@ -356,17 +371,18 @@ class CompetitionsMixin:
                 "ended_at = ? WHERE id = ? AND status IN ('draft', 'live')",
                 (now, comp_id)
             )
-            self._conn.execute(
-                "UPDATE players SET status = 'finished', finished_at = ?, "
-                "ends_at = MIN(COALESCE(ends_at, ?), ?) "
-                "WHERE competition_id = ? AND status = 'running'",
-                (now, now, now, comp_id),
-            )
-            self._conn.execute(
-                "UPDATE run_slots SET status = 'finished' "
-                "WHERE competition_id = ? AND status = 'running'",
-                (comp_id,),
-            )
+            if cur.rowcount:
+                self._conn.execute(
+                    "UPDATE players SET status = 'finished', finished_at = ?, "
+                    "ends_at = MIN(COALESCE(ends_at, ?), ?) "
+                    "WHERE competition_id = ? AND status = 'running'",
+                    (now, now, now, comp_id),
+                )
+                self._conn.execute(
+                    "UPDATE run_slots SET status = 'finished' "
+                    "WHERE competition_id = ? AND status = 'running'",
+                    (comp_id,),
+                )
             self._commit()
             return cur.rowcount == 1
 
