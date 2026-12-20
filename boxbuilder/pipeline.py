@@ -213,8 +213,10 @@ def plant_box(spec: BoxSpec, artifacts_dir: str, bundle_path: Optional[str] = No
         effective_nakon_config = spec.nakon_config
 
     provider, handle = _resolve_provider(spec.provider, provider_factory, log)
-    machine_name = nakon.first_machine_name(effective_nakon_config)
     try:
+        # Inside the try: if machine selection fails, the finally below must
+        # still stop the provider handle we just started (#148).
+        machine_name = nakon.first_machine_name(effective_nakon_config)
         derived = nakon.derive_deploy_config(
             effective_nakon_config, machine_name,
             host=handle.addr, user=handle.user, password=handle.password,
