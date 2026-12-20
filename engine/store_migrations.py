@@ -135,10 +135,16 @@ class MigrationsMixin:
             )),
             ("competitions", (
                 ("max_team_members", "INTEGER NOT NULL DEFAULT 10"),
+                ("separate_team_networks", "INTEGER NOT NULL DEFAULT 0"),
             )),
             ("competition_pools", (
                 ("pool_spec_json", "TEXT"),
                 ("owned", "INTEGER NOT NULL DEFAULT 1"),
+            )),
+            ("run_slots", (
+                ("claim_vmid", "INTEGER"),
+                ("network_attached_at", "REAL"),
+                ("network_error", "TEXT"),
             )),
         ):
             cols = self._table_columns(table)

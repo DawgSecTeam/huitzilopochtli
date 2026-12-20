@@ -29,10 +29,85 @@ def login_page(error: str = "", csrf: str = "") -> str:
     return layout("Admin login", body, admin=False, body_class="login-body")
 
 
+def _render_network_access_banner(network_access: Optional[dict]) -> str:
+    """Compact Proxmox/portal team-network access indicator on the admin dashboard."""
+    if not network_access:
+        return ""
+    status = network_access.get("status") or "unconfigured"
+    token_id = network_access.get("token_id")
+    zone = network_access.get("zone")
+    nic = network_access.get("nic") or "net1"
+    err = network_access.get("error") or ""
+    perms = network_access.get("permissions") or {}
+    missing = network_access.get("missing_permissions") or []
+
+    if status == "portal_ready":
+        return callout(
+            "ok",
+            "<strong>Team Proxmox networks:</strong> Ready via workshop portal API.",
+        )
+    if status == "ready":
+        z_txt = f"zone <code>{esc(zone)}</code>" if zone else "SDN"
+        t_txt = f"key <code>{esc(token_id)}</code>" if token_id else "Proxmox API"
+        return callout(
+            "ok",
+            f"<strong>Team Proxmox networks:</strong> Ready via Proxmox API "
+            f"({t_txt}, {z_txt}, NIC <code>{esc(nic)}</code>).",
+        )
+    if status == "missing_permissions":
+        t_txt = f" <code>{esc(token_id)}</code>" if token_id else ""
+        miss_txt = ", ".join(f"<code>{esc(p)}</code>" for p in missing)
+        rows = "".join(
+            f'<li><code>{esc(p)}</code>: '
+            f'{"granted" if ok else "<strong>missing</strong>"}</li>'
+            for p, ok in perms.items()
+        )
+        details = f'<ul class="muted">{rows}</ul>' if rows else ""
+        return callout(
+            "warn",
+            f"<strong>Team Proxmox networks:</strong> Proxmox API key{t_txt} "
+            f"does not have access &mdash; missing {miss_txt}.",
+            details=details,
+            summary="Show checked privileges",
+        )
+    if status in ("auth_failed", "zone_missing", "unreachable", "misconfigured"):
+        return callout(
+            "warn",
+            f"<strong>Team Proxmox networks:</strong> {esc(err or status)}",
+        )
+    return callout(
+        "info",
+        "<strong>Team Proxmox networks:</strong> Not configured "
+        "(workshop portal does not advertise team-network support and no "
+        "Proxmox API key is set on the engine).",
+    )
+
+
+def _network_access_inline_hint(network_access: Optional[dict]) -> str:
+    if not network_access:
+        return "Dynamically creates an isolated Proxmox network for each team."
+    status = network_access.get("status") or "unconfigured"
+    if status == "portal_ready":
+        return "Dynamically creates an isolated Proxmox network per team (ready via workshop portal)."
+    if status == "ready":
+        zone = network_access.get("zone") or ""
+        nic = network_access.get("nic") or "net1"
+        return (f"Dynamically creates an isolated Proxmox SDN VNet per team "
+                f"(ready via Proxmox API · zone {zone} · {nic}).")
+    if status == "missing_permissions":
+        miss = ", ".join(network_access.get("missing_permissions") or [])
+        return f"Warning: Proxmox API key lacks required access (missing {miss})."
+    if network_access.get("error"):
+        return f"Warning: {network_access['error']}"
+    return ("Not configured yet: portal does not advertise support and no "
+            "engine Proxmox API credentials are set.")
+
+
 def admin_dashboard_page(comps: list, players_by_comp: dict,
                          csrf: str, msg: str = "",
                          pool_warn: Optional[dict] = None,
-                         pool_counts: Optional[dict] = None) -> str:
+                         pool_counts: Optional[dict] = None,
+                         network_access: Optional[dict] = None) -> str:
     pool_warn = pool_warn or {}
     pool_counts = pool_counts or {}
 
@@ -115,6 +190,7 @@ def admin_dashboard_page(comps: list, players_by_comp: dict,
                             "Create a draft, pick its boxes, then start it when teams are ready.")
     body = f"""{page_header("Admin console", actions=new_btn)}
 {callout("ok", esc(msg)) if msg else ""}
+{_render_network_access_banner(network_access)}
 <div id="dash" class="admin-stack" data-poll="30000" data-live="score">{inner}</div>"""
     return layout("Admin", body, admin=True, current="admin")
 
@@ -199,7 +275,8 @@ def admin_audit_page(rows: list, comps: list, *, competition_id: str = "",
 
 
 def admin_new_competition_page(scenarios: list, csrf: str, error: str = "",
-                               values: Optional[dict] = None) -> str:
+                               values: Optional[dict] = None,
+                               network_access: Optional[dict] = None) -> str:
     vals = values or {}
     selected_scens = set(vals.get("scenario") or [])
     opts, unusable = [], []
@@ -231,6 +308,8 @@ def admin_new_competition_page(scenarios: list, csrf: str, error: str = "",
     max_team_val = esc(vals.get("max_team_members", "10"))
     duration_val = esc(vals.get("duration_min", "120"))
     auto_end_checked = " checked" if vals.get("auto_end") in ("1", "on", "true", True) else ""
+    sep_nets_checked = " checked" if vals.get("separate_team_networks") in ("1", "on", "true", True) else ""
+    sep_nets_hint = esc(_network_access_inline_hint(network_access))
     accent_val = esc(sanitize_accent(vals.get("accent")) if vals.get("accent") else "#5f4a38")
     body = f"""<div class="form-page wide">
 {page_header("New competition", crumbs=crumbs(("Dashboard", "/admin"), ("New competition", "")))}
@@ -254,6 +333,7 @@ def admin_new_competition_page(scenarios: list, csrf: str, error: str = "",
 <label>Run duration (minutes)<input name="duration_min" type="number" min="1" value="{duration_val}"></label>
 </div>
 <label class="check"><input type="checkbox" name="auto_end" value="1"{auto_end_checked} aria-describedby="help-auto-end"><span class="txt">End when all runs finish<span class="help" id="help-auto-end">After joins close, release the pool when the final team finishes.</span></span></label>
+<label class="check"><input type="checkbox" name="separate_team_networks" value="1"{sep_nets_checked} aria-describedby="help-team-nets"><span class="txt">Separate Proxmox network per team<span class="help" id="help-team-nets">{sep_nets_hint}</span></span></label>
 </fieldset>
 <fieldset><legend>Appearance</legend>
 <label>Accent color<input name="accent" type="color" value="{accent_val}"></label>
@@ -535,6 +615,55 @@ def _render_pool_manage_card(comp: CompetitionRecord, csrf: str,
     return card("Pool configuration & selection", "".join(sections), cls="pool-manage")
 
 
+def _render_team_networks_card(comp: CompetitionRecord,
+                               team_networks: Optional[list],
+                               players: list,
+                               slots_by_player: Optional[dict],
+                               network_access: Optional[dict]) -> str:
+    if not getattr(comp, "separate_team_networks", False):
+        return ""
+    by_player = {p.player_id: p.display_name for p in players}
+    nets = team_networks or []
+    rows = []
+    for n in nets:
+        team_label = by_player.get(n.player_id) or n.player_id
+        tag_sub = []
+        if n.tag is not None:
+            tag_sub.append(f"tag {n.tag}")
+        if n.subnet:
+            tag_sub.append(n.subnet)
+        detail = " · ".join(tag_sub) if tag_sub else "–"
+        vmids = [
+            str(s.claim_vmid)
+            for s in ((slots_by_player or {}).get(n.player_id) or [])
+            if s.claim_vmid is not None and s.box_released_at is None
+        ]
+        vm_cell = ", ".join(f"<code>{esc(v)}</code>" for v in vmids) or '<span class="muted">–</span>'
+        st_cls = {"ready": "live", "pending": "draft", "deleting": "draft",
+                  "error": "ended", "deleted": "ended"}.get(n.status, "muted")
+        err_html = (f'<div class="team-claim-error small">{esc(n.error)}</div>'
+                    if n.error else "")
+        rows.append(
+            f'<tr><td data-th="Team"><strong>{esc(team_label)}</strong>{err_html}</td>'
+            f'<td data-th="Network"><code>{esc(n.network_id)}</code></td>'
+            f'<td data-th="Backend">{esc(n.backend)}'
+            f'{f" · {esc(n.zone)}" if n.zone else ""}</td>'
+            f'<td data-th="NIC / Detail"><code>{esc(n.nic)}</code> · {esc(detail)}</td>'
+            f'<td data-th="VMs">{vm_cell}</td>'
+            f'<td data-th="State"><span class="tag {st_cls}">{esc(n.status)}</span></td></tr>'
+        )
+    hint = _render_network_access_banner(network_access) if network_access and not network_access.get("ready") else ""
+    table = (
+        '<div class="table-wrap"><table><thead><tr>'
+        '<th scope="col">Team</th><th scope="col">Network</th>'
+        '<th scope="col">Backend</th><th scope="col">NIC / Detail</th>'
+        '<th scope="col">VMs</th><th scope="col">State</th>'
+        f'</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+        if rows else '<p class="meta">No team networks created yet. A dynamic network is provisioned automatically when each team claims a box.</p>'
+    )
+    return card("Team networks", f"{hint}{table}")
+
+
 def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
                            csrf: str, msg: str = "", error: str = "",
                            warm: Optional[dict] = None,
@@ -546,7 +675,9 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
                            lineup: Optional[list] = None,
                            tab: str = "overview",
                            audit_rows: Optional[list] = None,
-                           slots_by_player: Optional[dict] = None) -> str:
+                           slots_by_player: Optional[dict] = None,
+                           network_access: Optional[dict] = None,
+                           team_networks: Optional[list] = None) -> str:
     if tab not in ADMIN_COMP_TABS and tab != "all":
         tab = "overview"
     now = time.time()
@@ -556,6 +687,7 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
     rows = []
     scoring = (board.get("competition") or {}).get("scoring")
     board_by_player = {r["player_id"]: r for r in board.get("leaderboard", [])}
+    nets_by_player = {n.player_id: n for n in (team_networks or [])}
     show_services = ("services" in scoring if scoring is not None
                      else any(r.get("services") for r in board_by_player.values()))
     service_heading = '<th scope="col">Services up</th>' if show_services else ""
@@ -632,6 +764,17 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
             got = len(row.get("boxes") or [])
             team_note += (f'<div class="muted small">{got}/{box_count} '
                           f'boxes joined</div>')
+        if getattr(comp, "separate_team_networks", False):
+            tnet = nets_by_player.get(p.player_id)
+            if tnet is not None:
+                team_note += (f'<div class="muted small">Network: '
+                              f'<code>{esc(tnet.network_id)}</code> '
+                              f'({esc(tnet.status)})</div>')
+                if tnet.error:
+                    claim_note += f'<div class="team-claim-error small">{esc(tnet.error)}</div>'
+            for s in slots:
+                if getattr(s, "network_error", None):
+                    claim_note += f'<div class="team-claim-error small">{esc(s.network_error)}</div>'
         status_label, status_color = _PLAYER_STATUS.get(p.status, (p.status.title(), "muted"))
         services = (f'<td data-th="Services">{_service_dots(row.get("services"))}</td>'
                     if show_services else "")
@@ -866,7 +1009,9 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
     <div class="table-wrap"><table class="roster"><thead><tr><th scope="col">Team</th><th scope="col">Status</th><th class="r" scope="col">Score</th>{service_heading}<th class="r" scope="col">Last check-in</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>{roster_rows}</tbody></table></div></section>
     </div>"""
         elif t == "boxes":
-            inner = ((warm_block + pool_manage_card) if warm_block else empty_state(
+            nets_card = _render_team_networks_card(
+                comp, team_networks, players, slots_by_player, network_access)
+            inner = ((warm_block + nets_card + pool_manage_card) if warm_block else empty_state(
                 "Pool released", "This competition has ended, so its VM pool is gone."))
         elif t == "settings":
             dz = ""
@@ -876,6 +1021,17 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
                                "Permanently remove the competition and its player records.")
                 dz = (f'<section class="danger-zone"><h2>Remove competition</h2><div class="dz-row">'
                       f'<p>{consequence}</p>{delete_control}</div></section>')
+            net_toggle_btn = ""
+            if comp.status == "draft":
+                net_verb = "Disable" if comp.separate_team_networks else "Enable"
+                net_toggle_btn = (
+                    f' <form method="post" action="/admin/api/competitions/'
+                    f'{esc(comp.id)}/toggle-team-networks" class="inline">'
+                    f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                    f'<button class="btn">{net_verb}</button></form>')
+            net_hint = esc(_network_access_inline_hint(network_access))
+            net_lock = ("" if comp.status == "draft"
+                        else '<p class="muted small">Locked after competition start.</p>')
             inner = f"""<div class="admin-config-grid">
 <section class="card stack"><h2>Scheduled end</h2>
 <p class="meta">{schedule_value}</p>
@@ -885,6 +1041,11 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
 <section class="card stack"><h2>Auto-end</h2>
 <p class="help">After joins close, release the pool when the final team finishes.</p>
 <div class="row"><strong>{'On' if comp.auto_end else 'Off'}</strong>{auto_end_btn}</div>
+</section>
+<section class="card stack"><h2>Separate team networks</h2>
+<p class="help">{net_hint}</p>
+<div class="row"><strong>{'On' if comp.separate_team_networks else 'Off'}</strong>{net_toggle_btn}</div>
+{net_lock}
 </section>
 </div>{dz}"""
         else:  # activity

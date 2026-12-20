@@ -4,7 +4,7 @@ import logging
 import threading
 import time
 
-from engine import claims, competition, scenario as scenario_mod, web
+from engine import claims, competition, scenario as scenario_mod, team_networks, web
 from engine.warmer import WARM_MAX
 
 
@@ -83,6 +83,7 @@ def create_draft(store, body):
         theme_json=theme,
         join_instructions=body.get("join_instructions"),
         auto_end=bool(body.get("auto_end", False)),
+        separate_team_networks=bool(body.get("separate_team_networks", False)),
         max_team_members=int(body.get("max_team_members", 10)),
         scenarios=lineup,
     )
@@ -102,6 +103,7 @@ def record_create(store, comp, actor, remote_addr):
             "scenario_version": comp.scenario_version,
             "max_players": comp.max_players,
             "max_team_members": comp.max_team_members,
+            "separate_team_networks": comp.separate_team_networks,
         }),
         remote_addr=remote_addr,
     )
@@ -122,6 +124,8 @@ def start_competition(store, comp, actor, remote_addr, *, operation_id=None, war
             )
 
     blocker = claims.start_template_blocker(store, comp) if comp.status == "draft" else None
+    if blocker is None and comp.status == "draft" and comp.separate_team_networks:
+        blocker = team_networks.blocker_message()
     with store.atomic():
         fresh = store.get_competition(comp.id)
         if fresh is None or fresh.status != "draft":
@@ -185,6 +189,10 @@ def deploy(store, body, actor, remote_addr):
         raise ValueError("Supply a valid explicit competition slug.")
     if type(count) is not int or not 1 <= count <= WARM_MAX:
         raise ValueError(f"warm_count must be between 1 and {WARM_MAX}.")
+    if bool(body.get("separate_team_networks", False)):
+        net_blocker = team_networks.blocker_message()
+        if net_blocker:
+            raise OperationConflict(net_blocker)
     request = json.dumps(body, sort_keys=True)
     with store.atomic():
         existing = store.find_admin_operation("deploy", slug)

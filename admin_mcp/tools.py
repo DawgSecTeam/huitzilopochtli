@@ -35,6 +35,7 @@ class CompetitionSettings(BaseModel):
     accent: str | None = None
     join_instructions: str | None = None
     auto_end: bool = False
+    separate_team_networks: bool = False
 
 
 class PoolOverride(BaseModel):
@@ -111,6 +112,18 @@ def server_for(client: EngineClient, profile: str = "admin") -> FastMCP:
         return {"build": client.get("/admin/api/build"), "health": client.get("/health")}
 
     @admin_tool
+    def get_team_network_status(refresh: bool = False) -> dict[str, Any]:
+        """Check whether the workshop portal or engine Proxmox API key has
+        access to dynamically create per-team Proxmox networks."""
+        suffix = "?refresh=1" if refresh else ""
+        return client.get("/admin/api/proxmox/access" + suffix)
+
+    @admin_tool
+    def get_competition_networks(competition_id: str) -> dict[str, Any]:
+        """Inspect per-team Proxmox network isolation state and VNets for a competition."""
+        return client.get(f"{comp_path(competition_id)}/networks")
+
+    @admin_tool
     def create_competition(settings: CompetitionSettings) -> dict[str, Any]:
         """Create a draft from an ordered scenario lineup."""
         return client.post(COMPETITIONS, settings.model_dump(exclude_none=True),
@@ -151,6 +164,11 @@ def server_for(client: EngineClient, profile: str = "admin") -> FastMCP:
     def set_auto_end(competition_id: str, enabled: bool) -> dict[str, Any]:
         """Set whether Huitz ends the competition when all runs finish."""
         return comp_action(competition_id, "toggle-auto-end", enabled=enabled)
+
+    @admin_tool
+    def set_separate_team_networks(competition_id: str, enabled: bool) -> dict[str, Any]:
+        """Enable or disable isolated per-team Proxmox networks on a draft competition."""
+        return comp_action(competition_id, "toggle-team-networks", enabled=enabled)
 
     @admin_tool
     def extend_competition(competition_id: str, minutes: Annotated[int, Field(ge=1, le=360)]) -> dict[str, Any]:

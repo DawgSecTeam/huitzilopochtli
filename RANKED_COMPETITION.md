@@ -571,6 +571,38 @@ plain claim; with only the portal side set, nothing changes.
   with `huitz join`. Missing the flag fails the install *after* plant and
   compile have succeeded, which looks like a plant problem.
 
+### 3.3 Optional per-team Proxmox networks
+
+A competition can optionally isolate each team onto its own dynamically created
+Proxmox network (**Separate Proxmox network per team** on `/admin/competitions/new`,
+`"separate_team_networks": true` on `POST /admin/api/competitions` and
+`POST /admin/api/operations/deploy`, or toggleable on a draft's Settings tab).
+All boxes in a team's multi-box lineup share that team's single network; networks
+are torn down automatically when a team is removed or the competition ends.
+
+- **Portal-first, engine fallback.** The engine probes `GET /api/admin/capabilities`
+  on the workshop portal. If the portal advertises `team_networks: true`, network
+  creation, VM attachment (`POST /api/claim` with `"network"`), and teardown
+  (`POST/DELETE /api/admin/networks`) run through the portal so the engine never
+  needs Proxmox credentials. When the portal does not support it (HTTP 404/405),
+  the engine falls back to its direct Proxmox VE SDN client
+  (`engine/proxmox_networks.py`).
+- **Admin dashboard key-access indicator.** `/admin` (and
+  `GET /admin/api/proxmox/access`) reports whether the workshop portal supports
+  team networks or whether the configured Proxmox API token
+  (`HUITZILOPOCHTLI_PROXMOX_*` in `engine.env`) has the required privileges —
+  `SDN.Audit`, `SDN.Allocate`, `SDN.Use` on `/sdn/zones/<zone>` plus `VM.Audit`
+  and `VM.Config.Network` on `/vms` — and whether `HUITZILOPOCHTLI_PROXMOX_SDN_ZONE`
+  exists. Starting or deploying a competition with `separate_team_networks`
+  enabled is refused if neither backend has access.
+- **VM NIC target.** The engine-direct fallback defaults to attaching `net1`
+  (`HUITZILOPOCHTLI_TEAM_NETWORK_NIC=net1`) so `net0` remains intact for workshop
+  portal Guacamole connections and engine check-ins; set
+  `HUITZILOPOCHTLI_TEAM_NETWORK_NIC=net0` only when your SDN zone routes back to
+  both Guacamole and the engine. VLAN/VXLAN/QinQ SDN zones automatically allocate
+  unused tags from `HUITZILOPOCHTLI_PROXMOX_SDN_TAG_START..END`, and
+  `HUITZILOPOCHTLI_PROXMOX_SDN_SUBNET_CIDR` optionally carves per-team subnets.
+
 ## 4. Player join flow
 
 **One competition at a time.** A slot is reserved per browser (`huitz_player`

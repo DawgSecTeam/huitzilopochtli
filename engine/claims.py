@@ -17,7 +17,8 @@ import time
 from typing import Optional
 from urllib.parse import urlencode
 
-from engine import competition, scenario as scenario_mod, workshop
+from engine import (competition, proxmox_networks, scenario as scenario_mod,
+                    team_networks, workshop)
 from engine.pools import (  # noqa: F401
     ClaimsRuntime,
     DEFAULT_RUNTIME,
@@ -286,6 +287,12 @@ def _apply_ready(store: Store, player: PlayerRecord, result: dict, *,
         comp = store.get_competition(fresh.competition_id)
     attempts = ((slot.claim_attempts if slot is not None
                  else fresh.claim_attempts) or 0) + 1
+    extra_slot_fields = {}
+    if slot is not None and result.get("vmid") is not None:
+        try:
+            extra_slot_fields["claim_vmid"] = int(result["vmid"])
+        except (TypeError, ValueError):
+            pass
     _set_claim_state(
         store, comp, fresh, slot,
         claim_url=result.get("open_url") or result.get("url"),
@@ -294,7 +301,12 @@ def _apply_ready(store: Store, player: PlayerRecord, result: dict, *,
         claim_expires_at=result.get("expires_at"),
         claim_error=None,
         claim_attempts=attempts,
-        claim_last_attempt_at=time.time())
+        claim_last_attempt_at=time.time(),
+        **extra_slot_fields)
+    if comp is not None and getattr(comp, "separate_team_networks", False):
+        team_networks.attach_slot_network(
+            store, comp, fresh, slot, claim_result=result,
+        )
     threading.Thread(target=autowarm_thread_entry, name="autowarm-fire",
                      args=(store, fresh.competition_id),
                      daemon=True).start()
@@ -357,10 +369,21 @@ def _start_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
         message = pool_err or "no workshop pool is available"
         _record_error(store, player, message, slot=slot)
         return {"ok": False, "error": message}
+    portal_network = None
+    if getattr(comp, "separate_team_networks", False):
+        try:
+            team_net = team_networks.ensure_team_network(store, comp, player)
+            if team_net is not None and team_net.backend == "portal":
+                portal_network = team_net.network_id
+        except proxmox_networks.ProxmoxNetworkError as exc:
+            _record_error(store, player, exc, slot=slot)
+            return {"ok": False, "error": str(exc)}
+    claim_kwargs = {"network": portal_network} if portal_network else {}
     try:
         result = workshop.claim_vm(
             base, pool, code=player.join_code_plain or None,
-            secret=secret or None, back_url=back_url, timeout=45.0)
+            secret=secret or None, back_url=back_url, timeout=45.0,
+            **claim_kwargs)
     except workshop.WorkshopError as exc:
         # A pool can disappear between the pin check and the claim ("Unknown
         # code."): clear the stale pin, provision fresh, retry once.
@@ -381,7 +404,8 @@ def _start_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
             try:
                 result = workshop.claim_vm(
                     base, pool, code=player.join_code_plain or None,
-                    secret=secret or None, back_url=back_url, timeout=45.0)
+                    secret=secret or None, back_url=back_url, timeout=45.0,
+                    **claim_kwargs)
             except workshop.WorkshopError as exc2:
                 _record_error(store, player, exc2, slot=slot)
                 return {"ok": False, "error": str(exc2)}
@@ -395,7 +419,7 @@ def _start_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
                   f"({exc}); players must enter their join code by hand",
                   flush=True)
             try:
-                result = workshop.claim_vm(base, pool, timeout=30.0)
+                result = workshop.claim_vm(base, pool, timeout=30.0, **claim_kwargs)
             except workshop.WorkshopError as exc2:
                 _record_error(store, player, exc2, slot=slot)
                 return {"ok": False, "error": str(exc2)}
@@ -618,7 +642,9 @@ def _reclaim_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
                          claim_url=None, claim_uid=None, claim_ticket=None,
                          claim_expires_at=None, claim_error=None,
                          claim_attempts=0, claim_last_attempt_at=None,
-                         claim_last_poll_at=None)
+                         claim_last_poll_at=None,
+                         **({"claim_vmid": None, "network_attached_at": None,
+                             "network_error": None} if slot is not None else {}))
     fresh = store.get_player(player.player_id)
     fresh_slot = (store.get_run_slot(player.player_id, slot.scenario_name)
                   if slot is not None else None)

@@ -1053,6 +1053,7 @@ def cleanup_pool(store: Store, comp: Optional[CompetitionRecord]) -> dict:
 
 
 def _cleanup_competition_pools(store: Store, comp: CompetitionRecord, stats: dict) -> None:
+    from engine import team_networks as _team_networks
     from engine.claims import drain_workshop_releases, release_seat_claims
 
     multi = is_multi(store, comp)
@@ -1088,6 +1089,12 @@ def _cleanup_competition_pools(store: Store, comp: CompetitionRecord, stats: dic
             store.add_audit("system", "competition_pool_cleanup", comp.id,
                             details_json=json.dumps({"pool": code, "scenario": name, **one}))
         else:
+            stats["destroy_pending"] = True
+
+    if not stats["destroy_pending"]:
+        net_res = _team_networks.cleanup_competition_networks(store, comp.id)
+        stats["networks_deleted"] = net_res.get("deleted", 0)
+        if net_res.get("pending"):
             stats["destroy_pending"] = True
 
 

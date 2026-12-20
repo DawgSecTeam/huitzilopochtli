@@ -55,6 +55,9 @@ class PlayersMixin:
             claim_attempts=row["claim_attempts"] or 0,
             claim_last_attempt_at=row["claim_last_attempt_at"],
             claim_last_poll_at=row["claim_last_poll_at"],
+            claim_vmid=row["claim_vmid"],
+            network_attached_at=row["network_attached_at"],
+            network_error=row["network_error"],
         )
 
 
@@ -127,7 +130,8 @@ class PlayersMixin:
     def update_run_slot(self, slot_id: str, **fields) -> None:
         allowed = {"box_id", "status", "bound_at", "box_released_at", "claim_url",
                    "claim_uid", "claim_ticket", "claim_expires_at", "claim_error",
-                   "claim_attempts", "claim_last_attempt_at", "claim_last_poll_at"}
+                   "claim_attempts", "claim_last_attempt_at", "claim_last_poll_at",
+                   "claim_vmid", "network_attached_at", "network_error"}
         sets, vals = [], []
         for k, v in fields.items():
             if k not in allowed:
@@ -141,7 +145,8 @@ class PlayersMixin:
             self._conn.execute(
                 f"UPDATE run_slots SET {', '.join(sets)} WHERE slot_id = ?", vals)
             mirrored = {key: value for key, value in fields.items()
-                        if key.startswith("claim_") and key in allowed}
+                        if key.startswith("claim_") and key in allowed
+                        and key != "claim_vmid"}
             if mirrored:
                 sql = ", ".join(f"{key} = ?" for key in mirrored)
                 self._conn.execute(
@@ -150,6 +155,16 @@ class PlayersMixin:
                     "ON c.id = rs.competition_id AND c.scenario_name = rs.scenario_name "
                     "WHERE rs.slot_id = ?)",
                     (*mirrored.values(), slot_id))
+
+    def claimed_vmids_for_competition(self, comp_id: str) -> set:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT claim_vmid FROM run_slots "
+                "WHERE competition_id = ? AND claim_vmid IS NOT NULL "
+                "AND box_released_at IS NULL AND status != 'removed'",
+                (comp_id,),
+            ).fetchall()
+        return {int(r["claim_vmid"]) for r in rows}
 
     def set_slot_claim(self, slot_id: str, url: Optional[str],
                        uid: Optional[str] = None, ticket: Optional[str] = None,
@@ -691,8 +706,14 @@ class PlayersMixin:
             self._conn.execute(
                 "UPDATE run_slots SET status = 'removed', claim_url = NULL, "
                 "claim_uid = NULL, claim_ticket = NULL, claim_expires_at = NULL, "
-                "claim_error = NULL WHERE player_id = ?",
+                "claim_error = NULL, claim_vmid = NULL, network_attached_at = NULL, "
+                "network_error = NULL WHERE player_id = ?",
                 (player_id,),
+            )
+            self._conn.execute(
+                "UPDATE team_networks SET status = 'deleting' "
+                "WHERE competition_id = ? AND player_id = ? AND status != 'deleted'",
+                (player.competition_id, player_id),
             )
             self._conn.execute(
                 "DELETE FROM team_members WHERE player_id = ?", (player_id,))

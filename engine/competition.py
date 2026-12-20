@@ -765,6 +765,7 @@ def create_competition(store: Store, *, slug: str, name: str,
                        theme_json: Optional[str] = None,
                        join_instructions: Optional[str] = None,
                        auto_end: bool = False,
+                       separate_team_networks: bool = False,
                        max_team_members: int = 10,
                        scenarios: Optional[list] = None):
     err = validate_slug(slug)
@@ -815,7 +816,8 @@ def create_competition(store: Store, *, slug: str, name: str,
         scenario_version=lineup[0][1], max_players=max_players,
         duration_s=duration_s, workshop_pool_code=workshop_pool_code,
         theme_json=theme_json, join_instructions=join_instructions,
-        auto_end=auto_end, max_team_members=max_team_members, scenarios=lineup,
+        auto_end=auto_end, separate_team_networks=bool(separate_team_networks),
+        max_team_members=max_team_members, scenarios=lineup,
     )
 
 

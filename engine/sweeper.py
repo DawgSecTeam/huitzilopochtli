@@ -143,7 +143,7 @@ def _retry_pause_work(store: Store, comp: CompetitionRecord, now: float) -> None
 
 def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
                now: float, stats: dict) -> None:
-    from engine import claims as _claims_mod
+    from engine import claims as _claims_mod, team_networks as _team_networks
     from engine.claims import poll, reclaim, rotate_code_if_needed, start
     if comp.status == "ended" and _has_pinned_pool(store, comp):
         result = _claims_mod.cleanup_pool(store, comp)
@@ -174,6 +174,10 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
                         stats["retried"] += 1
                 continue
             if url:
+                if (getattr(comp, "separate_team_networks", False)
+                        and slot is not None
+                        and slot.network_attached_at is None):
+                    _team_networks.attach_slot_network(store, comp, p, slot)
                 if not handled_rotate:
                     handled_rotate = True
                     if rotate_code_if_needed(store, p, server_secret,
@@ -229,6 +233,22 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
                             store.add_audit("system", "player_box_released", comp.id, p.player_id,
                                             details_json=json.dumps({"ended_at": run_end,
                                                                      "scenario": name}))
+    # Also attach any already-bound slot whose team network attachment failed
+    # transiently, and tear down networks for removed/released teams.
+    if getattr(comp, "separate_team_networks", False):
+        for p in store.list_players(comp.id):
+            if p.status in ("invited", "running"):
+                for slot in store.list_run_slots(p.player_id):
+                    if (slot.box_id and slot.box_released_at is None
+                            and slot.network_attached_at is None):
+                        _team_networks.attach_slot_network(store, comp, p, slot)
+        for net in store.list_team_networks(comp.id, include_deleted=False):
+            owner = store.get_player(net.player_id)
+            if (net.status == "deleting"
+                    or owner is None
+                    or owner.status == "removed"
+                    or owner.box_released_at is not None):
+                _team_networks.cleanup_team_network(store, comp.id, net.player_id)
     _maybe_auto_end(store, comp, now, stats, portal_enabled=True)
 
 

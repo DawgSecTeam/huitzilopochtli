@@ -25,7 +25,7 @@ from typing import Optional
 from urllib.parse import urlsplit, parse_qs, quote
 
 from common.schema import Bundle, CollectorStatus, Evidence, SCHEMA_VERSION
-from engine import admin_operations, auth, build as engine_build, claims, competition, enrollment, leaderboard, web, workshop
+from engine import admin_operations, auth, build as engine_build, claims, competition, enrollment, leaderboard, team_networks, web, workshop
 from engine import scenario as scenario_mod
 from engine.checkin import CheckinError, handle_checkin
 from engine.enrollment import EnrollError
@@ -686,6 +686,14 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             info["started_at"] = engine_build.STARTED_AT
             self._send_json(200, info)
             return
+        if path == "/admin/api/proxmox/access":
+            ok, _actor, _session, _via = self._admin_actor()
+            if not ok:
+                self._send_json(403, {"error": "admin authentication required"})
+                return
+            refresh = parse_qs(parts.query).get("refresh", ["0"])[0] in ("1", "true", "yes")
+            self._send_json(200, team_networks.access_status(force_refresh=refresh))
+            return
         if path == "/admin/api/competitions":
             ok, _actor, _session, _via = self._admin_actor()
             if not ok:
@@ -749,6 +757,36 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
                 return
             if path.endswith("/pool"):
                 self._send_json(200, claims.pool_details(self.store, comp))
+                return
+            if path.endswith("/networks"):
+                nets = self.store.list_team_networks(comp.id, include_deleted=True)
+                players = {p.player_id: p.display_name for p in self.store.list_players(comp.id)}
+                slots_map = self.store.list_run_slots_for_competition(comp.id)
+                self._send_json(200, {
+                    "separate_team_networks": comp.separate_team_networks,
+                    "access": team_networks.access_status(),
+                    "networks": [
+                        {
+                            "network_id": n.network_id,
+                            "player_id": n.player_id,
+                            "team_name": players.get(n.player_id) or n.player_id,
+                            "backend": n.backend,
+                            "zone": n.zone,
+                            "tag": n.tag,
+                            "subnet": n.subnet,
+                            "nic": n.nic,
+                            "status": n.status,
+                            "error": n.error,
+                            "created_at": n.created_at,
+                            "deleted_at": n.deleted_at,
+                            "vmids": [
+                                s.claim_vmid for s in slots_map.get(n.player_id, [])
+                                if s.claim_vmid is not None and s.box_released_at is None
+                            ],
+                        }
+                        for n in nets
+                    ],
+                })
                 return
             # Same rule as the dashboard and the CSV export: an admin sees the
             # whole board. ?include_hidden=0 mirrors the player-site view.

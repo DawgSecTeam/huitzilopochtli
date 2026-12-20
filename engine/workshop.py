@@ -52,13 +52,18 @@ def _call(base_url: str, method: str, path: str, body: Optional[dict] = None,
 
 def claim_vm(base_url: str, pool_code: str, *, code: Optional[str] = None,
              secret: Optional[str] = None, back_url: str = "",
+             network: Optional[str] = None,
              timeout: float = 15.0) -> dict:
     """POST /api/claim. Returns {url,...} or {status:'provisioning',ticket}.
     
     With ``code`` and ``secret`` the claim is pre-bound: the portal keeps the
     one-time join code and runs ``huitz join`` in the guest when the player opens
-    the VM link. ``open_url`` is the stable link; ``url`` the short-lived one."""
+    the VM link. ``open_url`` is the stable link; ``url`` the short-lived one.
+    When ``network`` is supplied (for portals advertising team-network support),
+    it asks the portal to attach the claimed VM to that isolated team network."""
     body: dict = {"code": pool_code}
+    if network:
+        body["network"] = network
     headers = None
     if code and secret:
         body["prebind"] = {"code": code, "back_url": back_url}
@@ -104,6 +109,67 @@ def list_pools(base_url: str, admin_password: str, timeout: float = 10.0) -> lis
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise WorkshopError("workshop returned an invalid pool listing")
     return rows
+
+
+def portal_capabilities(base_url: str, admin_password: str,
+                        timeout: float = 5.0) -> dict:
+    """GET /api/admin/capabilities: detect optional portal features such as
+    per-team network isolation. Older portals answer 404/405, which cleanly
+    reports ``{"team_networks": False}``."""
+    try:
+        data = _call(base_url, "GET", "/api/admin/capabilities",
+                     timeout=timeout, headers=_admin_headers(admin_password))
+    except WorkshopError as exc:
+        if getattr(exc, "status", None) in (404, 405, 501):
+            return {"team_networks": False}
+        raise
+    if not isinstance(data, dict):
+        return {"team_networks": False}
+    features = data.get("features") if isinstance(data.get("features"), dict) else {}
+    supported = bool(
+        data.get("team_networks")
+        or features.get("team_networks")
+        or data.get("sdn")
+    )
+    out = dict(data)
+    out["team_networks"] = supported
+    return out
+
+
+def create_team_network(base_url: str, admin_password: str, *,
+                        competition_id: str, player_id: str,
+                        team_name: str, network_id: Optional[str] = None,
+                        timeout: float = 20.0) -> dict:
+    """POST /api/admin/networks: ask a capable workshop portal to create (or
+    return) a dynamically isolated Proxmox network for one team seat."""
+    body: dict = {
+        "competition_id": competition_id,
+        "player_id": player_id,
+        "team_name": team_name,
+    }
+    if network_id:
+        body["network_id"] = network_id
+    res = _call(base_url, "POST", "/api/admin/networks", body,
+                timeout=timeout, headers=_admin_headers(admin_password))
+    if not isinstance(res, dict) or not (res.get("network_id") or res.get("id")):
+        raise WorkshopError("workshop portal returned an invalid network response")
+    out = dict(res)
+    out.setdefault("network_id", out.get("id"))
+    return out
+
+
+def delete_team_network(base_url: str, admin_password: str, network_id: str,
+                        timeout: float = 20.0) -> None:
+    """DELETE /api/admin/networks/<network_id>. A 404 means already gone."""
+    from urllib.parse import quote
+    try:
+        _call(base_url, "DELETE",
+              f"/api/admin/networks/{quote(str(network_id), safe='')}",
+              timeout=timeout, headers=_admin_headers(admin_password))
+    except WorkshopError as exc:
+        if getattr(exc, "status", None) == 404:
+            return
+        raise
 
 
 def competition_pool_name(slug: str) -> str:

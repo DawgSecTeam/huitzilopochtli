@@ -44,7 +44,9 @@ ADMIN_ACTIONS = {
         "end": "end_competition", "delete": "delete_competition", "rerun": "rerun_competition",
         "open-join": "set_joins", "close-join": "set_joins", "extend": "extend_competition",
         "leaderboard-visibility": "set_leaderboard_visibility",
-        "toggle-auto-end": "set_auto_end", "schedule-end": "set_scheduled_end",
+        "toggle-auto-end": "set_auto_end",
+        "toggle-team-networks": "set_separate_team_networks",
+        "schedule-end": "set_scheduled_end",
         "pause": "pause_competition", "resume": "resume_competition",
         "warm": "warm_competition",
         "pool": {"pin", "override", "reset_override", "clear"},
@@ -210,6 +212,7 @@ def test_admin_catalog_and_controls(lab):
             assert set(value for key, value in routes.items() if key != "pool") <= tools.keys()
             assert {"pin_pool", "set_pool_override", "reset_pool_override", "clear_pool_pin",
                     "get_pool_status", "list_portal_pools", "get_warm_status", "get_engine_status",
+                    "get_team_network_status", "get_competition_networks",
                     "get_player_box_links", "mint_enrollment_token", "import_scenario",
                     "export_results", "list_audit", "manage_player"} <= tools.keys()
             enum = tools["manage_player"].inputSchema["properties"]["action"]["enum"]
@@ -239,6 +242,10 @@ def test_admin_catalog_and_controls(lab):
             await call(session, "set_scheduled_end", **ids, ends_at=ends_at)
             await call(session, "set_scheduled_end", **ids)
             await call(session, "set_auto_end", **ids, enabled=False)
+            await call(session, "set_separate_team_networks", **ids, enabled=True)
+            assert (await call(session, "get_competition_networks", **ids))["separate_team_networks"] is True
+            assert "ready" in (await call(session, "get_team_network_status"))
+            await call(session, "set_separate_team_networks", **ids, enabled=False)
             await call(session, "start_competition", **ids)
             await call(session, "set_joins", **ids, join_open=False)
             await call(session, "set_joins", **ids, join_open=True)

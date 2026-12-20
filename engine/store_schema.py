@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS competitions (
     -- End automatically once joins are closed and every run has finished
     -- (multi-event hygiene: a forgotten live competition pins a whole pool).
     auto_end INTEGER NOT NULL DEFAULT 0,
+    -- Optional per-team isolated Proxmox network (portal-managed or dynamic SDN VNet).
+    separate_team_networks INTEGER NOT NULL DEFAULT 0,
     -- Wall-clock time (engine receipt clock) at which the competition ends
     -- itself: every run still in progress stops and the pool is torn down,
     -- exactly as if an admin had pressed End. NULL = not scheduled.
@@ -238,6 +240,9 @@ CREATE TABLE IF NOT EXISTS run_slots (
     claim_attempts INTEGER NOT NULL DEFAULT 0,
     claim_last_attempt_at REAL,
     claim_last_poll_at REAL,
+    claim_vmid INTEGER,
+    network_attached_at REAL,
+    network_error TEXT,
     UNIQUE (player_id, scenario_name)
 );
 CREATE INDEX IF NOT EXISTS idx_run_slots_box ON run_slots(box_id);
@@ -279,6 +284,27 @@ CREATE TABLE IF NOT EXISTS workshop_tickets_to_release (
     ticket TEXT PRIMARY KEY,
     competition_id TEXT NOT NULL
 );
+
+-- Dynamic per-team isolated Proxmox networks (one per competition seat).
+CREATE TABLE IF NOT EXISTS team_networks (
+    network_id TEXT PRIMARY KEY,
+    competition_id TEXT NOT NULL,
+    player_id TEXT NOT NULL,
+    backend TEXT NOT NULL,
+    zone TEXT,
+    tag INTEGER,
+    subnet TEXT,
+    nic TEXT NOT NULL DEFAULT 'net1',
+    status TEXT NOT NULL DEFAULT 'pending',
+    error TEXT,
+    created_at REAL NOT NULL,
+    deleted_at REAL,
+    UNIQUE (competition_id, player_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_networks_comp
+    ON team_networks(competition_id);
+CREATE INDEX IF NOT EXISTS idx_team_networks_status
+    ON team_networks(status);
 
 CREATE TABLE IF NOT EXISTS admin_sessions (
     session_hash TEXT PRIMARY KEY,

@@ -9,7 +9,8 @@ from typing import Optional
 from urllib.parse import quote, urlencode
 
 from common.scenario_record import validate_pool_spec
-from engine import admin_operations, auth, claims, competition, leaderboard, scenario as scenario_mod, web, workshop
+from engine import (admin_operations, auth, claims, competition, leaderboard,
+                    scenario as scenario_mod, team_networks, web, workshop)
 
 
 class AdminRoutesMixin:
@@ -22,22 +23,40 @@ class AdminRoutesMixin:
         view with ``include_hidden=False``."""
         payload = competition.leaderboard_payload(self.store, comp, include_hidden=include_hidden)
         payload["competition"].update({
-            "auto_end": comp.auto_end, "max_team_members": comp.max_team_members,
+            "auto_end": comp.auto_end,
+            "separate_team_networks": comp.separate_team_networks,
+            "max_team_members": comp.max_team_members,
             "scenarios": [{"name": name, "version": version} for name, version in
                           claims.lineup_of(self.store, comp)],
         })
         members = self.store.team_members_by_competition(comp.id)
         slots = self.store.list_run_slots_for_competition(comp.id)
+        nets_by_player = {
+            n.player_id: n for n in self.store.list_team_networks(comp.id)
+        }
         payload["players"] = [
             {"player_id": p.player_id, "name": p.display_name, "status": p.status,
              "box_id": p.box_id, "joined_at": p.joined_at, "started_at": p.started_at,
              "ends_at": p.ends_at, "claim_url": p.claim_url,
              "members": [{"handle": handle, "added_at": added}
                          for handle, added in members.get(p.player_id, [])],
+             "network": ({
+                 "network_id": nets_by_player[p.player_id].network_id,
+                 "backend": nets_by_player[p.player_id].backend,
+                 "zone": nets_by_player[p.player_id].zone,
+                 "tag": nets_by_player[p.player_id].tag,
+                 "subnet": nets_by_player[p.player_id].subnet,
+                 "nic": nets_by_player[p.player_id].nic,
+                 "status": nets_by_player[p.player_id].status,
+                 "error": nets_by_player[p.player_id].error,
+             } if p.player_id in nets_by_player else None),
              "slots": [
                  {"scenario_name": slot.scenario_name, "box_id": slot.box_id,
                   "status": slot.status, "released_at": slot.box_released_at,
-                  "claim_url": slot.claim_url, "claim_error": slot.claim_error}
+                  "claim_url": slot.claim_url, "claim_error": slot.claim_error,
+                  "claim_vmid": slot.claim_vmid,
+                  "network_attached_at": slot.network_attached_at,
+                  "network_error": slot.network_error}
                  for slot in slots.get(p.player_id, [])
              ]}
             for p in self.store.list_players(comp.id) if p.status != "removed"
@@ -129,7 +148,8 @@ class AdminRoutesMixin:
                 pool_warn[comp.id] = claims.POOL_SOURCE_MISSING_SHORT
         self._send_html(200, web.admin_dashboard_page(
             comps, counts, session.csrf_token, pool_warn=pool_warn,
-            pool_counts=claims.portal_pool_counts()))
+            pool_counts=claims.portal_pool_counts(),
+            network_access=team_networks.access_status()))
 
     _AUDIT_LIMIT_DEFAULT = 200
     _AUDIT_LIMIT_MAX = 1000
@@ -176,7 +196,8 @@ class AdminRoutesMixin:
             error = error or "; ".join(sync_errors[:3])
         self._send_html(200 if not error else 400, web.admin_new_competition_page(
             scenario_mod.admin_picker_rows(), session.csrf_token,
-            error, values=values))
+            error, values=values,
+            network_access=team_networks.access_status()))
 
     def _render_admin_competition(self, session, comp_id: str,
                                   msg: str = "", error: str = "",
@@ -194,6 +215,11 @@ class AdminRoutesMixin:
         pool = claims.live_pool_status(comp, self.store)
         pool_info = (claims.pool_details(self.store, comp)
                      if tab in ("boxes", "all") else None)
+        net_access = (team_networks.access_status()
+                      if tab in ("boxes", "settings", "all") else None)
+        comp_nets = (self.store.list_team_networks(comp.id)
+                     if comp.separate_team_networks and tab in ("teams", "boxes", "all")
+                     else None)
         self._send_html(200, web.admin_competition_page(
             comp, board, players, session.csrf_token, msg, error,
             warm=claims.warm_status(comp.id),
@@ -204,6 +230,8 @@ class AdminRoutesMixin:
                      [(comp.scenario_name, comp.scenario_version)])],
             pool=pool,
             pool_details=pool_info,
+            network_access=net_access,
+            team_networks=comp_nets,
             predeploy_warn=claims.predeploy_blocker(
                 self.store, comp, pool=pool) or "",
             public_base=self._public_base(),
@@ -353,6 +381,7 @@ class AdminRoutesMixin:
                 max_players=max_players, duration_s=max(60, duration_min * 60),
                 theme_json=theme, join_instructions=None,
                 auto_end=form.get("auto_end") in ("1", "on", "true"),
+                separate_team_networks=form.get("separate_team_networks") in ("1", "on", "true"),
                 max_team_members=max_team_members, scenarios=lineup)
         except (ValueError, TypeError) as exc:
             self._render_admin_new_competition(session, str(exc), values=submitted)
@@ -591,6 +620,7 @@ class AdminRoutesMixin:
                     theme_json=comp.theme_json,
                     join_instructions=comp.join_instructions,
                     auto_end=comp.auto_end,
+                    separate_team_networks=comp.separate_team_networks,
                     max_team_members=comp.max_team_members,
                     scenarios=lineup)
             except (ValueError, TypeError) as exc:
@@ -958,6 +988,33 @@ class AdminRoutesMixin:
                     return
                 self.store.update_competition(
                     comp.id, auto_end=enabled if enabled is not None else not current.auto_end)
+        elif action == "toggle-team-networks":
+            if comp.status != "draft":
+                message = (f"Separate team networks can only be changed while "
+                           f"a competition is in draft; this one is {comp.status}.")
+                if session is None:
+                    self._send_json(409, {"error": message})
+                else:
+                    self._send_html(409, web.error_page(
+                        409, "Cannot change team networks", message,
+                        f"/admin/competitions/{comp.id}/settings", admin=True))
+                return
+            enabled = form.get("enabled")
+            if "enabled" in form and type(enabled) is not bool:
+                self._send_json(400, {"error": "enabled must be a boolean"})
+                return
+            with self.store.atomic():
+                current = self.store.get_competition(comp.id)
+                if current is None or current.status != "draft":
+                    self._send_json(409, {"error": "Competition is no longer a draft."})
+                    return
+                self.store.update_competition(
+                    comp.id,
+                    separate_team_networks=(
+                        enabled if enabled is not None
+                        else not current.separate_team_networks
+                    ),
+                )
         elif action in ("close-join", "open-join"):
             if comp.status != "live":
                 message = (f"Joins can only be changed while the competition is "
@@ -1127,6 +1184,9 @@ class AdminRoutesMixin:
                     count, _pending = claims.drain_workshop_releases(
                         self.store, player.competition_id)
                     released = count > 0
+                    if comp and comp.separate_team_networks:
+                        team_networks.cleanup_team_network(
+                            self.store, comp.id, player.player_id)
         elif action == "release_box":
             with claims.portal_operation(player.competition_id) as allowed:
                 count, pending = (claims.release_seat_claims(self.store, player, bound_only=True)
@@ -1139,6 +1199,9 @@ class AdminRoutesMixin:
                 self._send_json(409, {"error": "no bound box to release"})
                 return
             released = True
+            if comp and comp.separate_team_networks:
+                team_networks.cleanup_team_network(
+                    self.store, comp.id, player.player_id)
         else:
             self._send_json(400, {"error": f"unknown player action: {action}"})
             return

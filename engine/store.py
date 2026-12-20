@@ -54,6 +54,7 @@ from engine.store_records import (  # noqa: F401
     RunSlotRecord,
     ScoreRow,
     SlaStateRecord,
+    TeamNetworkRecord,
 )
 
 

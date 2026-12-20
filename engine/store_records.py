@@ -86,6 +86,8 @@ class CompetitionRecord:
     #: Hard cap on the named roster per seat (teammates self-register via
     #: the team link or are added by hand); max_players caps seats.
     max_team_members: int = 10
+    #: Optional per-team isolated Proxmox network (portal-managed or dynamic SDN VNet).
+    separate_team_networks: bool = False
 
 
 @dataclass
@@ -143,6 +145,26 @@ class RunSlotRecord:
     claim_attempts: int = 0
     claim_last_attempt_at: Optional[float] = None
     claim_last_poll_at: Optional[float] = None
+    claim_vmid: Optional[int] = None
+    network_attached_at: Optional[float] = None
+    network_error: Optional[str] = None
+
+
+@dataclass
+class TeamNetworkRecord:
+    """One dynamically created Proxmox/portal network owned by a team seat."""
+    network_id: str
+    competition_id: str
+    player_id: str
+    backend: str          # "portal" | "proxmox"
+    zone: Optional[str]
+    tag: Optional[int]
+    subnet: Optional[str]
+    nic: str
+    status: str           # "pending" | "ready" | "deleting" | "deleted" | "error"
+    error: Optional[str]
+    created_at: float
+    deleted_at: Optional[float] = None
 
 
 @dataclass

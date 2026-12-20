@@ -5,7 +5,7 @@ import time
 import uuid
 from typing import Optional
 
-from engine.store_records import CompetitionRecord
+from engine.store_records import CompetitionRecord, TeamNetworkRecord
 
 
 class CompetitionsMixin:
@@ -23,6 +23,7 @@ class CompetitionsMixin:
             workshop_pool_code=row["workshop_pool_code"],
             workshop_pool_name=row["workshop_pool_name"],
             auto_end=bool(row["auto_end"]),
+            separate_team_networks=bool(row["separate_team_networks"]),
             scheduled_end_at=row["scheduled_end_at"],
             theme_json=row["theme_json"],
             join_instructions=row["join_instructions"],
@@ -42,6 +43,7 @@ class CompetitionsMixin:
                            join_instructions: Optional[str] = None,
                            status: str = "draft", join_open: bool = False,
                            auto_end: bool = False,
+                           separate_team_networks: bool = False,
                            max_team_members: int = 10,
                            scenarios: Optional[list] = None) -> CompetitionRecord:
         comp_id = uuid.uuid4().hex
@@ -54,12 +56,13 @@ class CompetitionsMixin:
             self._conn.execute(
                 "INSERT INTO competitions (id, slug, name, scenario_name, "
                 "scenario_version, status, join_open, max_players, duration_s, "
-                "workshop_pool_code, auto_end, theme_json, join_instructions, "
-                "max_team_members, created_at, started_at, ended_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+                "workshop_pool_code, auto_end, separate_team_networks, theme_json, "
+                "join_instructions, max_team_members, created_at, started_at, ended_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
                 (comp_id, slug, name, lineup[0][0], lineup[0][1], status,
                  1 if join_open else 0, max_players, duration_s,
                  workshop_pool_code, 1 if auto_end else 0,
+                 1 if separate_team_networks else 0,
                  theme_json, join_instructions, max_team_members, now),
             )
             for pos, (sname, sver) in enumerate(lineup):
@@ -286,8 +289,110 @@ class CompetitionsMixin:
                 "UNION ALL SELECT 1 FROM run_slots WHERE competition_id = ? AND "
                 "(claim_uid IS NOT NULL OR claim_ticket IS NOT NULL) "
                 "UNION ALL SELECT 1 FROM players WHERE competition_id = ? AND "
-                "(claim_uid IS NOT NULL OR claim_ticket IS NOT NULL) LIMIT 1",
-                (comp_id,) * 7).fetchone() is not None
+                "(claim_uid IS NOT NULL OR claim_ticket IS NOT NULL) "
+                "UNION ALL SELECT 1 FROM team_networks WHERE competition_id = ? AND "
+                "status != 'deleted' LIMIT 1",
+                (comp_id,) * 8).fetchone() is not None
+
+    @staticmethod
+    def _team_network_from_row(row) -> TeamNetworkRecord:
+        return TeamNetworkRecord(
+            network_id=row["network_id"],
+            competition_id=row["competition_id"],
+            player_id=row["player_id"],
+            backend=row["backend"],
+            zone=row["zone"],
+            tag=row["tag"],
+            subnet=row["subnet"],
+            nic=row["nic"] or "net1",
+            status=row["status"],
+            error=row["error"],
+            created_at=row["created_at"],
+            deleted_at=row["deleted_at"],
+        )
+
+    def get_team_network(self, comp_id: str,
+                         player_id: str) -> Optional[TeamNetworkRecord]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM team_networks WHERE competition_id = ? AND player_id = ?",
+                (comp_id, player_id),
+            ).fetchone()
+        return None if row is None else self._team_network_from_row(row)
+
+    def get_team_network_by_id(self, network_id: str) -> Optional[TeamNetworkRecord]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM team_networks WHERE network_id = ?",
+                (network_id,),
+            ).fetchone()
+        return None if row is None else self._team_network_from_row(row)
+
+    def list_team_networks(self, comp_id: str, *,
+                           include_deleted: bool = False) -> list:
+        with self._lock:
+            if include_deleted:
+                rows = self._conn.execute(
+                    "SELECT * FROM team_networks WHERE competition_id = ? "
+                    "ORDER BY created_at ASC", (comp_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM team_networks WHERE competition_id = ? "
+                    "AND status != 'deleted' ORDER BY created_at ASC", (comp_id,),
+                ).fetchall()
+        return [self._team_network_from_row(r) for r in rows]
+
+    def list_active_team_networks(self) -> list:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM team_networks WHERE status != 'deleted' "
+                "ORDER BY created_at ASC"
+            ).fetchall()
+        return [self._team_network_from_row(r) for r in rows]
+
+    def upsert_team_network(self, network_id: str, comp_id: str, player_id: str,
+                            backend: str, *, zone: Optional[str] = None,
+                            tag: Optional[int] = None, subnet: Optional[str] = None,
+                            nic: str = "net1", status: str = "pending",
+                            error: Optional[str] = None,
+                            now: Optional[float] = None) -> TeamNetworkRecord:
+        now = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO team_networks "
+                "(network_id, competition_id, player_id, backend, zone, tag, subnet, "
+                "nic, status, error, created_at, deleted_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) "
+                "ON CONFLICT(competition_id, player_id) DO UPDATE SET "
+                "network_id = excluded.network_id, backend = excluded.backend, "
+                "zone = excluded.zone, tag = excluded.tag, subnet = excluded.subnet, "
+                "nic = excluded.nic, status = excluded.status, error = excluded.error, "
+                "deleted_at = NULL",
+                (network_id, comp_id, player_id, backend, zone, tag, subnet,
+                 nic, status, error, now),
+            )
+            self._commit()
+        return self.get_team_network(comp_id, player_id)
+
+    def update_team_network(self, network_id: str, **fields) -> None:
+        allowed = {"backend", "zone", "tag", "subnet", "nic", "status",
+                   "error", "deleted_at"}
+        sets, vals = [], []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            sets.append(f"{k} = ?")
+            vals.append(v)
+        if not sets:
+            return
+        vals.append(network_id)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE team_networks SET {', '.join(sets)} WHERE network_id = ?",
+                vals,
+            )
+            self._commit()
 
     def get_competition(self, comp_id: str) -> Optional[CompetitionRecord]:
         with self._lock:
@@ -314,7 +419,7 @@ class CompetitionsMixin:
         allowed = {"slug", "name", "scenario_name", "scenario_version", "status",
                    "join_open", "max_players", "max_team_members", "duration_s",
                    "workshop_pool_code", "workshop_pool_name", "auto_end",
-                   "leaderboard_hidden", "scheduled_end_at",
+                   "separate_team_networks", "leaderboard_hidden", "scheduled_end_at",
                    "theme_json", "join_instructions", "started_at", "ended_at",
                    "paused_at", "pause_state", "pause_error", "pause_total_s"}
         sets, vals = [], []
@@ -323,6 +428,7 @@ class CompetitionsMixin:
                 continue
             sets.append(f"{k} = ?")
             vals.append(int(v) if k in ("join_open", "auto_end",
+                                        "separate_team_networks",
                                         "leaderboard_hidden")
                         and isinstance(v, bool) else v)
         if not sets:
@@ -425,6 +531,9 @@ class CompetitionsMixin:
                 (comp_id,))
             self._conn.execute(
                 "DELETE FROM competition_pools WHERE competition_id = ?",
+                (comp_id,))
+            self._conn.execute(
+                "DELETE FROM team_networks WHERE competition_id = ?",
                 (comp_id,))
             self._conn.execute(
                 "DELETE FROM team_members WHERE player_id NOT IN "
