@@ -10,7 +10,7 @@ import tempfile
 import time
 import uuid
 import zlib
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import agent.adversary.executor
 import agent.answers
@@ -526,8 +526,19 @@ def _warn_if_plain_http(manifest, marker_path=None) -> None:
                 return
         except OSError:
             pass
+    # Never print the URL's userinfo: engine_url may embed credentials
+    # (http://user:pass@host), and this warning goes to logs.
+    try:
+        port = url.port
+    except ValueError:
+        port = None
+    netloc = url.hostname or ""
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    safe_url = urlunsplit((url.scheme, netloc, url.path, url.query,
+                           url.fragment))
     print(
-        f"WARNING: engine_url {manifest.engine_url!r} uses plain HTTP over a "
+        f"WARNING: engine_url {safe_url!r} uses plain HTTP over a "
         f"non-loopback network: check-ins, scores and adversary directives "
         f"are readable and forgeable on-path. Set up TLS on the engine and "
         f"https in the manifest for anything beyond an isolated lab.",

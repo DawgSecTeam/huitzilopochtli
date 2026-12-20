@@ -699,6 +699,25 @@ def test_plain_http_warning_fires_for_non_loopback_only(capsys):
     assert capsys.readouterr().err == ""
 
 
+def test_plain_http_warning_strips_url_credentials(capsys):
+    """#170/#132: the warning prints the engine_url to logs; userinfo
+    (http://user:pass@host) must be stripped so credentials never land
+    in log files."""
+    import types
+    from agent.runtime import _warn_if_plain_http
+
+    def m(url):
+        return types.SimpleNamespace(engine_url=url)
+
+    _warn_if_plain_http(m("http://operator:s3cret@192.0.2.5:8080"))
+    err = capsys.readouterr().err
+    assert "plain HTTP" in err
+    assert "192.0.2.5:8080" in err
+    assert "operator" not in err
+    assert "s3cret" not in err
+    assert "@" not in err
+
+
 def test_file_regex_boolean_expect_is_an_authoring_error(tmp_path):
     """The YAML 1.1 trap: unquoted `equals: no` compiles to `equals: false`, which never
     matches string evidence like "no" (PermitRootLogin no) and silently scores 0. file_regex
