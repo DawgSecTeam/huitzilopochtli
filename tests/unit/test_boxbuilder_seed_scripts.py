@@ -69,3 +69,44 @@ def test_apache_site_benign_title_passes_through_unchanged(tmp_path):
     html = (www / "index.html").read_text()
     assert f"<title>{title}</title>" in html
     assert f"<h1>{title}</h1>" in html
+
+
+def _cron_d_script(tmp_path):
+    """cron-d-persistence's script with /etc/cron.d redirected into
+    tmp_path. Returns (script, cron_d_dir). The dir is created because
+    /etc/cron.d exists on a real target; the script never makes it."""
+    script = _load_script("cron-d-persistence")
+    cron_d = tmp_path / "cron.d"
+    cron_d.mkdir(exist_ok=True)
+    script = script.replace("/etc/cron.d", str(cron_d))
+    return script, cron_d
+
+
+def test_cron_d_rejects_traversal_cron_file(tmp_path):
+    """#147: CRON_FILE with ../, an absolute path, or '.'/'..' must be
+    refused — otherwise the root-owned cron entry lands outside
+    /etc/cron.d (e.g. /etc/cron.d/../cron.daily style escapes)."""
+    script, cron_d = _cron_d_script(tmp_path)
+    payload = tmp_path / "payload.sh"
+    for bad in ("../escaped", "/tmp/escaped", "..", ".", "a/b"):
+        proc = _run(script, {"CRON_FILE": bad, "SCHEDULE": "@reboot",
+                             "PAYLOAD_PATH": str(payload)}, tmp_path)
+        assert proc.returncode != 0, f"CRON_FILE={bad!r} was accepted"
+        assert "plain basename" in proc.stderr
+    assert not (tmp_path / "escaped").exists()
+    assert not (tmp_path / "tmp" / "escaped").exists()
+
+
+def test_cron_d_accepts_plain_basename(tmp_path):
+    script, cron_d = _cron_d_script(tmp_path)
+    payload = tmp_path / "payload.sh"
+    proc = _run(script, {"CRON_FILE": "myjob", "SCHEDULE": "*/5 * * * *",
+                         "PAYLOAD_PATH": str(payload)}, tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    entry = cron_d / "myjob"
+    assert entry.exists()
+    content = entry.read_text()
+    assert "*/5 * * * *" in content
+    assert str(payload) in content
+    assert stat.S_IMODE(entry.stat().st_mode) == 0o600
+    assert stat.S_IMODE(payload.stat().st_mode) == 0o755
