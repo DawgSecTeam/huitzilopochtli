@@ -206,7 +206,11 @@ details.
    `authoring_public_key_path` is **required**: if omitted, the agent
    refuses to run (fails closed). Development fixtures may opt out with
    `"allow_unsigned_manifest": true`, which is explicit and logged loudly;
-   never use it for a real box.
+   never use it for a real box. The opt-out is narrower than the flag name
+   suggests: it only skips verification when the manifest still carries a
+   `_signature` field but the key file is absent (backcompat for old
+   installs). A manifest with no `_signature` at all is **always** refused,
+   flag or no flag — `agent/manifest.py` fails closed on unsigned input.
 
 4. Install the init unit for the box's init system:
 

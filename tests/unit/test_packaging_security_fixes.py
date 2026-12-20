@@ -37,3 +37,16 @@ def test_openrc_net_dependency_is_soft():
     body = "\n".join(directives)
     assert "need net" not in body, "hard net dependency blocks offline honor startup"
     assert "use net" in body
+
+
+def test_readme_documents_unsigned_manifest_fail_closed():
+    """#169/#111: the README must not promise warn-and-proceed where the
+    code fails closed. agent/manifest.py refuses any manifest missing the
+    _signature field even when allow_unsigned_manifest is set; the opt-out
+    only skips verification of a signed manifest whose key file is absent."""
+    readme = _read("README.md")
+    assert "allow_unsigned_manifest" in readme
+    section = readme.split("allow_unsigned_manifest", 1)[1]
+    # The corrected doc states the narrow semantics and the hard fail-closed.
+    assert "_signature" in section
+    assert "always" in section.lower()
