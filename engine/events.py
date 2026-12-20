@@ -74,8 +74,9 @@ class EventBus:
         item = (event_type, data)
         for sub in targets:
             if (sub.competition_id is None
-                    or competition_id is None
                     or sub.competition_id == competition_id):
+                # Orphan events are global broadcasts, not members of any one
+                # competition; filtered subscribers must not receive them.
                 sub.push(item)
 
     def notify_score(self, competition_id: Optional[str] = None, **extra) -> None:

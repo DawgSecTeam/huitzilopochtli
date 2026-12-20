@@ -74,6 +74,7 @@ def test_admin_login_page_start_and_csrf(tmp_path):
     env.update({
         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
         "HUITZILOPOCHTLI_PORT": str(port),
+        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
         "HUITZILOPOCHTLI_ADMIN_TOKEN": "token",
         "HUITZILOPOCHTLI_ADMIN_PASSWORD": "pass",
         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
@@ -219,6 +220,7 @@ def test_reissue_shows_the_fresh_code_once_and_roster_never(tmp_path):
     env.update({
         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
         "HUITZILOPOCHTLI_PORT": str(port),
+        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
         "HUITZILOPOCHTLI_ADMIN_TOKEN": "token",
         "HUITZILOPOCHTLI_ADMIN_PASSWORD": "pass",
         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
@@ -301,6 +303,7 @@ def test_picker_ignores_uploaded_records_without_a_box_folder(tmp_path):
     env.update({
         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
         "HUITZILOPOCHTLI_PORT": str(port),
+        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
         "HUITZILOPOCHTLI_ADMIN_TOKEN": "token",
         "HUITZILOPOCHTLI_ADMIN_PASSWORD": "pass",
         "HUITZILOPOCHTLI_BIND": "127.0.0.1",

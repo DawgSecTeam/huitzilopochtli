@@ -455,7 +455,7 @@ def test_checkin_deeply_nested_raw_is_400_not_500(engine, scenario,
     status, parsed, _ = _post(engine, "/checkin", raw_json.encode(),
                               headers={"X-HUITZILOPOCHTLI-Sig": "AAAA"})
     assert status == 400, (status, parsed)
-    assert "malformed bundle" in parsed["error"]
+    assert "malformed JSON body" in parsed["error"]
 
 
 def test_enroll_deeply_nested_body_is_400_not_500(engine):

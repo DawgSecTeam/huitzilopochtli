@@ -72,6 +72,9 @@ def _spawn_engine(env_overrides: dict, port: int) -> subprocess.Popen:
                    os.path.join(tempfile.gettempdir(),
                                 f"huitz-test-noboxes-{os.getpid()}"))
     env["HUITZILOPOCHTLI_PORT"] = str(port)
+    if "HUITZILOPOCHTLI_PUBLIC_URL" not in env:
+        scheme = "https" if env.get("HUITZILOPOCHTLI_TLS_CERT") else "http"
+        env["HUITZILOPOCHTLI_PUBLIC_URL"] = f"{scheme}://127.0.0.1:{port}"
     proc = subprocess.Popen(
         [sys.executable, "-m", "engine.server"],
         cwd=REPO_ROOT,
