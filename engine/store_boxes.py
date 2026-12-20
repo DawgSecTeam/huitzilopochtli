@@ -1,11 +1,29 @@
 """Boxes, tokens, check-ins, scores, SLA, adversary, and scenarios repository mixin."""
 import json
+import os
 import sqlite3
 import time
 from typing import Optional
 
 from common.schema import SLA_HISTORY_MAX
 from engine.store_records import BoxRecord, ScoreRow, SlaStateRecord
+
+#: Default number of check-in receipts kept per box before the oldest are
+#: trimmed (#136/#101). The checkins table is an append-only receipt log the
+#: engine never reads back, so a bound keeps a chatty box from growing the
+#: database without limit. Overridable per process with
+#: HUITZILOPOCHTLI_CHECKIN_RETENTION.
+DEFAULT_CHECKIN_RETENTION = 500
+
+
+def _checkin_retention() -> int:
+    """The per-box check-in retention bound; falls back to the default on a
+    malformed HUITZILOPOCHTLI_CHECKIN_RETENTION and never goes below 1."""
+    try:
+        return max(1, int(os.environ.get(
+            "HUITZILOPOCHTLI_CHECKIN_RETENTION", str(DEFAULT_CHECKIN_RETENTION))))
+    except ValueError:
+        return DEFAULT_CHECKIN_RETENTION
 
 
 def _load_sla_history(raw) -> list:
@@ -192,6 +210,16 @@ class BoxesMixin:
                 "INSERT INTO checkins (box_id, seq, received_at, bundle_json, sig) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (box_id, seq, received_at, bundle_json, sig),
+            )
+            # Retention bound (#136/#101): keep only the most recent N receipts
+            # for this box. seq is the box's strictly increasing counter, so
+            # "most recent" is the highest seqs. The table is never read back
+            # by the engine, so trimming old rows is safe.
+            self._conn.execute(
+                "DELETE FROM checkins WHERE box_id = ? AND seq NOT IN ("
+                "SELECT seq FROM checkins WHERE box_id = ? "
+                "ORDER BY seq DESC LIMIT ?)",
+                (box_id, box_id, _checkin_retention()),
             )
             self._commit()
 
