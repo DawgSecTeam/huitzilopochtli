@@ -19,8 +19,12 @@ error_log="/var/log/${RC_SVCNAME}.log"
 
 depend() {
 	# Ranked check-ins need the engine; honor works offline. Same script
-	# serves both modes (agent_config.json selects).
-	need net
+	# serves both modes (agent_config.json selects), so net must be a soft
+	# dependency: `use` orders us after net when it is coming up but never
+	# blocks startup without it (a hard `need net` would keep an honor box
+	# offline from starting at all). Matches the systemd unit's
+	# Wants=network-online.target. Ranked boxes retry check-ins at runtime.
+	use net
 	use dns
 	after firewall
 }

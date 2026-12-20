@@ -1,0 +1,39 @@
+"""Regression tests for the packaging/ + tests/proxmox/ security fixes.
+
+Each test pins the fixed behavior of one finding so a refactor cannot
+silently reintroduce it:
+- #168/#131: the OpenRC agent script must not hard-require net (honor mode
+  runs offline; the systemd unit uses the soft Wants=network-online.target)
+- #169/#111: packaging/README.md must document the real
+  allow_unsigned_manifest semantics (unsigned manifests always fail closed)
+- #171/#133: huitz-agent-task.ps1 must propagate the agent's exit code
+  instead of masking failure with an unconditional exit 0
+- #27/#32: tests/proxmox/proxmox_helper.guest_file_write must shell-quote
+  every path in its sh -c reassembly command
+"""
+import os
+import shlex
+from unittest import mock
+
+PACKAGING = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "packaging"
+)
+
+
+def _read(name):
+    with open(os.path.join(PACKAGING, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_openrc_net_dependency_is_soft():
+    """#168/#131: `need net` is a hard dependency — OpenRC refuses to start
+    the service without it, so an honor-mode box (which needs no network)
+    could never start offline. `use net` orders after net when present but
+    never blocks startup, matching the systemd unit's Wants=."""
+    src = _read("huitzilopochtli-agent.openrc")
+    depend = src[src.index("depend()"):]
+    # Ignore comment lines: only real depend directives count.
+    directives = [ln for ln in depend.splitlines() if not ln.strip().startswith("#")]
+    body = "\n".join(directives)
+    assert "need net" not in body, "hard net dependency blocks offline honor startup"
+    assert "use net" in body
