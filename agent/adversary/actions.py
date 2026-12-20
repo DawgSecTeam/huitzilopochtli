@@ -186,6 +186,17 @@ def _drop_inert_artifact(params: dict, ctx: "agent.platform.base.PlatformContext
         return
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.lexists(target):
+            # Refuse a pre-existing hard link: opening it for writing would
+            # truncate/modify the link's other target outside the sandbox.
+            # (Symlinks are already refused by _resolve_artifact_path.)
+            if getattr(os.lstat(target), "st_nlink", 1) != 1:
+                print(
+                    f"WARNING: refusing drop_inert_artifact hard-linked "
+                    f"target: {requested!r}",
+                    file=sys.stderr,
+                )
+                return
         with open(target, "w", encoding="utf-8") as f:
             f.write(content)
         os.chmod(target, 0o644)

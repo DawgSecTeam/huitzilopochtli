@@ -100,6 +100,42 @@ def test_drop_inert_artifact_missing_path_is_noop(tmp_path):
     ACTIONS["drop_inert_artifact"]({}, ctx)
 
 
+def test_drop_inert_artifact_refuses_hardlinked_target(tmp_path, monkeypatch, capsys):
+    """#158/#128: on the Windows code path a pre-planted hard link inside
+    the sandbox would make the privileged write truncate the link's other
+    target outside it. The action must refuse when st_nlink != 1."""
+    monkeypatch.setattr(actions, "_IS_WINDOWS", True)
+    base = tmp_path / "sandbox"
+    base.mkdir()
+    monkeypatch.setenv("HUITZILOPOCHTLI_ARTIFACT_DIR", str(base))
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("precious content\n", encoding="utf-8")
+    os.link(victim, base / "marker.txt")  # hard link inside the sandbox
+    assert os.lstat(base / "marker.txt").st_nlink == 2
+
+    ACTIONS["drop_inert_artifact"]({"path": "marker.txt"}, FakeCtx())
+
+    assert victim.read_text(encoding="utf-8") == "precious content\n"
+    assert (base / "marker.txt").read_text(encoding="utf-8") == \
+        "precious content\n"
+    assert "hard-linked" in capsys.readouterr().err
+
+
+def test_drop_inert_artifact_windows_path_writes_fresh_file(tmp_path, monkeypatch):
+    """The Windows code path still writes a fresh (unlinked) target."""
+    monkeypatch.setattr(actions, "_IS_WINDOWS", True)
+    base = tmp_path / "sandbox"
+    monkeypatch.setenv("HUITZILOPOCHTLI_ARTIFACT_DIR", str(base))
+
+    ACTIONS["drop_inert_artifact"]({"path": "marker.txt"}, FakeCtx())
+
+    target = base / "marker.txt"
+    assert target.exists()
+    assert os.lstat(target).st_nlink == 1
+    assert "HUITZILOPOCHTLI adversary marker" in target.read_text(encoding="utf-8")
+
+
 def test_kill_service_calls_systemctl_when_systemd_present():
     ctx = FakeCtx()
     with patch("agent.adversary.actions.os.path.exists", return_value=True), \
