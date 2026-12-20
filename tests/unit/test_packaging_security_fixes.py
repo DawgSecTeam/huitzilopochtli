@@ -63,3 +63,43 @@ def test_win_task_script_propagates_agent_exit_code():
     assert not ps1.rstrip().endswith("exit 0")
     # captured before the icacls *command* (also native) can clobber it
     assert ps1.index("$agentExit = $LASTEXITCODE") < ps1.index("icacls $forensics")
+
+
+def test_guest_file_write_shell_quotes_paths(monkeypatch):
+    """#27/#32: the chunk-reassembly `sh -c` command interpolated the
+    caller-supplied path unquoted — a space or metacharacter would split
+    the word or inject shell syntax. Every path must go through
+    shlex.quote, and the quoted command must parse back to the exact
+    paths."""
+    from tests.proxmox import proxmox_helper as h
+
+    monkeypatch.setenv("PROXMOX_NODE", "pve")
+    commands = []
+
+    def fake_guest_exec(proxmox, vmid, command, timeout_s=60):
+        commands.append(command)
+        return {"exitcode": 0, "out-data": "", "err-data": ""}
+
+    monkeypatch.setattr(h, "guest_exec", fake_guest_exec)
+
+    proxmox = mock.MagicMock()
+    path = "/tmp/weird dir/$(touch pwned).txt"
+    # Force the chunked path (> _FILE_WRITE_MAX_CHUNK_BYTES) so the
+    # sh -c reassembly command is built at all.
+    content = b"x" * (h._FILE_WRITE_MAX_CHUNK_BYTES + 10)
+    h.guest_file_write(proxmox, 100, path, content)
+
+    assert len(commands) == 1
+    argv = commands[0]
+    assert argv[:2] == ["sh", "-c"]
+    command = argv[2]
+    # Every interpolated path appears in quoted form...
+    assert shlex.quote(path) in command
+    assert shlex.quote(f"{path}.part0") in command
+    assert shlex.quote(f"{path}.part1") in command
+    # ...and the command parses back to exactly the real paths (no
+    # splitting, no injection).
+    words = shlex.split(command)
+    assert path in words
+    assert f"{path}.part0" in words
+    assert f"{path}.part1" in words

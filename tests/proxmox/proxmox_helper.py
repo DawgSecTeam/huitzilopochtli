@@ -224,7 +224,12 @@ def guest_file_write(proxmox, vmid: int, path: str, content: bytes) -> None:
         _write_chunk(part_path, content[i:i + _FILE_WRITE_MAX_CHUNK_BYTES])
         part_paths.append(part_path)
 
-    result = guest_exec(proxmox, vmid, ["sh", "-c", f"cat {' '.join(part_paths)} > {path} && rm -f {' '.join(part_paths)}"])
+    # Every path is shell-quoted: `path` comes from the caller and a space or
+    # metacharacter in it would otherwise split/inject into the sh -c command.
+    quoted_parts = " ".join(shlex.quote(p) for p in part_paths)
+    result = guest_exec(proxmox, vmid, ["sh", "-c", (
+        f"cat {quoted_parts} > {shlex.quote(path)} && rm -f {quoted_parts}"
+    )])
     if result.get("exitcode") != 0:
         raise RuntimeError(f"failed to reassemble chunked file {path}: {result}")
 
