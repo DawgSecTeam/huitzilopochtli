@@ -292,6 +292,31 @@ def test_flush_firewall_falls_back_to_nft_when_iptables_returns_nonzero():
     assert ["iptables", "-X"] not in cmds
 
 
+def test_flush_firewall_falls_back_to_nft_when_iptables_x_fails():
+    """#161/#130: -F succeeding but -X failing (referenced user chains)
+    leaves the filter partially flushed; the nft fallback must still run
+    instead of being suppressed by the ignored -X returncode."""
+    ctx = FakeCtx()
+    from types import SimpleNamespace
+
+    def _run(cmd, **kwargs):
+        if cmd[:2] == ["iptables", "-X"]:
+            return SimpleNamespace(returncode=1)
+        return SimpleNamespace(returncode=0)
+
+    with patch("agent.adversary.actions.shutil.which",
+               side_effect=lambda tool: "/usr/sbin/iptables" if tool == "iptables"
+                                        else "/usr/sbin/nft" if tool == "nft" else None), \
+         patch("agent.adversary.actions.subprocess.run", side_effect=_run) as mock_run:
+        ACTIONS["flush_firewall"]({}, ctx)
+
+    cmds = [c.args[0] for c in mock_run.call_args_list]
+    assert ["iptables", "-F"] in cmds
+    assert ["iptables", "-X"] in cmds
+    assert ["nft", "flush", "ruleset"] in cmds, \
+        "nft fallback was suppressed by the failed iptables -X"
+
+
 def test_execute_dispatches_to_correct_action():
     ctx = FakeCtx()
     directive = Directive(event_id="e1", action="drop_inert_artifact",

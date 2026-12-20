@@ -106,8 +106,13 @@ def _flush_firewall(params: dict, ctx: "agent.platform.base.PlatformContext") ->
                 for chain in ("INPUT", "FORWARD", "OUTPUT"):
                     subprocess.run(["iptables", "-P", chain, "ACCEPT"],
                                    check=False, capture_output=True, timeout=10)
-                subprocess.run(["iptables", "-X"], check=False,
-                               capture_output=True, timeout=10)
+                # -X fails when user-defined chains are still referenced;
+                # that leaves the filter partially flushed, so it must not
+                # suppress the nft fallback.
+                drop_chains = subprocess.run(["iptables", "-X"], check=False,
+                                             capture_output=True, timeout=10)
+                if drop_chains.returncode != 0:
+                    flush_ok = False
         except Exception:
             flush_ok = False
         if flush_ok:
