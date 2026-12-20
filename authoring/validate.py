@@ -726,9 +726,12 @@ def _validate_forensics(forensics, checks, source_path: str) -> list:
     if not isinstance(forensics, list):
         return [f"{source_path}: 'forensics' must be a list of question mappings"]
 
+    # Only string ids can collide with a forensics id; non-string ids are
+    # already reported by _validate_checks and may be unhashable (list/dict),
+    # which would raise TypeError here.
     check_ids = {
         c.get("id") for c in (checks or [])
-        if isinstance(c, dict) and c.get("id") is not None
+        if isinstance(c, dict) and isinstance(c.get("id"), str)
     }
     seen_ids = set()
     for idx, fq in enumerate(forensics):
@@ -752,13 +755,16 @@ def _validate_forensics(forensics, checks, source_path: str) -> list:
         if fid is not None:
             if not isinstance(fid, str) or not fid.strip():
                 errors.append(f"{source_path}: {ref}.id must be a non-empty string")
-            elif fid in seen_ids:
-                errors.append(f"{source_path}: {ref} duplicate forensics id '{fid}'")
-            elif fid in check_ids:
-                errors.append(
-                    f"{source_path}: {ref} id '{fid}' collides with a check id"
-                )
-            seen_ids.add(fid)
+            else:
+                # Only track well-formed string ids: an unhashable id
+                # (list/dict) would raise TypeError on the set add below.
+                if fid in seen_ids:
+                    errors.append(f"{source_path}: {ref} duplicate forensics id '{fid}'")
+                elif fid in check_ids:
+                    errors.append(
+                        f"{source_path}: {ref} id '{fid}' collides with a check id"
+                    )
+                seen_ids.add(fid)
 
         question = fq.get("question")
         if question is not None and (not isinstance(question, str) or not question.strip()):

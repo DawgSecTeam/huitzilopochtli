@@ -375,3 +375,51 @@ def test_type_aware_validation_recurses_into_combinators():
     ]
     errors = validate_scenario_yaml(parsed, "x.yaml")
     assert any("compares service_state.enabled" in e for e in errors)
+
+
+# --- Regression: #149/#119 — unhashable forensics/check ids must not raise TypeError ---
+
+def _forensics_base():
+    parsed = _base()
+    parsed["forensics"] = [
+        {"id": "fq1", "question": "q?", "answer": "a", "points": 5},
+    ]
+    return parsed
+
+
+def test_forensics_list_id_rejected_without_typeerror():
+    parsed = _forensics_base()
+    parsed["forensics"][0]["id"] = ["fq1"]
+    errors = validate_scenario_yaml(parsed, "x.yaml")
+    assert any("forensics[0].id must be a non-empty string" in e for e in errors)
+
+
+def test_forensics_dict_id_rejected_without_typeerror():
+    parsed = _forensics_base()
+    parsed["forensics"][0]["id"] = {"k": 1}
+    errors = validate_scenario_yaml(parsed, "x.yaml")
+    assert any("forensics[0].id must be a non-empty string" in e for e in errors)
+
+
+def test_check_with_unhashable_id_plus_forensics_no_typeerror():
+    # The check_ids set built inside _validate_forensics must skip
+    # non-string (possibly unhashable) check ids.
+    parsed = _forensics_base()
+    parsed["checks"][0]["id"] = ["c1"]
+    errors = validate_scenario_yaml(parsed, "x.yaml")
+    assert any("checks[0].id must be a non-empty string" in e for e in errors)
+
+
+def test_forensics_duplicate_and_collision_still_detected():
+    parsed = _forensics_base()
+    parsed["forensics"].append(
+        {"id": "fq1", "question": "q2?", "answer": "b", "points": 5})
+    parsed["forensics"].append(
+        {"id": "c1", "question": "q3?", "answer": "c", "points": 5})
+    errors = validate_scenario_yaml(parsed, "x.yaml")
+    assert any("duplicate forensics id 'fq1'" in e for e in errors)
+    assert any("id 'c1' collides with a check id" in e for e in errors)
+
+
+def test_valid_forensics_block_still_passes():
+    assert validate_scenario_yaml(_forensics_base(), "x.yaml") == []
