@@ -138,16 +138,18 @@ def test_join_retries_a_busy_engine(monkeypatch):
         def __exit__(self, *a):
             return False
 
-    def fake_urlopen(req, context=None, timeout=None):
-        calls.append(1)
-        if len(calls) < 3:
-            raise urllib.error.HTTPError(
-                req.full_url, 503, "busy", {},
-                io.BytesIO(b'{"error": "engine busy verifying signatures; retry"}'))
-        return _Resp()
+    class _FakeOpener:
+        def open(self, req, timeout=None):
+            calls.append(1)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(
+                    req.full_url, 503, "busy", {},
+                    io.BytesIO(b'{"error": "engine busy verifying signatures; retry"}'))
+            return _Resp()
 
     monkeypatch.setattr(join_mod.signing, "sign", lambda *a: b"sig")
-    monkeypatch.setattr(join_mod.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(join_mod.urllib.request, "build_opener",
+                        lambda *a, **k: _FakeOpener())
     monkeypatch.setattr(join_mod.time, "sleep", lambda _s: None)
     out = join_mod._post_join("http://engine", {"box_id": "b1"}, b"k" * 32)
     assert out == {"player_name": "Ada"}
@@ -159,14 +161,16 @@ def test_join_does_not_retry_a_bad_code(monkeypatch):
     import urllib.error
     calls = []
 
-    def fake_urlopen(req, context=None, timeout=None):
-        calls.append(1)
-        raise urllib.error.HTTPError(
-            req.full_url, 403, "forbidden", {},
-            io.BytesIO(b'{"error": "invalid join code"}'))
+    class _FakeOpener:
+        def open(self, req, timeout=None):
+            calls.append(1)
+            raise urllib.error.HTTPError(
+                req.full_url, 403, "forbidden", {},
+                io.BytesIO(b'{"error": "invalid join code"}'))
 
     monkeypatch.setattr(join_mod.signing, "sign", lambda *a: b"sig")
-    monkeypatch.setattr(join_mod.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(join_mod.urllib.request, "build_opener",
+                        lambda *a, **k: _FakeOpener())
     try:
         join_mod._post_join("http://engine", {"box_id": "b1"}, b"k" * 32)
     except join_mod.JoinError as exc:

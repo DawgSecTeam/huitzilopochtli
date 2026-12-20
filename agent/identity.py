@@ -130,14 +130,19 @@ def enroll(engine_url: str, enrollment_token: str, identity: Identity,
         },
     )
 
-    from agent.transport import FatalTransportError, build_ssl_context
+    from agent.transport import (FatalTransportError, _SameOriginRedirectHandler,
+                                 _origin_of, build_ssl_context)
     try:
         ctx = build_ssl_context(ca_cert_path)
     except FatalTransportError as e:
         raise EnrollmentRejected(f"enrollment failed: {e}") from e
 
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ctx),
+        _SameOriginRedirectHandler(_origin_of(engine_url)),
+    )
     try:
-        with urllib.request.urlopen(request, context=ctx, timeout=_TIMEOUT_S) as resp:
+        with opener.open(request, timeout=_TIMEOUT_S) as resp:
             status = resp.getcode()
             response_bytes = resp.read()
     except urllib.error.HTTPError as e:

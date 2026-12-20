@@ -48,15 +48,20 @@ def _post_join(engine_url: str, body: dict, private_key: bytes,
             "X-HUITZILOPOCHTLI-Box": body["box_id"],
         },
     )
-    from agent.transport import FatalTransportError, build_ssl_context
+    from agent.transport import (FatalTransportError, _SameOriginRedirectHandler,
+                                 _origin_of, build_ssl_context)
     try:
         ctx = build_ssl_context(ca_cert_path)
     except FatalTransportError as exc:
         raise JoinError(str(exc)) from exc
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ctx),
+        _SameOriginRedirectHandler(_origin_of(engine_url)),
+    )
     last = None
     for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode("utf-8", "replace")

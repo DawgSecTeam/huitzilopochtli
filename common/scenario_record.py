@@ -322,6 +322,11 @@ def _build_rubric_entry(check: dict) -> RubricEntry:
 
     sla = None
     if sla_raw is not None:
+        if not isinstance(sla_raw, dict):
+            raise ValueError(
+                f"check {check.get('id')!r}: expect.sla must be a mapping, "
+                f"got {type(sla_raw).__name__}"
+            )
         unknown = sorted(set(sla_raw) - set(SlaParams.__dataclass_fields__))
         if unknown:
             raise ValueError(
