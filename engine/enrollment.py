@@ -1,6 +1,9 @@
 """POST /enroll handler logic. See architecture.md §9.6, §14.1."""
 import base64
+import hashlib
+import json
 import time
+from typing import Optional
 
 from common import canon
 from common.version import AGENT_VERSION
@@ -33,11 +36,15 @@ class EnrollError(WireError):
 
 
 def handle_enroll(store: Store, body: dict, sig: bytes,
-                  next_checkin_s: int = DEFAULT_CHECKIN_INTERVAL_S) -> dict:
-    """Verify the request is signed by the public_key it carries (proof of
-    private-key possession), then atomically consume the token and create the
-    box. Rejections carry an explicit status: bad/unknown token 400, bad
-    signature 403, already consumed 409, expired 410."""
+                  next_checkin_s: int = DEFAULT_CHECKIN_INTERVAL_S,
+                  remote_addr: Optional[str] = None) -> dict:
+    """Verify the canonical request, then atomically consume its token, create
+    the box, and record the successful enrollment."""
+    try:
+        canonical_bytes = canon.canonicalize(body)
+        body = json.loads(canonical_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise EnrollError(400, "malformed body: canonicalization failed") from exc
     if not isinstance(body, dict):
         raise EnrollError(400, "malformed body: expected a JSON object")
     for key, expected_type in _REQUIRED_FIELDS.items():
@@ -72,7 +79,6 @@ def handle_enroll(store: Store, body: dict, sig: bytes,
     if token["expires_at"] < time.time():
         raise EnrollError(410, "token expired")
 
-    canonical_bytes = canon.canonicalize(body)
     try:
         signature_ok = verify_gate.verify(public_key, canonical_bytes, sig)
     except Exception:
@@ -82,25 +88,38 @@ def handle_enroll(store: Store, body: dict, sig: bytes,
     if not signature_ok:
         raise EnrollError(403, "bad signature")
 
-    status = store.enroll_box_atomic(
-        body["enrollment_token"],
-        body["box_id"],
-        body["public_key"],
-        body["scenario_name"],
-        body["scenario_version"],
-    )
-    if status == "unknown_token":
-        raise EnrollError(400, "unknown token")
-    if status == "scenario_mismatch":
-        raise EnrollError(400, "scenario_name does not match the token's scenario")
-    if status == "already_consumed":
-        raise EnrollError(409, "token already consumed")
-    if status == "duplicate_box":
-        raise EnrollError(409, "box_id already enrolled")
-    if status == "expired":
-        raise EnrollError(410, "token expired")
-    if status != "ok":
-        raise EnrollError(400, f"enrollment failed: {status}")
+    with store.atomic():
+        status = store.enroll_box_atomic(
+            body["enrollment_token"],
+            body["box_id"],
+            body["public_key"],
+            body["scenario_name"],
+            body["scenario_version"],
+        )
+        if status == "unknown_token":
+            raise EnrollError(400, "unknown token")
+        if status == "scenario_mismatch":
+            raise EnrollError(400, "scenario_name does not match the token's scenario")
+        if status == "already_consumed":
+            raise EnrollError(409, "token already consumed")
+        if status == "duplicate_box":
+            raise EnrollError(409, "box_id already enrolled")
+        if status == "expired":
+            raise EnrollError(410, "token expired")
+        if status != "ok":
+            raise EnrollError(400, f"enrollment failed: {status}")
+        store.add_audit(
+            "system", "enroll",
+            details_json=json.dumps({
+                "box_id": body["box_id"],
+                "token_id_hash": hashlib.sha256(
+                    body["enrollment_token"].encode("utf-8")).hexdigest(),
+                "agent_version": body["agent_version"],
+                "scenario_name": body["scenario_name"],
+                "scenario_version": body["scenario_version"],
+            }),
+            remote_addr=remote_addr,
+        )
 
     return {
         "ok": True,

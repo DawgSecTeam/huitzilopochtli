@@ -1,12 +1,14 @@
 """Machine-to-machine JSON API routes (/join, /enroll, /checkin, admin API)."""
 import dataclasses
 import enum
+import hashlib
 import json
 import math
 import secrets
 import sys
 import time
 
+from common import canon
 from common.schema import Bundle
 from engine import competition, enrollment, scenario as scenario_mod
 from engine.checkin import CheckinError, handle_checkin
@@ -25,6 +27,11 @@ def _jsonable(obj):
     if isinstance(obj, dict):
         return {k: _jsonable(v) for k, v in obj.items()}
     return obj
+
+
+def _canonical_object(body):
+    """Parse the exact NFC-normalized value used for verification and storage."""
+    return json.loads(canon.canonicalize(body).decode("utf-8"))
 
 
 class ApiRoutesMixin:
@@ -86,18 +93,28 @@ class ApiRoutesMixin:
         if not isinstance(body, dict):
             self._send_json(400, {"error": "malformed JSON body"})
             return
+        try:
+            body = _canonical_object(body)
+        except (TypeError, ValueError, UnicodeError):
+            self._send_json(400, {"error": "malformed JSON body"})
+            return
         sig = self._sig_header()
         if self._box_header_mismatches(body.get("box_id")):
             self._send_json(400, {"error": "X-HUITZILOPOCHTLI-Box does not match body box_id"})
             return
         status, payload = competition.handle_join(
             self.store, body, sig, self.server_secret,
-            next_checkin_s=self.next_checkin_s)
+            next_checkin_s=self.next_checkin_s,
+            remote_addr=self.client_address[0] if self.client_address else None)
         if status == 200:
-            self.store.add_audit("system", "box_join", details_json=json.dumps(
-                {"box_id": body.get("box_id"), "player_id": payload.get("player_id")}),
-                remote_addr=self.client_address[0] if self.client_address else None)
             player = self.store.get_player_by_box(body.get("box_id", ""))
+            self.store.add_audit(
+                "system", "box_join",
+                competition_id=player.competition_id if player is not None else None,
+                player_id=player.player_id if player is not None else payload.get("player_id"),
+                details_json=json.dumps(
+                    {"box_id": body.get("box_id"), "player_id": payload.get("player_id")}),
+                remote_addr=self.client_address[0] if self.client_address else None)
             self._notify_score(
                 player.competition_id if player is not None else None,
                 reason="join",
@@ -118,13 +135,19 @@ class ApiRoutesMixin:
         if not isinstance(body, dict):
             self._send_json(400, {"error": "malformed JSON body"})
             return
+        try:
+            body = _canonical_object(body)
+        except (TypeError, ValueError, UnicodeError):
+            self._send_json(400, {"error": "malformed JSON body"})
+            return
         sig = self._sig_header()
         if self._box_header_mismatches(body.get("box_id")):
             self._send_json(400, {"error": "X-HUITZILOPOCHTLI-Box does not match body box_id"})
             return
         try:
             result = enrollment.handle_enroll(
-                self.store, body, sig, next_checkin_s=self.next_checkin_s)
+                self.store, body, sig, next_checkin_s=self.next_checkin_s,
+                remote_addr=self.client_address[0] if self.client_address else None)
         except EnrollError as e:
             self._send_json(e.status_code, {"error": e.message})
             return
@@ -137,6 +160,7 @@ class ApiRoutesMixin:
             self._send_json(400, {"error": "malformed JSON body", "last_seq": None})
             return
         try:
+            body = _canonical_object(body)
             bundle = Bundle.from_dict(body)
         except Exception:
             self._send_json(400, {"error": "malformed bundle", "last_seq": None})
@@ -154,6 +178,7 @@ class ApiRoutesMixin:
             response = handle_checkin(
                 self.store, bundle, sig, None, self.server_secret, None,
                 next_checkin_s=self.next_checkin_s,
+                remote_addr=self.client_address[0] if self.client_address else None,
             )
         except CheckinError as e:
             DEFAULT_METRICS.record_checkin(False, (time.monotonic() - t0) * 1000.0)
@@ -185,6 +210,12 @@ class ApiRoutesMixin:
         if not ok:
             self._send_json(status, {"error": msg})
             return
+        # Resolve the concrete actor as well as the coarse authorization result;
+        # audit records must identify the token, session user, or Basic user.
+        ok, actor, _session, _via_header = self._admin_actor()
+        if not ok:
+            self._send_json(403, {"error": "bad admin token or credentials"})
+            return
         try:
             body = self._read_json_body()
             if not isinstance(body, dict):
@@ -203,7 +234,18 @@ class ApiRoutesMixin:
             self._send_json(400, {"error": "malformed body; expected {scenario_name, ttl_s?: number}"})
             return
         token = secrets.token_urlsafe(32)
-        self.store.create_token(token, scenario_name, expires_at)
+        details = {
+            "scenario_name": scenario_name,
+            "ttl_s": ttl_s,
+            "expires_at": expires_at,
+            "token_id_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        }
+        with self.store.atomic():
+            self.store.create_token(token, scenario_name, expires_at)
+            self.store.add_audit(
+                actor or "admin", "token_issue", details_json=json.dumps(details),
+                remote_addr=self.client_address[0] if self.client_address else None,
+            )
         self._send_json(
             200, {"token": token, "scenario_name": scenario_name, "expires_at": expires_at}
         )

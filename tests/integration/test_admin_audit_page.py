@@ -71,6 +71,7 @@ def _spawn_engine(tmp_path, port):
     env.update({
         "HUITZILOPOCHTLI_DB_PATH": str(tmp_path / "engine.db"),
         "HUITZILOPOCHTLI_PORT": str(port),
+        "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
         "HUITZILOPOCHTLI_BIND": "127.0.0.1",
         "HUITZILOPOCHTLI_ADMIN_TOKEN": "audit-test-token",
         "HUITZILOPOCHTLI_ADMIN_USER": "admin",

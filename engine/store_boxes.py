@@ -181,12 +181,17 @@ class BoxesMixin:
             return cur.rowcount == 1
 
     def save_checkin(self, box_id: str, seq: int, received_at: float,
-                      bundle_json: str) -> None:
+                      bundle_json: str, sig: Optional[bytes] = None) -> None:
+        """Persist a check-in, optionally including its verification signature.
+
+        The optional argument keeps the original four-argument storage API
+        compatible with existing callers and fixtures.
+        """
         with self._lock:
             self._conn.execute(
-                "INSERT INTO checkins (box_id, seq, received_at, bundle_json) "
-                "VALUES (?, ?, ?, ?)",
-                (box_id, seq, received_at, bundle_json),
+                "INSERT INTO checkins (box_id, seq, received_at, bundle_json, sig) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (box_id, seq, received_at, bundle_json, sig),
             )
             self._commit()
 

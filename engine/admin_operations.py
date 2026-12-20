@@ -157,8 +157,13 @@ def start_competition(store, comp, actor, remote_addr, *, operation_id=None, war
 
 
 def end_competition(store, competition_id, actor, remote_addr):
-    store.end_competition(competition_id)
-    store.add_audit(actor, "competition_end", competition_id, remote_addr=remote_addr)
+    """End once; duplicate End requests neither audit nor redo player updates."""
+    with store.atomic():
+        changed = store.end_competition(competition_id)
+        if changed:
+            store.add_audit(actor, "competition_end", competition_id,
+                            remote_addr=remote_addr)
+        return changed
 
 
 def operation_status(store, operation_id):

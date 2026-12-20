@@ -2,6 +2,9 @@
 Description=Huitzilopochtli ranked scoring engine
 After=network-online.target
 Wants=network-online.target
+# Bound crash loops while leaving room for the normal restart backoff.
+StartLimitIntervalSec=30s
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -23,14 +26,27 @@ RestartSec=3
 # the port. This ceiling leaves room for that wait plus the accept-loop poll, so
 # the reload ends in a clean exit rather than a SIGKILL mid-portal-call.
 TimeoutStopSec=20
+# systemd accepts terminate/abort/kill here (not exit-status); terminate keeps
+# the configured drain window before the final kill.
+TimeoutStopFailureMode=terminate
+MemoryMax=2G
+CapabilityBoundingSet=
+AmbientCapabilities=
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectProc=invisible
 ReadWritePaths=/var/lib/huitzilopochtli /var/backups/huitzilopochtli
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=true
+RestrictSUIDSGID=true
 LockPersonality=true
+UMask=0077
+LimitNOFILE=4096
 
 [Install]
 WantedBy=multi-user.target

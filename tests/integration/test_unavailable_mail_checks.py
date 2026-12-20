@@ -52,6 +52,7 @@ def engine(tmp_path):
     env = dict(os.environ)
     env["HUITZILOPOCHTLI_DB_PATH"] = db_path
     env["HUITZILOPOCHTLI_PORT"] = str(port)
+    env["HUITZILOPOCHTLI_PUBLIC_URL"] = f"http://127.0.0.1:{port}"
     env["HUITZILOPOCHTLI_ADMIN_TOKEN"] = ADMIN_TOKEN
     env["HUITZILOPOCHTLI_TLS_CERT"] = ""
     env["HUITZILOPOCHTLI_TLS_KEY"] = ""

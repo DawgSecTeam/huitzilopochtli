@@ -163,6 +163,10 @@ class ProvisionQueue:
         portal answers the POST immediately. The clones land in the background
         and stay on the budget until they do."""
         count = int(spec.get("vm_count") or 2)
+        if count > self.budget():
+            raise ProvisionError(
+                f"pool creation of {count} box(es) exceeds the global VM "
+                f"budget of {self.budget()}")
         request = _Request("create", comp_id, base, password, None, count,
                            slug=slug, spec=spec, pool_name=pool_name)
         self._submit(request)
@@ -290,9 +294,20 @@ class ProvisionQueue:
 
     def _advance(self, request: _Request) -> None:
         if request.kind == "create" and request.pool_code is None:
-            code = self._portal.create(request.base, request.password,
-                                       request.slug, request.spec,
-                                       request.pool_name)
+            with self._lock:
+                if self._in_flight + request.count > self.budget():
+                    return
+            try:
+                code = self._portal.create(request.base, request.password,
+                                           request.slug, request.spec,
+                                           request.pool_name)
+            except workshop.WorkshopError as exc:
+                if "already running" in str(exc).lower():
+                    # The portal can still be finishing another operator's job.
+                    # Leave the create request queued and retry on the next tick
+                    # instead of failing the competition's first claim.
+                    return
+                raise
             request.pool_code = code
             request.result = code
             with self._lock:

@@ -3,6 +3,7 @@ import base64
 import dataclasses
 import hmac
 import importlib
+import ipaddress
 import json
 import os
 import pkgutil
@@ -28,9 +29,15 @@ from engine.http_support import (
     _Flash,
     _RateLimiter,
     _SAFE_HOST_RE,
+    _DRAIN_RESERVE_S,
+    _ENGINE_TIMEOUT_STOP_S,
+    _MAX_DRAIN_TIMEOUT_S,
+    DEFAULT_DRAIN_TIMEOUT_S,
+    _canonical_origin,
     _csv_cell,
     _csv_time,
     _jsonable,
+    _strict_json_loads,
     drain_timeout_s,
 )
 from engine.metrics import DEFAULT_METRICS
@@ -173,7 +180,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         return False
 
     def _public_base(self) -> str:
-        base = os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", "").rstrip("/")
+        base = _canonical_origin(os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", ""))
         if base:
             return base
         raw_host = (self.headers.get("Host") or "").strip()
@@ -189,15 +196,18 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if sfs and sfs not in ("same-origin", "none"):
             return False
-        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
-        if origin and origin != "null":
-            expected = self._public_base()
-            raw_host = (self.headers.get("Host") or "").strip()
-            alt = {expected}
-            if raw_host and _SAFE_HOST_RE.match(raw_host):
-                alt.add(f"http://{raw_host}")
-                alt.add(f"https://{raw_host}")
-            if origin not in alt:
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            # main() refuses to start without this setting, so the request Host
+            # header and bind address can never become an implicit allowlist.
+            configured = _canonical_origin(
+                os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", ""))
+            # ``Origin: null`` is not a meaningful same-origin value for a
+            # state-changing browser POST.  Treat it as a cross-site request
+            # rather than silently exempting sandboxed/opaque origins.
+            normalized_origin = _canonical_origin(origin)
+            if (normalized_origin is None or configured is None
+                    or normalized_origin != configured):
                 return False
         return True
 
@@ -257,27 +267,43 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         sec = "; Secure" if self._is_https() else ""
         return f"huitz_player=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{sec}"
 
+    def _content_length(self) -> int:
+        """Read the one supported request-body framing without leaking parser
+        exceptions.  The stdlib HTTP server does not decode chunked bodies, so
+        accepting one as a zero-length body would leave bytes on the connection
+        and can desynchronize the next request."""
+        transfer_encoding = self.headers.get("Transfer-Encoding")
+        if transfer_encoding and transfer_encoding.strip().lower() != "identity":
+            raise ValueError(f"unsupported Transfer-Encoding: {transfer_encoding}")
+        raw = self.headers.get("Content-Length", "0") or "0"
+        try:
+            return int(raw)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("bad Content-Length") from exc
+
     def _read_form(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or "0")
+        length = self._content_length()
         if length < 0 or length > self._MAX_BODY_BYTES:
             raise ValueError("bad Content-Length")
         raw = self.rfile.read(length) if length else b""
-        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype == "multipart/form-data":
+            raise ValueError("multipart/form-data is not accepted")
         if ctype == "application/json" and raw:
-            data = json.loads(raw.decode("utf-8"))
+            data = _strict_json_loads(raw.decode("utf-8"))
             return data if isinstance(data, dict) else {}
-        from urllib.parse import parse_qs
         parsed = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
         return {k: v[0] for k, v in parsed.items()}
 
     def _read_form_lists(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or "0")
+        length = self._content_length()
         if length < 0 or length > self._MAX_BODY_BYTES:
             raise ValueError("bad Content-Length")
         raw = self.rfile.read(length) if length else b""
-        from urllib.parse import parse_qs
-        return parse_qs(raw.decode("utf-8", "replace"),
-                        keep_blank_values=True)
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype == "multipart/form-data":
+            raise ValueError("multipart/form-data is not accepted")
+        return parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
 
     def _admin_actor(self):
         token = self.headers.get("X-HUITZILOPOCHTLI-Admin-Token")
@@ -306,10 +332,18 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
     def _check_csrf(self, session, form: dict) -> bool:
         if session is None:
             return True
-        provided = form.get("csrf") or self.headers.get("X-CSRF-Token", "")
-        if not provided:
+        try:
+            provided = form.get("csrf") or self.headers.get("X-CSRF-Token", "")
+            if not provided:
+                return False
+            # Keep malformed Unicode (including JSON/form lone surrogates) and
+            # array-like values on the normal CSRF-failure path instead of
+            # raising during header/connection handling.
+            return hmac.compare_digest(
+                str(provided).encode("utf-8", "surrogatepass"),
+                str(session.csrf_token).encode("utf-8", "surrogatepass"))
+        except Exception:
             return False
-        return hmac.compare_digest(provided, session.csrf_token)
 
     def _send_json(self, status: int, body) -> None:
         payload = json.dumps(_jsonable(body)).encode("utf-8")
@@ -323,7 +357,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
     _MAX_BODY_BYTES = 1 << 20  # 1 MiB hard cap (§11.1)
 
     def _read_json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or "0")
+        length = self._content_length()
         if length < 0:
             raise ValueError(f"negative Content-Length ({length})")
         if length > self._MAX_BODY_BYTES:
@@ -332,17 +366,14 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         if not raw:
             return {}
 
-        def _reject_constant(value):
-            # Python's json accepts NaN/Infinity by default; neither is JSON,
-            # and canonicalization (signatures, audit storage) must be strict.
-            raise ValueError(f"non-finite JSON constant {value}")
-
-        return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+        # Python's json accepts NaN/Infinity by default; neither is JSON, and
+        # canonicalization (signatures, audit storage) must be strict.
+        return _strict_json_loads(raw.decode("utf-8"))
 
     def _sig_header(self) -> bytes:
         sig_b64 = self.headers.get("X-HUITZILOPOCHTLI-Sig", "")
         try:
-            return base64.b64decode(sig_b64) if sig_b64 else b""
+            return base64.b64decode(sig_b64, validate=True) if sig_b64 else b""
         except Exception:
             return b""
 
@@ -671,13 +702,18 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             self._handle_public_me()
             return
         if path == "/api/events":
+            if not self._acquire_event_ip_slot():
+                self._send_json(429, {"error": "per-client event stream capacity reached"})
+                return
             if not self.server.event_slots.acquire(blocking=False):
+                self._release_event_ip_slot()
                 self._send_json(503, {"error": "event stream capacity reached"})
                 return
             try:
                 self._handle_events(parts.query)
             finally:
                 self.server.event_slots.release()
+                self._release_event_ip_slot()
             return
         if "text/html" in (self.headers.get("Accept") or ""):
             self._send_html(404, web.error_page(404, "Not found",
@@ -686,6 +722,34 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             self._send_json(404, {"error": "not found"})
 
 
+
+    def _client_ip(self) -> str:
+        socket_ip = self.client_address[0] if self.client_address else "unknown"
+        if os.environ.get("HUITZILOPOCHTLI_TRUST_PROXY") != "1":
+            return socket_ip
+        forwarded = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            return socket_ip
+
+    def _acquire_event_ip_slot(self) -> bool:
+        ip = self._client_ip()
+        with self.server.event_ip_lock:
+            count = self.server.event_ip_counts.get(ip, 0)
+            if count >= 4:
+                return False
+            self.server.event_ip_counts[ip] = count + 1
+            return True
+
+    def _release_event_ip_slot(self) -> None:
+        ip = self._client_ip()
+        with self.server.event_ip_lock:
+            count = self.server.event_ip_counts.get(ip, 0)
+            if count <= 1:
+                self.server.event_ip_counts.pop(ip, None)
+            else:
+                self.server.event_ip_counts[ip] = count - 1
 
     def _handle_events(self, query: str) -> None:
         bus = getattr(self, "event_bus", None)
@@ -701,6 +765,26 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             comp_id = comp.id if comp is not None else comp_param
         elif comp_param:
             comp_id = comp_param
+
+        player, _current = self._current_player()
+        admin_ok, _actor, _session, _via = self._admin_actor()
+        legacy_public = False
+        if player is None and not admin_ok and self.store is not None:
+            # Preserve the original anonymous bootstrap stream for a fresh
+            # deployment. Once competitions exist, every stream requires a
+            # player cookie or an administrator credential (EventSource can
+            # send the former automatically).
+            legacy_public = not self.store.list_competitions()
+        if player is None and not admin_ok and not legacy_public:
+            self._send_json(403, {"error": "event stream authentication required"})
+            return
+        if player is not None:
+            if comp_id is not None and comp_id != player.competition_id:
+                self._send_json(403, {"error": "event stream competition mismatch"})
+                return
+            # A player's global stream is filtered to that player's competition,
+            # never broadcast to every competition on the engine.
+            comp_id = player.competition_id
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -729,11 +813,16 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _rate_limited(self) -> bool:
+    def _rate_limited(self, action: Optional[str] = None) -> bool:
         if self.rate_limiter is None:
             return False
-        ip = self.client_address[0] if self.client_address else "unknown"
-        if self.rate_limiter.allow(ip):
+        # Unowned route modules still call this without arguments.  Deriving a
+        # stable fallback from the request path keeps those callers compatible
+        # while owned callers can name an action class explicitly.
+        if action is None:
+            action = urlsplit(getattr(self, "path", "")).path or "unknown"
+        ip = self._client_ip()
+        if self.rate_limiter.allow(ip, action):
             return False
         DEFAULT_METRICS.record_rate_limited()
         self._send_json(429, {"error": "rate limited; retry later", "last_seq": None})
@@ -745,17 +834,17 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         wanted_tab = (parse_qs(parts.query).get("tab") or [""])[0]
         self._admin_tab = wanted_tab if wanted_tab in web.ADMIN_COMP_TABS else ""
         if path == "/enroll":
-            if self._rate_limited():
+            if self._rate_limited("enroll"):
                 return
             self._handle_enroll()
             return
         if path == "/join":
-            if self._rate_limited():
+            if self._rate_limited("join"):
                 return
             self._handle_join()
             return
         if path == "/checkin":
-            if self._rate_limited():
+            if self._rate_limited("checkin"):
                 return
             self._handle_checkin()
             return
@@ -778,7 +867,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
                 if not isinstance(body, dict):
                     raise ValueError("expected a JSON object")
                 comp = admin_operations.create_draft(self.store, body)
-            except (ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
                 return
             admin_operations.record_create(
@@ -812,7 +901,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             self._handle_admin_create_token()
             return
         if path.startswith("/api/public/join/") and path.endswith("/claim"):
-            if self._rate_limited():
+            if self._rate_limited("public-reclaim"):
                 return
             rest = path[len("/api/public/join/"):].strip("/").split("/")
             if len(rest) == 2 and rest[1] == "claim":
@@ -843,14 +932,37 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         self._send_json(404, {"error": "not found"})
 
 
+def _require_public_url() -> str:
+    """Require the canonical external origin before opening the HTTP port.
+
+    Request Host headers are not trusted for CSRF origin checks: a missing
+    configuration must stop startup rather than silently changing the policy
+    from one request to the next.
+    """
+    value = os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", "")
+    canonical = _canonical_origin(value)
+    if canonical is None:
+        raise RuntimeError(
+            "HUITZILOPOCHTLI_PUBLIC_URL must be set to an absolute HTTP(S) origin")
+    return canonical
+
+
 def _resolve_server_secret(store: Store) -> bytes:
     secret_env = os.environ.get("HUITZILOPOCHTLI_SERVER_SECRET")
     if secret_env:
-        return secret_env.encode("utf-8")
+        secret = secret_env.encode("utf-8")
+        if len(secret) < 32:
+            raise RuntimeError(
+                "HUITZILOPOCHTLI_SERVER_SECRET must be at least 32 bytes")
+        return secret
 
     stored = store.get_meta("server_secret")
     if stored is not None:
-        return base64.b64decode(stored)
+        secret = base64.b64decode(stored)
+        if len(secret) < 32:
+            raise RuntimeError(
+                "stored server secret must be at least 32 bytes; remove it to regenerate")
+        return secret
 
     secret = secrets.token_bytes(32)
     store.set_meta("server_secret", base64.b64encode(secret).decode("ascii"))
@@ -1021,6 +1133,7 @@ def _drain(httpd, store, *, timeout: float, on_report=None) -> dict:
 
 def main() -> None:
     _STOP_EVENT.clear()
+    _require_public_url()
     db_path = os.environ.get("HUITZILOPOCHTLI_DB_PATH", "huitzilopochtli.db")
     store = Store(db_path)
 

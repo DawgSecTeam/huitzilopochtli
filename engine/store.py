@@ -2,12 +2,17 @@
 import contextlib
 import os
 import sqlite3
+import sys
 import threading
 import time
 import uuid
 from typing import Optional
 
-from engine.store_schema import SCHEMA as _SCHEMA
+from engine.store_schema import (
+    schema_deferred_statements,
+    schema_table_names,
+    schema_table_statements,
+)
 from engine.store_boxes import BoxesMixin
 from engine.store_competitions import CompetitionsMixin
 from engine.store_migrations import MigrationsMixin
@@ -39,7 +44,9 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
         self._reader_local = threading.local()
         self._reader_conns_lock = threading.Lock()
         self._reader_conns: list = []
+        database_existed = False
         if db_path != ":memory:":
+            database_existed = os.path.exists(db_path)
             directory = os.path.dirname(os.path.abspath(db_path))
             if directory and not os.path.isdir(directory):
                 os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -61,8 +68,36 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
                 self._conn.execute("PRAGMA synchronous=NORMAL")
                 self._conn.execute("PRAGMA temp_store=MEMORY")
                 self._conn.execute("PRAGMA cache_size=-16000")
-            self._conn.executescript(_SCHEMA)
+
+            # Capture file existence before os.open(..., O_CREAT): an existing
+            # empty SQLite file is still an existing database and must produce
+            # a warning when its expected tables are absent.  Inspect the
+            # database itself as well, since SQLite internal tables do not count
+            # as application schema.
+            existing_tables = {
+                row["name"] for row in self._conn.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+            expected_tables = set(schema_table_names())
+            missing_tables = sorted(expected_tables - existing_tables)
+            if database_existed and missing_tables:
+                print(
+                    "WARNING: existing database is missing expected table(s): "
+                    + ", ".join(missing_tables),
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+            # Create tables first.  Migrations add reference columns before any
+            # deferred index is executed, so old schemas cannot crash on an
+            # index such as idx_boxes_competition.
+            for statement in schema_table_statements():
+                self._conn.execute(statement)
             self._migrate_schema()
+            for statement in schema_deferred_statements():
+                self._conn.execute(statement)
             self._conn.commit()
 
 
@@ -244,11 +279,18 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             )
             self._commit()
 
-    def list_audit(self, limit: int = 200) -> list:
+    def list_audit(self, limit: int = 200,
+                   competition_id: Optional[str] = None) -> list:
         with self._reader() as conn:
-            rows = conn.execute(
-                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
-            ).fetchall()
+            if competition_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM audit_log WHERE competition_id = ? "
+                    "ORDER BY id DESC LIMIT ?", (competition_id, limit)
+                ).fetchall()
         return [AuditRecord(
             id=r["id"], ts=r["ts"], actor=r["actor"], action=r["action"],
             competition_id=r["competition_id"], player_id=r["player_id"],

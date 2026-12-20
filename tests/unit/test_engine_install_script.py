@@ -170,3 +170,40 @@ def test_ufw_is_not_a_required_apt_package():
     assert "apt-get install -y -qq ufw" in text
     assert "ufw could not be installed" in text
     assert 'if ! command -v ufw >/dev/null 2>&1; then' in text
+
+
+def test_installer_retightens_existing_engine_env_on_every_deploy():
+    text = _text()
+    # One chmod/chown belongs to first creation; the second is unconditional
+    # install-time drift correction for upgrades.
+    assert text.count('chmod 600 "$ENV_FILE"') >= 2
+    assert text.count('chown root:root "$ENV_FILE"') >= 2
+
+
+def test_backup_unit_can_write_the_live_database_directory():
+    unit = (REPO_ROOT / "engine" / "deploy" /
+            "huitzilopochtli-backup.service").read_text(encoding="utf-8")
+    assert "ReadWritePaths=/var/backups/huitzilopochtli /var/lib/huitzilopochtli" in unit
+
+
+def test_installer_provisions_header_admin_token_for_new_and_old_installs():
+    text = _text()
+    assert "HUITZILOPOCHTLI_ADMIN_TOKEN=$ADMIN_TOKEN" in text
+    assert "if ! grep -q '^HUITZILOPOCHTLI_ADMIN_TOKEN=' \"$ENV_FILE\"; then" in text
+    assert "printf 'HUITZILOPOCHTLI_ADMIN_TOKEN=%s\\n' \"$ADMIN_TOKEN\"" in text
+
+
+def test_engine_unit_has_bounded_memory_and_restart_limits():
+    unit = (REPO_ROOT / "engine" / "deploy" /
+            "huitzilopochtli-engine.service").read_text(encoding="utf-8")
+    assert "MemoryMax=2G" in unit
+    assert "StartLimitIntervalSec=30s" in unit
+    assert "StartLimitBurst=5" in unit
+    assert "TimeoutStopFailureMode=terminate" in unit
+    for directive in (
+        "CapabilityBoundingSet=", "AmbientCapabilities=",
+        "ProtectKernelTunables=true", "ProtectKernelModules=true",
+        "ProtectControlGroups=true", "ProtectProc=invisible",
+        "RestrictSUIDSGID=true", "UMask=0077", "LimitNOFILE=4096",
+    ):
+        assert directive in unit

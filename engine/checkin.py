@@ -251,10 +251,19 @@ def run_state_for(player, comp, now: float) -> "tuple[bool, str]":
 def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
                     rubric: Optional[Rubric] = None,
                     server_secret: bytes = b"", event_pool: Optional[list] = None,
-                    next_checkin_s: int = 60) -> CheckinResponse:
+                    next_checkin_s: int = 60,
+                    remote_addr: Optional[str] = None) -> CheckinResponse:
     """Fail-closed handler order (§14.2): protocol version, then signature, then
     scenario checks, then seq; evaluation, SLA and the scheduler run in one
     transaction so a retry is scored, not 409-rejected."""
+    # Verify, store, and evaluate the same canonical bundle.  In particular,
+    # NFC normalization must happen before lookup and evaluation rather than
+    # leaving the raw wire representation in the database.
+    try:
+        canonical_bytes = canon.canonicalize(dataclasses.asdict(bundle))
+        bundle = Bundle.from_dict(json.loads(canonical_bytes.decode("utf-8")))
+    except Exception as exc:
+        raise CheckinError(400, "malformed bundle") from exc
     box = store.get_box(bundle.box_id)
     if box is None:
         raise CheckinError(403, "unknown box")
@@ -275,7 +284,6 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
             f"(engine expects major version {AGENT_VERSION.split('.')[0]})",
         )
 
-    canonical_bytes = canon.canonicalize(dataclasses.asdict(bundle))
     public_key = base64.b64decode(box.public_key)
     verified = verify_gate.verify(public_key, canonical_bytes, sig)
     if verified is None:
@@ -335,12 +343,26 @@ def handle_checkin(store: Store, bundle: Bundle, sig: bytes,
         try:
             store.save_checkin(
                 bundle.box_id, bundle.seq, received_at,
-                json.dumps(dataclasses.asdict(bundle), default=str),
+                canonical_bytes.decode("utf-8"), sig=sig,
             )
         except sqlite3.IntegrityError:
             fresh = store.get_box(bundle.box_id)
             last = fresh.last_seq if fresh is not None else box.last_seq
             raise CheckinError(409, "replay/stale seq", last_seq=last)
+        store.add_audit(
+            "system", "checkin", comp_id,
+            player.player_id if player is not None else None,
+            details_json=json.dumps({
+                "box_id": bundle.box_id,
+                "seq": bundle.seq,
+                "boot_id": bundle.boot_id,
+                "agent_version": bundle.agent_version,
+                "schema_version": bundle.schema_version,
+                "scenario_name": bundle.scenario_name,
+                "scenario_version": bundle.scenario_version,
+            }),
+            remote_addr=remote_addr,
+        )
 
         # Competition-wide pause: acknowledge the check-in (seq already
         # advanced, evidence saved) but evaluate nothing. No score/SLA write,

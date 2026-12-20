@@ -6,6 +6,7 @@ tests pin the account: never more than the budget in flight, always in the
 order the requests were made, and a pool that fails cannot wedge the ones
 behind it.
 """
+import threading
 import time
 
 import pytest
@@ -194,3 +195,87 @@ def test_the_budget_is_configurable(monkeypatch):
     assert provision_queue.max_in_flight() == 20
     monkeypatch.setenv("HUITZILOPOCHTLI_MAX_DEPLOY_VMS", "not a number")
     assert provision_queue.max_in_flight() == 20
+
+
+def test_create_waits_for_available_budget(make_queue):
+    """Creating a pool reserves its VMs before calling the portal.
+
+    Without that reservation a saturated queue can accept a new pool whose
+    clones push the global number in flight beyond the configured ceiling.
+    """
+    portal = FakePortal(land_after=30, hand_made={"A": 0})
+    # Keep the first request on the budget until the second has completed; a
+    # fast fake portal otherwise lets the budget drain before the assertion.
+    portal.total = lambda base, password, code: portal.totals.get(code)
+    queue = make_queue(portal, budget=2)
+
+    queued = queue.grow("comp-a", "http://p", "pw", "A", 2)
+    deadline = time.time() + 2
+    while queue.pending_vms() != 2 and time.time() < deadline:
+        time.sleep(0.01)
+    assert queue.pending_vms() == 2
+
+    caller = []
+    errors = []
+
+    def create_pool():
+        try:
+            caller.append(queue.create("comp-b", "http://p", "pw", "slug",
+                                       {"vm_count": 2}, "new", timeout=2.0))
+        except Exception as exc:  # capture the caller's result for assertions
+            errors.append(exc)
+
+    thread = threading.Thread(target=create_pool)
+    thread.start()
+    deadline = time.time() + 1
+    while queue.queued() != 1 and time.time() < deadline:
+        time.sleep(0.01)
+    assert queue.queued() == 1
+    assert not portal.creates, "a saturated budget must block pool creation"
+
+    # Release exactly the first request while the caller is still waiting.
+    portal.totals["A"] = 2
+    portal.pending["A"] = []
+    thread.join(3)
+    assert not thread.is_alive(), "the queued create did not finish"
+    assert errors == []
+    assert caller == ["P1"]
+    assert queue.pending_vms() == 2, "the late create must reserve its VMs"
+    assert portal.creates == [("slug", "new", 2)]
+
+    deadline = time.time() + 2
+    assert portal.creates == [("slug", "new", 2)]
+    assert queue.pending_vms() <= 2
+
+
+def test_create_larger_than_the_budget_is_rejected(make_queue):
+    """An oversized request cannot wait forever for a slot it can never fit in."""
+    portal = FakePortal()
+    queue = make_queue(portal, budget=2)
+
+    with pytest.raises(provision_queue.ProvisionError, match="budget"):
+        queue.create("comp", "http://p", "pw", "slug",
+                     {"vm_count": 3}, "new", timeout=2.0)
+    assert portal.creates == []
+    assert queue.pending_vms() == 0
+
+
+def test_busy_create_is_retried_without_failing_the_request(make_queue):
+    """A portal job owned by another operator is transient, not a hard failure."""
+    portal = FakePortal()
+    original_create = portal.create
+    attempts = []
+
+    def busy_once(*args):
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise workshop.WorkshopError("A provision job is already running.")
+        return original_create(*args)
+
+    portal.create = busy_once
+    queue = make_queue(portal)
+    code = queue.create("comp", "http://portal", "pw", "slug",
+                        {"vm_count": 1}, "pool", timeout=2.0)
+
+    assert code == "P1"
+    assert len(attempts) == 2

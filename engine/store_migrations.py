@@ -2,6 +2,7 @@
 import json
 
 from engine.store_records import normalize_name
+from engine.store_schema import schema_table_columns
 
 
 class MigrationsMixin:
@@ -11,8 +12,142 @@ class MigrationsMixin:
         rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
         return {row["name"]: row for row in rows}
 
+    @staticmethod
+    def _quoted_identifier(value: str) -> str:
+        return '"' + value.replace('"', '""') + '"'
+
+    def _heal_missing_columns(self) -> set:
+        """Add every missing schema column before running shape migrations.
+
+        Some migrations (and most queries) refer to columns directly.  Discovering
+        declarations from the in-memory current schema also covers newer tables
+        and columns which are not listed in the older, hand-written ALTER groups.
+        """
+        healed = set()
+        for table, columns in schema_table_columns().items():
+            actual = self._table_columns(table)
+            if not actual:
+                continue
+            for column, metadata in columns.items():
+                if column in actual:
+                    continue
+                column_type = metadata["type"] or "TEXT"
+                declaration = column_type
+                default = metadata["dflt_value"]
+                if metadata["notnull"] or metadata["pk"]:
+                    declaration += " NOT NULL"
+                if default is not None:
+                    declaration += f" DEFAULT {default}"
+                elif metadata["notnull"] or metadata["pk"]:
+                    # SQLite cannot add a NOT NULL column without a default to
+                    # a table which already contains rows.
+                    declaration += " DEFAULT " + (
+                        "''" if column_type.upper() == "TEXT" else "0"
+                    )
+                self._conn.execute(
+                    f"ALTER TABLE {self._quoted_identifier(table)} "
+                    f"ADD COLUMN {self._quoted_identifier(column)} {declaration}"
+                )
+                healed.add((table, column))
+        return healed
+
+    def _has_unique_score_box(self) -> bool:
+        """Return whether ON CONFLICT(box_id) has a usable unique key."""
+        columns = self._table_columns("scores")
+        if not columns:
+            return False
+        primary_key = [name for name, row in columns.items() if row["pk"]]
+        if primary_key == ["box_id"]:
+            return True
+        for index in self._conn.execute("PRAGMA index_list(scores)").fetchall():
+            if not index["unique"]:
+                continue
+            if "partial" in index.keys() and index["partial"]:
+                continue
+            indexed = self._conn.execute(
+                f"PRAGMA index_info({self._quoted_identifier(index['name'])})"
+            ).fetchall()
+            if [row["name"] for row in indexed] == ["box_id"]:
+                return True
+        return False
+
+    def _ensure_scores_box_key(self) -> None:
+        """Add the key required by scores' ON CONFLICT(box_id) upsert.
+
+        SQLite accepts a unique index as well as a table-level primary key for
+        a conflict target.  Adding the index in place avoids rebuilding scores
+        and keeps every legacy score row (and any local triggers) intact.
+        """
+        if not self._table_columns("scores") or self._has_unique_score_box():
+            return
+        # A previous migration may have left a non-unique index with this name.
+        self._conn.execute("DROP INDEX IF EXISTS idx_scores_box_id")
+        self._conn.execute(
+            "CREATE UNIQUE INDEX idx_scores_box_id ON scores(box_id)"
+        )
+
+    def _audit_log_needs_rebuild(self) -> bool:
+        columns = self._table_columns("audit_log")
+        if not columns:
+            return False
+        id_column = columns.get("id")
+        if (
+            id_column is None
+            or id_column["pk"] != 1
+            or (id_column["type"] or "").upper() != "INTEGER"
+        ):
+            return True
+        row = self._conn.execute(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'audit_log'"
+        ).fetchone()
+        return not row or "AUTOINCREMENT" not in (row["sql"] or "").upper()
+
+    def _rebuild_audit_log(self, columns_before: dict) -> None:
+        """Replace a legacy audit table with an AUTOINCREMENT key.
+
+        Generic column healing cannot add a table primary key.  In particular,
+        adding an id column to a populated legacy table gives every row the
+        same placeholder value.  Copy the rows into the current shape without
+        those placeholders, letting SQLite backfill real ids in scan order.
+        """
+        id_rows = self._conn.execute("SELECT id FROM audit_log").fetchall()
+        ids = [row["id"] for row in id_rows]
+        preserve_ids = (
+            "id" in columns_before
+            and all(type(value) is int for value in ids)
+            and len(set(ids)) == len(ids)
+        )
+        id_column = "id, " if preserve_ids else ""
+        self._conn.execute("DROP TABLE IF EXISTS audit_log__new")
+        self._conn.execute(
+            "CREATE TABLE audit_log__new ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "ts REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, "
+            "competition_id TEXT, player_id TEXT, details_json TEXT, "
+            "remote_addr TEXT)"
+        )
+        # The old table's append-only triggers and indexes disappear with the
+        # DROP below; Store's deferred schema statements recreate them after
+        # this migration has finished copying the evidence rows.
+        self._conn.execute(
+            "INSERT INTO audit_log__new (" + id_column +
+            "ts, actor, action, competition_id, player_id, details_json, "
+            "remote_addr) SELECT " + id_column +
+            "ts, actor, action, competition_id, player_id, details_json, "
+            "remote_addr FROM audit_log"
+        )
+        self._conn.execute("DROP TABLE audit_log")
+        self._conn.execute("ALTER TABLE audit_log__new RENAME TO audit_log")
+
     def _migrate_schema(self) -> None:
         """Upgrade an existing database in place."""
+        # Keep the pre-healing shape for migrations which must distinguish a
+        # column added by generic healing from one which was already present.
+        score_cols_before = self._table_columns("scores")
+        audit_cols_before = self._table_columns("audit_log")
+        scenario_cols_before = self._table_columns("scenarios")
+        healed_columns = self._heal_missing_columns()
         tables = {
             row["name"] for row in self._conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
@@ -23,8 +158,14 @@ class MigrationsMixin:
             pk_cols = [name for name, row in scenario_cols.items() if row["pk"]]
             if "scenario_version" not in scenario_cols or pk_cols != [
                     "scenario_name", "scenario_version"]:
+                version_column = (
+                    "scenario_version"
+                    if "scenario_version" in scenario_cols_before
+                    else "NULL AS scenario_version"
+                )
                 rows = self._conn.execute(
-                    "SELECT scenario_name, rubric_json, adversary_json, uploaded_at "
+                    "SELECT scenario_name, " + version_column + ", rubric_json, "
+                    "adversary_json, uploaded_at, services_json, pool_json "
                     "FROM scenarios"
                 ).fetchall() if scenario_cols else []
                 self._conn.execute("DROP TABLE IF EXISTS scenarios__new")
@@ -33,31 +174,40 @@ class MigrationsMixin:
                     "scenario_name TEXT NOT NULL, scenario_version INTEGER NOT NULL, "
                     "rubric_json TEXT NOT NULL, adversary_json TEXT NOT NULL, "
                     "uploaded_at REAL NOT NULL, "
+                    "services_json TEXT NOT NULL DEFAULT '[]', pool_json TEXT, "
                     "PRIMARY KEY (scenario_name, scenario_version))"
                 )
                 for row in rows:
-                    try:
-                        rubric = json.loads(row["rubric_json"])
-                        version = rubric.get("scenario_version", 0)
-                        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
+                    version = row["scenario_version"]
+                    if version is None:
+                        try:
+                            rubric = json.loads(row["rubric_json"])
+                            version = rubric.get("scenario_version", 0)
+                        except (ValueError, TypeError, AttributeError):
                             version = 0
-                    except (ValueError, TypeError, AttributeError):
+                    if isinstance(version, bool) or not isinstance(version, int) or version < 0:
                         version = 0
                     self._conn.execute(
                         "INSERT OR REPLACE INTO scenarios__new "
                         "(scenario_name, scenario_version, rubric_json, "
-                        "adversary_json, uploaded_at) VALUES (?, ?, ?, ?, ?)",
+                        "adversary_json, uploaded_at, services_json, pool_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (row["scenario_name"], version, row["rubric_json"],
-                         row["adversary_json"], row["uploaded_at"]),
+                         row["adversary_json"], row["uploaded_at"],
+                         row["services_json"], row["pool_json"]),
                     )
                 self._conn.execute("DROP TABLE scenarios")
                 self._conn.execute("ALTER TABLE scenarios__new RENAME TO scenarios")
 
         score_cols = self._table_columns("scores")
-        if score_cols and "first_scored_at" not in score_cols:
-            self._conn.execute(
-                "ALTER TABLE scores ADD COLUMN first_scored_at REAL NOT NULL DEFAULT 0"
-            )
+        if score_cols and "first_scored_at" not in score_cols_before:
+            # Generic healing may already have added the column.  Only issue
+            # the legacy ALTER for a genuinely missing column, then backfill
+            # either way so old rows receive their original score time.
+            if "first_scored_at" not in score_cols:
+                self._conn.execute(
+                    "ALTER TABLE scores ADD COLUMN first_scored_at REAL NOT NULL DEFAULT 0"
+                )
             self._conn.execute(
                 "UPDATE scores SET first_scored_at = updated_at WHERE first_scored_at = 0"
             )
@@ -150,7 +300,9 @@ class MigrationsMixin:
 
         # Backfill normalized handles for team-member uniqueness.
         tm_cols = self._table_columns("team_members")
-        if tm_cols and "handle_norm" not in tm_cols:
+        if tm_cols and (
+                "handle_norm" not in tm_cols
+                or ("team_members", "handle_norm") in healed_columns):
             rows = self._conn.execute(
                 "SELECT player_id, handle, added_at FROM team_members"
             ).fetchall()
@@ -277,6 +429,13 @@ class MigrationsMixin:
             "CREATE INDEX IF NOT EXISTS idx_boxes_player "
             "ON boxes(player_id)"
         )
+        # SQLite cannot add a primary key or AUTOINCREMENT through ALTER TABLE.
+        # Repair the two table shapes whose definitions the upsert and append
+        # paths rely on after generic missing-column healing has run.
+        self._ensure_scores_box_key()
+        if self._audit_log_needs_rebuild():
+            self._rebuild_audit_log(audit_cols_before)
+
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_audit_log_competition "
             "ON audit_log(competition_id)"

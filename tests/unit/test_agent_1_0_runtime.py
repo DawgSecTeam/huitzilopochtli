@@ -181,3 +181,17 @@ def test_ranked_loop_exits_when_the_first_checkin_never_lands(tmp_path, monkeypa
 
     with pytest.raises(SystemExit):
         runtime.run_ranked(cfg, manifest, ctx=None)
+
+
+def test_consumed_enrollment_token_is_scrubbed_from_config(tmp_path):
+    path = tmp_path / "agent_config.json"
+    path.write_text(json.dumps({
+        "mode": "ranked", "enrollment_token": "one-time-secret",
+        "identity_path": str(tmp_path / "identity.json"), "other": "keep",
+    }), encoding="utf-8")
+    path.chmod(0o644)
+    runtime._scrub_enrollment_token(str(path))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["enrollment_token"] is None
+    assert data["other"] == "keep"
+    assert path.stat().st_mode & 0o777 == 0o600

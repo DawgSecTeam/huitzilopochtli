@@ -20,6 +20,7 @@ class AgentConfig:
     allow_unsigned_manifest: bool = False  # dev escape hatch; fails closed when unset
     notifications: bool = True
     ca_cert_path: Optional[str] = None  # optional PEM CA bundle for engine TLS
+    config_path: Optional[str] = None  # source file, scrubbed after enrollment
 
 
 def load_config(config_path: str) -> AgentConfig:
@@ -74,6 +75,7 @@ def load_config(config_path: str) -> AgentConfig:
         allow_unsigned_manifest=bool(data.get("allow_unsigned_manifest", False)),
         notifications=bool(data.get("notifications", True)),
         ca_cert_path=ca_cert_path,
+        config_path=config_path,
     )
 
     if config.mode == Mode.HONOR:

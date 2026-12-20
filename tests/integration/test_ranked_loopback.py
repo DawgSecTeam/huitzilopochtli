@@ -83,6 +83,7 @@ class _EngineProc:
         env = dict(os.environ)
         env["HUITZILOPOCHTLI_DB_PATH"] = self.db_path
         env["HUITZILOPOCHTLI_PORT"] = str(self.port)
+        env["HUITZILOPOCHTLI_PUBLIC_URL"] = self.base_url
         env["HUITZILOPOCHTLI_ADMIN_TOKEN"] = admin_token
         env["PYTHONUNBUFFERED"] = "1"
         if env_extra:

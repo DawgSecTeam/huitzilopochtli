@@ -297,6 +297,7 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
         "HUITZILOPOCHTLI_WORKSHOP_URL": f"http://127.0.0.1:{workshop_port}",
         "HUITZILOPOCHTLI_WORKSHOP_SECRET": "ws-secret",
         "HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD": "portal-pw",
+        "HUITZILOPOCHTLI_CONSOLE_ALLOWED_ORIGINS": "https://console.example",
         "HUITZILOPOCHTLI_PUBLIC_URL": f"http://127.0.0.1:{port}",
         "HUITZILOPOCHTLI_BOXES_DIR": str(tmp_path / "boxes"),
         "HUITZILOPOCHTLI_AUTOWARM": "0",

@@ -395,7 +395,8 @@ class PlayersMixin:
             out.setdefault(r["player_id"], []).append((r["handle"], r["added_at"]))
         return out
 
-    def update_player(self, player_id: str, **fields) -> None:
+    def update_player(self, player_id: str, expected_status: Optional[str] = None,
+                      **fields) -> bool:
         allowed = {"status", "join_code_hash", "join_code_plain",
                    "join_code_expires_at", "started_at",
                    "ends_at", "finished_at", "box_id", "claim_url", "claim_uid",
@@ -412,17 +413,21 @@ class PlayersMixin:
             sets.append(f"{k} = ?")
             vals.append(v)
         if not sets:
-            return
+            return False
+        where = "player_id = ?"
         vals.append(player_id)
+        if expected_status is not None:
+            where += " AND status = ?"
+            vals.append(expected_status)
         with self._lock:
             try:
                 with self._savepoint():
-                    self._conn.execute(
-                        f"UPDATE players SET {', '.join(sets)} WHERE player_id = ?", vals
+                    cur = self._conn.execute(
+                        f"UPDATE players SET {', '.join(sets)} WHERE {where}", vals
                     )
                     mirrored = {key: value for key, value in fields.items()
                                 if key.startswith("claim_") and key in allowed}
-                    if mirrored:
+                    if mirrored and cur.rowcount:
                         primary = self._conn.execute(
                             "SELECT rs.slot_id FROM run_slots rs JOIN competitions c "
                             "ON c.id = rs.competition_id AND c.scenario_name = rs.scenario_name "
@@ -439,6 +444,7 @@ class PlayersMixin:
                     raise JoinCodeCollision() from exc
                 raise
             self._commit()
+            return cur.rowcount == 1
 
     def set_player_claim(self, player_id: str, url: Optional[str],
                          uid: Optional[str] = None, ticket: Optional[str] = None,
@@ -583,8 +589,15 @@ class PlayersMixin:
             )
             self._commit()
 
-    def set_player_status(self, player_id: str, status: str) -> None:
-        self.update_player(player_id, status=status)
+    def set_player_status(self, player_id: str, status: str,
+                          expected: Optional[str] = None) -> bool:
+        """Set a seat status, optionally only if it still has ``expected``.
+
+        Admin actions use the expected value to make a stale disqualify and
+        reinstate request resolve to one winner instead of both overwriting the
+        other's decision.
+        """
+        return self.update_player(player_id, status=status, expected_status=expected)
 
     def release_player_box(self, player_id: str,
                            now: Optional[float] = None,

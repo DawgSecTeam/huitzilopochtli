@@ -389,6 +389,35 @@ def _mark_enrolled(identity_path: str) -> None:
     os.replace(tmp, marker)
 
 
+def _scrub_enrollment_token(config_path: str) -> None:
+    """Remove the one-time enrollment secret after the first confirmed check-in.
+
+    The enrolled marker makes later retries skip enrollment, so leaving the
+    original token in agent_config.json would keep a consumed credential on the
+    box image indefinitely. Preserve every other config key and the private mode.
+    """
+    if not config_path:
+        return
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("enrollment_token") is None:
+            return
+        data["enrollment_token"] = None
+        tmp = config_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, config_path)
+    except (OSError, ValueError) as e:
+        # A read-only config must not turn an otherwise successful check-in into
+        # a fatal loop; the warning makes the remaining secret visible.
+        print(f"WARNING: could not scrub consumed enrollment token: {e}",
+              file=sys.stderr)
+
+
 def _executed_directives_path(identity_path: str) -> str:
     return identity_path + ".directives"
 
@@ -696,6 +725,7 @@ def _ranked_loop(config, manifest, ctx) -> None:
             last_response = response
             first_checkin_deadline = None
             _mark_enrolled(config.identity_path)
+            _scrub_enrollment_token(getattr(config, "config_path", None))
             _run_directives(response, config.identity_path, ctx)
             if getattr(response, "disqualified", False):
                 print("DISQUALIFIED: you may keep working until your clock "

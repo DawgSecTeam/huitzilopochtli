@@ -2,13 +2,18 @@
 import contextlib
 import dataclasses
 import datetime
+import json
+import math
 import os
 import re
 import ssl
+import sys
 import threading
 import time
 from enum import Enum
 from http.server import ThreadingHTTPServer
+from typing import Optional
+from urllib.parse import urlsplit
 
 from engine.metrics import DEFAULT_METRICS
 
@@ -18,13 +23,43 @@ DEFAULT_DRAIN_TIMEOUT_S = 5.0
 #: How often the drain re-checks whether the engine has gone quiet.
 _DRAIN_POLL_S = 0.05
 
+# The shipped engine unit uses TimeoutStopSec=20.  Keep three seconds for the
+# accept-loop poll and process teardown so an operator override cannot make
+# systemd kill the engine before its drain has had the requested budget.
+_ENGINE_TIMEOUT_STOP_S = 20.0
+_DRAIN_RESERVE_S = 3.0
+_MAX_DRAIN_TIMEOUT_S = _ENGINE_TIMEOUT_STOP_S - _DRAIN_RESERVE_S
+
 
 def drain_timeout_s() -> float:
     try:
-        return max(0.0, float(os.environ.get(
-            "HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", DEFAULT_DRAIN_TIMEOUT_S)))
-    except (TypeError, ValueError):
+        value = float(os.environ.get(
+            "HUITZILOPOCHTLI_DRAIN_TIMEOUT_S", DEFAULT_DRAIN_TIMEOUT_S))
+    except (TypeError, ValueError, OverflowError):
+        # Invalid text retains the historical default fallback.
         return DEFAULT_DRAIN_TIMEOUT_S
+    if not math.isfinite(value):
+        # max(0.0, nan) and max(0.0, -inf) would otherwise hide both values
+        # before this check.  Non-finite overrides never become an unsignaled
+        # zero or a cap: use the documented default and make the choice visible.
+        print(
+            "WARNING: HUITZILOPOCHTLI_DRAIN_TIMEOUT_S is not finite; "
+            f"using default {DEFAULT_DRAIN_TIMEOUT_S:g}s",
+            file=sys.stderr,
+        )
+        return DEFAULT_DRAIN_TIMEOUT_S
+    value = max(0.0, value)
+    if value > _MAX_DRAIN_TIMEOUT_S:
+        # Cap rather than silently letting systemd truncate a longer drain.
+        value = _MAX_DRAIN_TIMEOUT_S
+        print(
+            "WARNING: HUITZILOPOCHTLI_DRAIN_TIMEOUT_S exceeds the "
+            f"TimeoutStopSec={_ENGINE_TIMEOUT_STOP_S:g}s budget; using "
+            f"{_MAX_DRAIN_TIMEOUT_S:g}s so DRAIN+{_DRAIN_RESERVE_S:g}s "
+            "fits within TimeoutStopSec",
+            file=sys.stderr,
+        )
+    return value
 
 
 def _jsonable(obj):
@@ -71,6 +106,71 @@ def _csv_time(value) -> str:
         return str(value)
 
 
+def _canonical_origin(value) -> Optional[str]:
+    """Return a comparable HTTP(S) origin, or ``None`` for an invalid value.
+
+    Browser ``Origin`` headers and the configured public URL are both allowed
+    to contain surrounding whitespace and default ports.  Canonicalizing the
+    scheme, host, and port makes those representations compare equal without
+    accepting paths, credentials, queries, or fragments.
+    """
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or value.lower() == "null":
+        return None
+    try:
+        parsed = urlsplit(value)
+        scheme = parsed.scheme.lower()
+        if (scheme not in ("http", "https") or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path not in ("", "/") or parsed.query
+                or parsed.fragment or parsed.netloc.endswith(":")):
+            return None
+        port = parsed.port
+        hostname = parsed.hostname.lower()
+    except (ValueError, UnicodeError):
+        return None
+    if any(char.isspace() or ord(char) < 32 for char in hostname):
+        return None
+    default_port = 443 if scheme == "https" else 80
+    if ":" in hostname:  # bracket an IPv6 literal when rebuilding the origin
+        hostname = f"[{hostname}]"
+    netloc = hostname if port is None or port == default_port else f"{hostname}:{port}"
+    return f"{scheme}://{netloc}"
+
+
+_MAX_JSON_DEPTH = 512
+
+
+def _reject_json_constant(value: str):
+    raise ValueError(f"non-finite JSON constant {value}")
+
+
+def _strict_json_loads(raw: str):
+    """Decode bounded JSON and reject lone UTF-16 surrogates before handlers use it."""
+    try:
+        value = json.loads(raw, parse_constant=_reject_json_constant)
+    except RecursionError as exc:
+        raise ValueError("JSON nesting is too deep") from exc
+    stack = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > _MAX_JSON_DEPTH:
+            raise ValueError("JSON nesting is too deep")
+        if isinstance(current, str):
+            if any(0xD800 <= ord(char) <= 0xDFFF for char in current):
+                raise ValueError("JSON strings cannot contain lone surrogates")
+        elif isinstance(current, list):
+            stack.extend((item, depth + 1) for item in current)
+        elif isinstance(current, dict):
+            for key, item in current.items():
+                if any(0xD800 <= ord(char) <= 0xDFFF for char in key):
+                    raise ValueError("JSON strings cannot contain lone surrogates")
+                stack.append((item, depth + 1))
+    return value
+
+
 class _RateLimiter:
     """Per-source token bucket for the unauthenticated endpoints: signature
     verification is expensive, so a flood of bogus signatures must not starve the
@@ -85,25 +185,29 @@ class _RateLimiter:
     _MAX_BUCKETS = 4096
     _EVICT_IDLE_S = 120.0
 
-    def allow(self, ip: str) -> bool:
+    def allow(self, ip: str, action: str = "default") -> bool:
         if self.per_minute <= 0:
             return True
         now = time.monotonic()
+        # Keep the action in the key: one busy login endpoint must not exhaust
+        # the independent enrollment, join, or check-in budgets for a source.
+        # The tuple also preserves the old one-argument allow(ip) callers.
+        key = (action, ip)
         with self._lock:
-            if len(self._state) >= self._MAX_BUCKETS and ip not in self._state:
+            if len(self._state) >= self._MAX_BUCKETS and key not in self._state:
                 cutoff = now - self._EVICT_IDLE_S
                 self._state = {k: v for k, v in self._state.items()
                                if v[1] >= cutoff}
                 if len(self._state) >= self._MAX_BUCKETS:
                     oldest = min(self._state.items(), key=lambda kv: kv[1][1])[0]
                     self._state.pop(oldest, None)
-            tokens, last = self._state.get(ip, (float(self.burst), now))
+            tokens, last = self._state.get(key, (float(self.burst), now))
             tokens = min(float(self.burst),
                          tokens + (now - last) * (self.per_minute / 60.0))
             if tokens < 1.0:
-                self._state[ip] = (tokens, now)
+                self._state[key] = (tokens, now)
                 return False
-            self._state[ip] = (tokens - 1.0, now)
+            self._state[key] = (tokens - 1.0, now)
             return True
 
 
@@ -169,6 +273,8 @@ class _EngineHTTPServer(ThreadingHTTPServer):
         self._slots = threading.BoundedSemaphore(max_conns)
         self.event_slots = threading.BoundedSemaphore(
             min(max_conns - 1, max(1, max_conns // 4)))
+        self.event_ip_lock = threading.Lock()
+        self.event_ip_counts = {}
         self._busy = 0
         self._busy_cv = threading.Condition()
         self.ctx = ctx
