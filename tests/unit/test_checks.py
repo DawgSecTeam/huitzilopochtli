@@ -462,12 +462,16 @@ def test_command_json_nonzero_rc_without_output_errors():
     assert "exited 3" in ev.reason
 
 
-def test_command_json_nonzero_rc_with_output_still_parses():
+def test_command_json_nonzero_rc_with_output_errors():
+    """#155/#127: a nonzero exit means the script failed — its stdout is
+    not accepted as OK evidence even when it parses as JSON (fails
+    closed; previously a failing script's JSON output scored as OK)."""
     spec = make_spec("command_json", {"script": "echo '[1, 2]'; exit 1"})
     ev = CommandJsonCheck().collect(spec, None)
     assert_well_formed(ev)
-    assert ev.status == CollectorStatus.OK
-    assert ev.raw["data"] == [1, 2]
+    assert ev.status == CollectorStatus.ERROR
+    assert "exited 1" in ev.reason
+    assert ev.raw == {"data": None, "text": None}
 
 
 def test_command_json_timeout_errors(monkeypatch):

@@ -69,7 +69,10 @@ class CommandJsonCheck(Check):
             )
 
         out = (stdout or "").strip()
-        if proc.returncode != 0 and not out:
+        if proc.returncode != 0:
+            # A nonzero exit means the script failed: its stdout is not
+            # trustworthy evidence even when it happens to parse as JSON
+            # (a partially-failed hardening check must fail closed).
             return self._error(
                 spec, f"script exited {proc.returncode}: "
                       f"{(stderr or '').strip()[:200]}"
