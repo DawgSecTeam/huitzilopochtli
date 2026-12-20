@@ -50,3 +50,16 @@ def test_readme_documents_unsigned_manifest_fail_closed():
     # The corrected doc states the narrow semantics and the hard fail-closed.
     assert "_signature" in section
     assert "always" in section.lower()
+
+
+def test_win_task_script_propagates_agent_exit_code():
+    """#171/#133: an unconditional `exit 0` made every scheduled-task run
+    report 0x0 even when the agent failed. The wrapper must capture
+    $LASTEXITCODE right after the agent call (before icacls, also native,
+    can clobber it) and exit with it."""
+    ps1 = _read("huitz-agent-task.ps1")
+    assert "$agentExit = $LASTEXITCODE" in ps1
+    assert "exit $agentExit" in ps1
+    assert not ps1.rstrip().endswith("exit 0")
+    # captured before the icacls *command* (also native) can clobber it
+    assert ps1.index("$agentExit = $LASTEXITCODE") < ps1.index("icacls $forensics")

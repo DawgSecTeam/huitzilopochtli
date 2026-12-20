@@ -50,6 +50,11 @@ if ($logOk) {
 } else {
     & $exe @exeArgs
 }
+# Capture the agent's exit code immediately: icacls below is also a native
+# command and would overwrite $LASTEXITCODE. The scheduled task's last-result
+# must reflect the agent run, not this wrapper — an unconditional `exit 0`
+# here would mask a failed grade as success (0x0).
+$agentExit = $LASTEXITCODE
 
 $report = Join-Path $dir 'report.html'
 $mirror = Join-Path $env:PUBLIC 'Documents\huitzilopochtli'
@@ -94,4 +99,9 @@ $forensics = Join-Path $env:PUBLIC 'Desktop\Forensics-Questions.txt'
 if (Test-Path $forensics) {
     icacls $forensics /grant '*S-1-5-32-545:M' | Out-Null
 }
-exit 0
+# Propagate the agent's exit code so the task's last-result shows a failed
+# grade (honor) or a stalled check-in loop (ranked) instead of a clean 0x0.
+# Reaching this line means the agent actually ran, so $agentExit is set;
+# fall back to 0 only if a native exec never happened.
+if ($null -eq $agentExit) { $agentExit = 0 }
+exit $agentExit
