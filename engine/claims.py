@@ -13,6 +13,7 @@ from engine.pools import (
     _pool_lock,
     _pool_lock_key,
     _pool_pin,
+    claim_ttl_floor_s,
     config,
     ensure_pool,
     is_multi,
@@ -282,10 +283,15 @@ def _start_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
         message = pool_err or "no workshop pool is available"
         _record_error(store, player, message, slot=slot)
         return {"ok": False, "error": message}
+    # A bound box must outlive the run it is bound to: tell the portal how
+    # long this seat still has, so its own reclaim clock can't purge the VM
+    # mid-run (see pools.claim_ttl_floor_s).
+    needed_ttl_s = claim_ttl_floor_s(comp, player.ends_at)
     try:
         result = workshop.claim_vm(
             base, pool, code=player.join_code_plain or None,
-            secret=secret or None, back_url=back_url, timeout=45.0)
+            secret=secret or None, back_url=back_url, timeout=45.0,
+            min_ttl_seconds=needed_ttl_s)
     except workshop.WorkshopError as exc:
         # A pool can disappear between the pin check and the claim ("Unknown
         # code."): clear the stale pin, provision fresh, retry once.
@@ -306,7 +312,8 @@ def _start_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
             try:
                 result = workshop.claim_vm(
                     base, pool, code=player.join_code_plain or None,
-                    secret=secret or None, back_url=back_url, timeout=45.0)
+                    secret=secret or None, back_url=back_url, timeout=45.0,
+                    min_ttl_seconds=needed_ttl_s)
             except workshop.WorkshopError as exc2:
                 _record_error(store, player, exc2, slot=slot)
                 return {"ok": False, "error": str(exc2)}
@@ -320,7 +327,8 @@ def _start_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
                   f"({exc}); players must enter their join code by hand",
                   flush=True)
             try:
-                result = workshop.claim_vm(base, pool, timeout=30.0)
+                result = workshop.claim_vm(base, pool, timeout=30.0,
+                                           min_ttl_seconds=needed_ttl_s)
             except workshop.WorkshopError as exc2:
                 _record_error(store, player, exc2, slot=slot)
                 return {"ok": False, "error": str(exc2)}

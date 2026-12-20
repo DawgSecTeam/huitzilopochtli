@@ -220,6 +220,14 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
                             store.add_audit("system", "player_box_released", comp.id, p.player_id,
                                             details_json=json.dumps({"ended_at": run_end,
                                                                      "scenario": name}))
+    # Bound boxes last: if a claim clock still lands inside someone's run --
+    # a pool created with the old 2h default behind a longer run, or a portal
+    # that has no claim-time TTL support -- push the portal clock past it
+    # before its reaper can purge the VM mid-run.
+    if base:
+        headroom = pools.ensure_bound_claim_headroom(store, comp, now=now)
+        if headroom.get("bumped"):
+            stats["headroom_bumped"] = stats.get("headroom_bumped", 0) + 1
     _maybe_auto_end(store, comp, now, stats, portal_enabled=True)
 
 
