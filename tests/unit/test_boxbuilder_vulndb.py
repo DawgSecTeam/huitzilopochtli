@@ -6,6 +6,7 @@ is a fake CLI package (install_fake_vulndb_cli) rather than a fake HTTP server. 
 ensure_configuration/ensure_attachment's idempotency and content-addressing logic offline.
 """
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -221,3 +222,57 @@ def test_ensure_attachment_different_content_uploads_new(fake_vulndb, tmp_path):
     refreshed2 = vulndb.list_configurations(base_url)
     row2 = [c for c in refreshed2 if c["name"] == "theme-wallpaper"][0]
     assert len(row2["attachments"]) == 2
+
+
+def test_load_seed_definition_rejects_non_basename_names():
+    """#24/#29: a seed name with ../ or an absolute path must never read
+    outside the bundled seed directory."""
+    for bad in ("../evil", "../../etc/passwd", "/etc/passwd", "..", ".",
+                "a/b", ""):
+        with pytest.raises(vulndb.VulndbError, match="basename"):
+            vulndb.load_seed_definition(bad)
+    if os.sep == "\\":  # backslash is only a path separator on Windows
+        with pytest.raises(vulndb.VulndbError, match="basename"):
+            vulndb.load_seed_definition("..\\evil")
+
+
+def test_load_seed_definition_contains_traversal_tmp(tmp_path):
+    """A file outside the seed dir that declares the traversal name must not
+    be loadable through it (the old code read it and passed the name check)."""
+    seed_dir = tmp_path / "a" / "b"
+    seed_dir.mkdir(parents=True)
+    evil = tmp_path / "a" / "evil.json"
+    evil.write_text(json.dumps({"name": "../evil", "script": "#!/bin/sh\n"}))
+    with pytest.raises(vulndb.VulndbError):
+        vulndb.load_seed_definition("../evil", seed_dir=str(seed_dir))
+
+
+def test_load_seed_definition_rejects_symlink_escape(tmp_path):
+    """realpath containment: a seed file that is a symlink pointing outside
+    the seed dir is refused even though its name is a plain basename."""
+    seed_dir = tmp_path / "seeds"
+    seed_dir.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"name": "link", "script": "x"}))
+    os.symlink(outside, seed_dir / "link.json")
+    with pytest.raises(vulndb.VulndbError, match="escapes"):
+        vulndb.load_seed_definition("link", seed_dir=str(seed_dir))
+
+
+def test_has_seed_predicates_false_for_invalid_names():
+    for bad in ("../evil", "/etc/passwd", "..", "a/b", ""):
+        assert vulndb.has_vuln_seed(bad) is False
+        assert vulndb.has_theme_seed(bad) is False
+    assert vulndb.has_vuln_seed("insecure-file-mode") is True
+    assert vulndb.has_theme_seed("theme-motd") is True
+
+
+def test_ensure_vuln_seeds_skips_invalid_names(fake_vulndb):
+    """Traversal/absolute configuration names are ignored, not resolved
+    against the filesystem outside the seed dir."""
+    base_url, state_file = fake_vulndb
+    ensured = vulndb.ensure_vuln_seeds(
+        base_url, ["../evil", "/etc/passwd", "insecure-file-mode"])
+    assert ensured == ["insecure-file-mode"]
+    rows = json.loads(state_file.read_text())["configurations"]
+    assert [row["name"] for row in rows] == ["insecure-file-mode"]

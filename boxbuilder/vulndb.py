@@ -54,13 +54,33 @@ def resolve_vulndb_cli_dir(explicit: str = None) -> str:
     )
 
 
+def _confined_join(directory: str, name: str, what: str, suffix: str = "") -> str:
+    """Join ``name`` under ``directory`` for a file lookup, refusing anything
+    that is not a plain basename or whose realpath escapes the directory.
+    Seed/configuration names and attachment filenames originate from scenario
+    authors, so ``../x``, ``.``/``..`` or an absolute path must never read or
+    write outside the bundled seed / staging directory."""
+    if (not isinstance(name, str) or not name or name in (".", "..")
+            or os.sep in name or (os.altsep and os.altsep in name)):
+        raise VulndbError(f"invalid {what} {name!r}: expected a plain basename")
+    path = os.path.join(directory, name + suffix)
+    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(directory):
+        raise VulndbError(f"{what} {name!r} escapes the directory {directory}")
+    return path
+
+
+def _seed_path(directory: str, name: str) -> str:
+    """The confined path of seed ``name`` inside ``directory``."""
+    return _confined_join(directory, name, "seed name", suffix=".json")
+
+
 def load_seed_definition(name: str, seed_dir: str = None) -> dict:
     """Read a bundled catalog seed by name: theme seeds in
     ``vulndb_theme_configs``, planting seeds in ``vulndb_vuln_configs``
     (no dir argument = the theme dir, for theme.py's callers)."""
     search_dirs = [seed_dir] if seed_dir else [_THEME_SEED_DIR, _VULN_SEED_DIR]
     for directory in search_dirs:
-        path = os.path.join(directory, f"{name}.json")
+        path = _seed_path(directory, name)
         if os.path.isfile(path):
             with open(path, "r", encoding="utf-8") as f:
                 definition = json.load(f)
@@ -80,13 +100,23 @@ def load_vuln_seed_definition(name: str) -> dict:
 
 
 def has_vuln_seed(name: str) -> bool:
-    """True when boxbuilder ships a planting seed for this configuration."""
-    return os.path.isfile(os.path.join(_VULN_SEED_DIR, f"{name}.json"))
+    """True when boxbuilder ships a planting seed for this configuration.
+    A name that is not a plain basename can never match a bundled seed."""
+    try:
+        path = _seed_path(_VULN_SEED_DIR, name)
+    except VulndbError:
+        return False
+    return os.path.isfile(path)
 
 
 def has_theme_seed(name: str) -> bool:
-    """True when boxbuilder ships a theming seed for this configuration."""
-    return os.path.isfile(os.path.join(_THEME_SEED_DIR, f"{name}.json"))
+    """True when boxbuilder ships a theming seed for this configuration.
+    A name that is not a plain basename can never match a bundled seed."""
+    try:
+        path = _seed_path(_THEME_SEED_DIR, name)
+    except VulndbError:
+        return False
+    return os.path.isfile(path)
 
 
 def ensure_vuln_seeds(base_url: str, configurations: list, timeout: int = 60) -> list:
@@ -99,8 +129,7 @@ def ensure_vuln_seeds(base_url: str, configurations: list, timeout: int = 60) ->
         if not name or name in seen:
             continue
         seen.add(name)
-        path = os.path.join(_VULN_SEED_DIR, f"{name}.json")
-        if not os.path.isfile(path):
+        if not has_vuln_seed(name):
             continue
         ensure_configuration(base_url, load_vuln_seed_definition(name), timeout=timeout)
         ensured.append(name)
