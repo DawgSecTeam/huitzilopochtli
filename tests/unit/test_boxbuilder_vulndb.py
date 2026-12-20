@@ -276,3 +276,25 @@ def test_ensure_vuln_seeds_skips_invalid_names(fake_vulndb):
     assert ensured == ["insecure-file-mode"]
     rows = json.loads(state_file.read_text())["configurations"]
     assert [row["name"] for row in rows] == ["insecure-file-mode"]
+
+
+def test_upload_attachment_rejects_escaping_filenames(fake_vulndb, tmp_path):
+    """#30: the staged filename must stay inside the mkdtemp staging dir —
+    '../x', absolute paths and '.'/'..' are refused before any bytes move."""
+    base_url, _ = fake_vulndb
+    config = vulndb.ensure_configuration(base_url, _DEFINITION)
+    src = tmp_path / "payload.bin"
+    src.write_bytes(b"x")
+    for bad in ("../evil.bin", "/tmp/evil.bin", "..", ".", "a/b", ""):
+        with pytest.raises(vulndb.VulndbError, match="basename"):
+            vulndb.upload_attachment(base_url, config, str(src), bad)
+    assert not (tmp_path / "evil.bin").exists()
+
+
+def test_upload_attachment_accepts_plain_basename(fake_vulndb, tmp_path):
+    base_url, state_file = fake_vulndb
+    config = vulndb.ensure_configuration(base_url, _DEFINITION)
+    src = tmp_path / "payload.bin"
+    src.write_bytes(b"x")
+    att = vulndb.upload_attachment(base_url, config, str(src), "payload.bin")
+    assert att["original_name"] == "payload.bin"

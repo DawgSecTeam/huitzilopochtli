@@ -258,7 +258,9 @@ def upload_attachment(base_url: str, configuration: dict, local_path: str, filen
     temp file is staged under the content-addressed name."""
     d = tempfile.mkdtemp(prefix="vulndb-upload-")
     try:
-        staged = os.path.join(d, filename)
+        # The filename is scenario-author input: confine it to the staging
+        # dir so '../x' or an absolute path cannot write outside it.
+        staged = _confined_join(d, filename, "attachment filename")
         with open(local_path, "rb") as src, open(staged, "wb") as dst:
             shutil.copyfileobj(src, dst)
         ref = configuration.get("name") or str(configuration["id"])
