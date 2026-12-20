@@ -208,6 +208,25 @@ def test_ensure_pool_reports_a_busy_portal_and_retries_later(
     assert store.get_competition(comp_provisioned.id).workshop_pool_code is None
 
 
+def test_ensure_pool_reports_a_provision_timeout_without_raising(
+        store, comp_provisioned, monkeypatch):
+    """A queue timeout is a claim error, not an uncaught ProvisionError."""
+    monkeypatch.setattr(pools.workshop, "list_pools", lambda *a, **kw: [])
+
+    def timeout(*a, **kw):
+        raise pools._pqueue.ProvisionError(
+            "the portal did not accept the pool creation in time")
+
+    monkeypatch.setattr(pools._pqueue.DEFAULT_QUEUE, "create", timeout)
+    monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
+
+    code, err = claims.ensure_pool(store, comp_provisioned)
+
+    assert code is None
+    assert "did not accept" in err
+    assert store.get_competition(comp_provisioned.id).workshop_pool_code is None
+
+
 def test_ensure_pool_recovers_from_a_busy_portal_by_reusing_the_pool(
         store, comp_provisioned, monkeypatch):
     """A 409 is a queue: once the pool appears, pin it instead of erroring."""

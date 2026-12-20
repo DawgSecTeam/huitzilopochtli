@@ -539,7 +539,7 @@ def _ensure_pool_locked(store: Store, comp: CompetitionRecord,
                 return None, f"workshop pool {code} is reserved by another lineup entry", False
             _pin_pool(store, comp, code, source, scenario_name=scenario_name, name=name)
         return code, None, source == "provisioned"
-    except workshop.WorkshopError as exc:
+    except (workshop.WorkshopError, _pqueue.ProvisionError) as exc:
         return None, str(exc), False
 
 
