@@ -925,10 +925,10 @@ def extend_competition_with_pool(
     *,
     actor: str,
     remote_addr: Optional[str] = None,
-    extend_pool_fn=None,
 ) -> dict:
-    """Multi-step overtime mutation: extend live runs, bump portal pool expiry,
-    shift scheduled_end_at if set, and record the audit entry."""
+    """Multi-step overtime mutation: extend live runs, shift scheduled_end_at
+    if set, and record the audit entry. Box lifetimes need no extra work: the
+    live competition's heartbeat keeps the portal leases renewed."""
     seconds = minutes * 60
     with store.atomic():
         comp = store.get_competition(comp.id)
@@ -942,12 +942,6 @@ def extend_competition_with_pool(
         if comp.scheduled_end_at is not None:
             scheduled_moved_to = comp.scheduled_end_at + seconds
             store.update_competition(comp.id, scheduled_end_at=scheduled_moved_to)
-    bump = {"bumped": False, "reason": "not attempted"}
-    if extend_pool_fn is not None:
-        try:
-            bump = extend_pool_fn(store, comp, seconds)
-        except Exception as exc:
-            bump = {"bumped": False, "reason": str(exc)[:200]}
     store.add_audit(
         actor,
         "competition_extend",
@@ -957,13 +951,11 @@ def extend_competition_with_pool(
             "extended": len(report["extended"]),
             "resumed": len(report["resumed"]),
             "scheduled_end_moved_to": scheduled_moved_to,
-            "vm_bump": bump,
         }),
         remote_addr=remote_addr,
     )
     return {
         "report": report,
-        "vm_bump": bump,
         "scheduled_moved_to": scheduled_moved_to,
     }
 

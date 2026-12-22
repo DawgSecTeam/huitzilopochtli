@@ -413,7 +413,6 @@ class AdminRoutesMixin:
                     minutes,
                     actor=actor,
                     remote_addr=self.client_address[0] if self.client_address else None,
-                    extend_pool_fn=pools.extend_pool_expiry,
                 )
             except competition.ExtendRefused as exc:
                 message = ("Competition is not live." if comp.status != "live"
@@ -426,10 +425,9 @@ class AdminRoutesMixin:
                                                    error=message)
                 return
             report = res["report"]
-            bump = res["vm_bump"]
             scheduled_moved_to = res["scheduled_moved_to"]
             if session is None:
-                self._send_json(200, {"ok": True, **report, "vm_bump": bump})
+                self._send_json(200, {"ok": True, **report})
                 return
             note = (f"Extended {len(report['extended'])} run(s) by "
                     f"{minutes} min.")
@@ -439,10 +437,6 @@ class AdminRoutesMixin:
             if scheduled_moved_to is not None:
                 note += (f" Scheduled end moved to "
                          f"{competition.format_scheduled_end(scheduled_moved_to)}.")
-            if not bump.get("bumped"):
-                reason = bump.get("reason") or ""
-                if reason and "headroom" not in reason:
-                    note += f" VM clocks: {reason}"
             self._redirect(f"/admin/competitions/{comp.id}?msg="
                            + note.replace(" ", "+"))
             return

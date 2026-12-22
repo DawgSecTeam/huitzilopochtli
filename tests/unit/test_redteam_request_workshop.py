@@ -144,7 +144,7 @@ def test_cross_origin_redirect_is_rejected_without_contacting_target():
         with pytest.raises(workshop.WorkshopError, match="unsafe redirect"):
             workshop._call(
                 f"http://127.0.0.1:{source.server_port}", "GET", "/",
-                headers={"X-Huitz-Secret": "secret",
+                headers={"X-Portal-Secret": "secret",
                          "Authorization": "Basic credentials"})
         assert target_requests == []
     finally:
@@ -162,7 +162,7 @@ def test_same_origin_redirect_does_not_replay_credentials():
                 self.send_header("Location", "/target")
                 self.end_headers()
                 return
-            received.append((self.headers.get("X-Huitz-Secret"),
+            received.append((self.headers.get("X-Portal-Secret"),
                              self.headers.get("Authorization")))
             self.send_response(200)
             self.end_headers()
@@ -172,7 +172,7 @@ def test_same_origin_redirect_does_not_replay_credentials():
     try:
         result = workshop._call(
             f"http://127.0.0.1:{server.server_port}", "GET", "/start",
-            headers={"X-Huitz-Secret": "secret",
+            headers={"X-Portal-Secret": "secret",
                      "Authorization": "Basic credentials"})
         assert result == {}
         assert received == [(None, None)]

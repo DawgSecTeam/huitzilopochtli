@@ -226,7 +226,7 @@ class _WorkshopRedirectHandler(urllib.request.HTTPRedirectHandler):
         # redirect (including a same-origin one) replay either credential.
         for container in (req.headers, req.unredirected_hdrs):
             for key in list(container):
-                if key.lower() in ("authorization", "x-huitz-secret"):
+                if key.lower() in ("authorization", "x-portal-secret"):
                     del container[key]
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -363,29 +363,26 @@ def _call(base_url: str, method: str, path: str, body: Optional[dict] = None,
     raise value
 
 
+#: The portal authenticates trusted callers (prebind, rate-limit exemption)
+#: with this header; the value is the portal's PORTAL_API_SECRET.
+SECRET_HEADER = "X-Portal-Secret"
+
+
 def claim_vm(base_url: str, pool_code: str, *, code: Optional[str] = None,
              secret: Optional[str] = None, back_url: str = "",
-             timeout: float = 15.0,
-             min_ttl_seconds: Optional[int] = None) -> dict:
+             timeout: float = 15.0) -> dict:
     """POST /api/claim. Returns {url,...} or {status:'provisioning',ticket}.
     
     With ``code`` and ``secret`` the claim is pre-bound: the portal keeps the
-    one-time join code and runs ``huitz join`` in the guest when the player opens
-    the VM link. ``open_url`` is the stable link; ``url`` the short-lived one.
-
-    ``min_ttl_seconds`` is how long the bound box will actually be needed (one
-    run, see ``engine.pools.claim_ttl_floor_s``). The portal treats it as a
-    floor on its own ``guac_link_ttl_seconds`` -- it never shortens a pool's
-    configured TTL, and a portal too old to understand the field just ignores
-    it and hands back its own clock."""
+    one-time join code and runs its configured join command in the guest when
+    the player opens the VM link. ``open_url`` is the stable link; ``url`` the
+    short-lived one. The claim gets the pool's lifetime; the engine keeps a
+    bound box alive by renewing its lease (``lease_vms``)."""
     body: dict = {"code": pool_code}
-    if isinstance(min_ttl_seconds, int) and not isinstance(min_ttl_seconds, bool) \
-            and min_ttl_seconds > 0:
-        body["min_ttl_seconds"] = min_ttl_seconds
     headers = None
     if code and secret:
         body["prebind"] = {"code": code, "back_url": back_url}
-        headers = {"X-Huitz-Secret": secret}
+        headers = {SECRET_HEADER: secret}
     result = _call(base_url, "POST", "/api/claim", body, timeout, headers)
     return _require_dict(result, "claim")
 
@@ -394,7 +391,7 @@ def push_prebind(base_url: str, uid: str, code: str, *, secret: str,
                  back_url: str = "", timeout: float = 10.0) -> dict:
     result = _call(base_url, "POST", "/api/prebind",
                    {"uid": uid, "code": code, "back_url": back_url},
-                   timeout, headers={"X-Huitz-Secret": secret})
+                   timeout, headers={SECRET_HEADER: secret})
     return _require_dict(result, "prebind")
 
 
@@ -407,7 +404,7 @@ def open_vm(base_url: str, uid: str, timeout: float = 45.0,
             secret: Optional[str] = None) -> dict:
     """Mint a console session without giving a browser the stable VM UID."""
     from urllib.parse import quote
-    headers = {"X-Huitz-Secret": secret} if secret else None
+    headers = {SECRET_HEADER: secret} if secret else None
     result = _call(base_url, "POST", f"/api/open/{quote(uid, safe='')}",
                    timeout=timeout, headers=headers)
     return _require_dict(result, "open")
@@ -417,7 +414,7 @@ def poll_ticket(base_url: str, ticket: str, *, secret: Optional[str] = None,
                 timeout: float = 15.0) -> dict:
     """GET /api/redeem/<ticket>. The secret identifies the engine so its own
     polling is not counted against the portal's per-IP rate limit."""
-    headers = {"X-Huitz-Secret": secret} if secret else None
+    headers = {SECRET_HEADER: secret} if secret else None
     result = _call(base_url, "GET", f"/api/redeem/{ticket}", timeout=timeout,
                    headers=headers)
     return _require_dict(result, "ticket")
@@ -574,24 +571,21 @@ def provision_is_running(base_url: str, admin_password: str, pool_code: str,
             and job.get("pool_code") == pool_code)
 
 
-def extend_vms(base_url: str, admin_password: str, vmids, hours: int,
-               timeout: float = 10.0) -> list:
-    """POST /api/admin/extend for each VMID: the portal expires VMs on its own
-    schedule regardless of the engine's run clocks. Best effort: one outcome per
-    VMID, never raises."""
-    ids = sorted({int(v) for v in vmids if v is not None})
-    hours = int(hours)
-    outcomes = []
-    for vmid in ids:
-        try:
-            _call(base_url, "POST", "/api/admin/extend",
-                  {"hours": hours, "vmid": vmid}, timeout,
-                  headers=_admin_headers(admin_password))
-            outcomes.append({"vmid": vmid, "ok": True})
-        except WorkshopError as exc:
-            outcomes.append({"vmid": vmid, "ok": False,
-                             "detail": str(exc)[:200]})
-    return outcomes
+def lease_vms(base_url: str, admin_password: str, *, seconds: int,
+              pool_code: Optional[str] = None, uids=None,
+              timeout: float = 10.0) -> dict:
+    """POST /api/admin/lease: renew the lease of a pool's VMs and/or specific
+    UIDs, raising each deadline to at least now+seconds. Monotone: it never
+    shortens a deadline, and a caller that stops renewing lets them expire.
+    This is the engine's heartbeat for boxes it intends to keep in use."""
+    body: dict = {"seconds": int(seconds)}
+    if pool_code:
+        body["pool_code"] = pool_code
+    if uids:
+        body["uids"] = sorted({str(u) for u in uids if u})
+    return _require_dict(
+        _call(base_url, "POST", "/api/admin/lease", body, timeout,
+              headers=_admin_headers(admin_password)), "lease")
 
 
 def _wait_job(base_url: str, admin_password: str, job_id: str, *,

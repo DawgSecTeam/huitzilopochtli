@@ -249,14 +249,15 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
                             store.add_audit("system", "player_box_released", comp.id, p.player_id,
                                             details_json=json.dumps({"ended_at": run_end,
                                                                      "scenario": name}))
-    # Bound boxes last: if a claim clock still lands inside someone's run --
-    # a pool created with the old 2h default behind a longer run, or a portal
-    # that has no claim-time TTL support -- push the portal clock past it
-    # before its reaper can purge the VM mid-run.
+    # Lease heartbeat: the portal destroys any VM past its deadline, so a live
+    # competition renews the lease of the boxes it intends to keep (owned
+    # pools whole, pinned external pools only for currently bound claims).
     if base:
-        headroom = pools.ensure_bound_claim_headroom(store, comp, now=now)
-        if headroom.get("bumped"):
-            stats["headroom_bumped"] = stats.get("headroom_bumped", 0) + 1
+        heartbeat = pools.heartbeat_pools(store, comp, now=now)
+        if heartbeat.get("renewed"):
+            stats["leases_renewed"] = stats.get("leases_renewed", 0) + heartbeat["renewed"]
+        if heartbeat.get("errors"):
+            stats["heartbeat_errors"] = stats.get("heartbeat_errors", 0) + len(heartbeat["errors"])
     _maybe_auto_end(store, comp, now, stats, portal_enabled=True)
 
 
