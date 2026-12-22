@@ -10,7 +10,7 @@ import uuid
 from typing import Optional
 
 from engine import (competition, provision_queue as _pqueue,
-                    scenario as scenario_mod, workshop)
+                    scenario as scenario_mod, template_verify, workshop)
 from engine.store import CompetitionRecord, Store
 
 
@@ -495,6 +495,11 @@ def _ensure_pool_locked(store: Store, comp: CompetitionRecord,
         return None, ("the scenario has no pool provisioning block; add a "
                       "'pool:' section to the ranked scenario (or override it "
                       "on the competition's Boxes & pool tab)"), False
+    gate = template_verify.gate_blocker_for_specs(
+        [(scenario_name, spec, scenario_name, scenario_version)],
+        subject=f"competition {comp.slug} pool {scenario_name}")
+    if gate:
+        return None, gate, False
     if not base or not password:
         return None, "the workshop admin password is not configured", False
     if minimum_boxes is not None:
@@ -814,6 +819,24 @@ def _pool_template_mismatch(store: Store, comp: CompetitionRecord,
     return None
 
 
+def _template_verification_entries(store: Store,
+                                   comp: CompetitionRecord) -> list:
+    lineup = (store.get_competition_scenarios(comp.id)
+              if store is not None and is_multi(store, comp) else None)
+    if not lineup:
+        lineup = [(comp.scenario_name, comp.scenario_version)]
+    return [(name, effective_pool_spec(store, comp, name, version),
+             name, version) for name, version in lineup]
+
+
+def template_verification_blocker(store: Store,
+                                  comp: CompetitionRecord) -> str:
+    """Apply the configured template gate to every lineup entry's pool spec."""
+    return template_verify.gate_blocker_for_specs(
+        _template_verification_entries(store, comp),
+        subject=f"competition {comp.slug}")
+
+
 def predeploy_blocker(store: Store, comp: CompetitionRecord, *,
                       pool: Optional[dict] = None,
                       check_pin: bool = True) -> Optional[str]:
@@ -825,6 +848,10 @@ def predeploy_blocker(store: Store, comp: CompetitionRecord, *,
     password = _admin_password()
     if not password:
         return PORTAL_PASSWORD_MISSING
+    if comp.status != "live":
+        gate = template_verification_blocker(store, comp)
+        if gate:
+            return gate
     pinned = comp.workshop_pool_code
     if not pinned and is_multi(store, comp):
         # A lineup may have per-entry pins while the mirror lagged; a stale
@@ -857,6 +884,9 @@ def predeploy_blocker(store: Store, comp: CompetitionRecord, *,
 def start_template_blocker(store: Store, comp: CompetitionRecord) -> Optional[str]:
     """The start gate: why the competition must not open, or ``None``. Never
     demands a portal; refuses a verified template mismatch."""
+    gate = template_verification_blocker(store, comp)
+    if gate:
+        return gate
     if not config()[0] or not _admin_password():
         return None
     if not (comp.workshop_pool_code

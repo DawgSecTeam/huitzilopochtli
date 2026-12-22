@@ -26,11 +26,25 @@ HUITZ_PUBLIC_URL="$HUITZILOPOCHTLI_PUBLIC_URL" \
 credentials file below; `HUITZ_PUBLIC_URL` defaults to a loopback URL, so set
 it whenever players reach the engine over the network.
 
+**v1.4.1 opt-ins (lab/range-only when TLS is not configured):** before
+restarting, `install.sh` checks `engine.env`. A non-loopback bind without both
+`HUITZILOPOCHTLI_TLS_CERT` and `HUITZILOPOCHTLI_TLS_KEY` refuses startup unless
+`HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1`; a non-loopback `http://` portal URL is
+refused unless its exact origin is in
+`HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS`. Pass the installer inputs
+`HUITZ_ALLOW_PLAINTEXT=1` and/or
+`HUITZ_WORKSHOP_ALLOWED_ORIGINS=http://<portal-host>:<port>` on a fresh install
+(or edit the existing `engine.env` before an upgrade and rerun). The installer
+never enables plaintext by itself.
+
 The installer creates:
 
 - `/opt/huitzilopochtli/engine/{common,engine,deploy,boxes}`
 - `/etc/huitzilopochtli/engine.env` (0600)
-- `/etc/huitzilopochtli/pools.yaml` (0600) — per-box ranked pool values
+- `/etc/huitzilopochtli/pools.yaml` (0600) — per-box ranked pool values,
+  plus the optional top-level `templates:` verification registry used by the
+  engine's `HUITZILOPOCHTLI_TEMPLATE_GATE` (`off|warn|enforce`, default warn)
+  checks (see `RANKED_COMPETITION.md` §3.1)
 - `/var/lib/huitzilopochtli/engine.db` (0600)
 - `/var/backups/huitzilopochtli/`
 - `huitzilopochtli-engine.service` + `huitzilopochtli-backup.timer`
@@ -84,7 +98,10 @@ The installer also creates a `pre-redeploy-*.tgz` snapshot of
 
 - **TLS trust for boxes:** Serve TLS either via a reverse proxy (Caddy/nginx/Cloudflare)
   with a publicly trusted certificate or directly via `HUITZILOPOCHTLI_TLS_CERT` and
-  `HUITZILOPOCHTLI_TLS_KEY` in `engine.env`. For an internal lab CA, set
+  `HUITZILOPOCHTLI_TLS_KEY` in `engine.env`. On a non-loopback plaintext bind the
+  engine refuses to start unless `HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1` is explicitly
+  set (lab/range only); for a plain HTTP portal origin, list its exact origin in
+  `HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS`. For an internal lab CA, set
   `"ca_cert_path": "/path/to/lab-ca.pem"` in `agent_config.json` (or export
   `HUITZILOPOCHTLI_CA_CERT` in the agent service environment); `/enroll`, `/join`,
   and `/checkin` all honour it.

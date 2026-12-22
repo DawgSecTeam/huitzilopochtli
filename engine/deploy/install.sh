@@ -30,6 +30,48 @@ activate_engine() {
   fi
 }
 
+# v1.4.1 refuses to start on a non-loopback plaintext bind without TLS, and
+# rejects a non-loopback HTTP workshop portal unless its origin is explicitly
+# allowed. Catch that before the restart so an upgrade cannot leave the live
+# unit cycling; use the same explicit opt-ins the engine reads.
+preflight_engine_env() {
+  local file="$1"
+  local bind="" tls_cert="" tls_key="" allow="" origins="" url=""
+  local hostport="" host="" origin=""
+  [[ -f "$file" ]] || { warn "no engine env at $file; skipping env preflight"; return 0; }
+  bind="$(grep -E '^HUITZILOPOCHTLI_BIND=' "$file" | tail -1 | cut -d= -f2- || true)"
+  tls_cert="$(grep -E '^HUITZILOPOCHTLI_TLS_CERT=' "$file" | tail -1 | cut -d= -f2- || true)"
+  tls_key="$(grep -E '^HUITZILOPOCHTLI_TLS_KEY=' "$file" | tail -1 | cut -d= -f2- || true)"
+  allow="$(grep -E '^HUITZILOPOCHTLI_ALLOW_PLAINTEXT=' "$file" | tail -1 | cut -d= -f2- || true)"
+  origins="$(grep -E '^HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS=' "$file" | tail -1 | cut -d= -f2- || true)"
+  url="$(grep -E '^HUITZILOPOCHTLI_WORKSHOP_URL=' "$file" | tail -1 | cut -d= -f2- || true)"
+  case "$bind" in
+    ""|localhost|::1|127.*) ;;
+    *)
+      if [[ -z "$tls_cert" || -z "$tls_key" ]] && [[ "$allow" != "1" ]]; then
+        echo "ERROR: HUITZILOPOCHTLI_BIND=$bind is non-loopback without TLS and without HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1; the engine would refuse to start. Set both TLS vars, bind to loopback, or set the explicit plaintext opt-in (lab/range only)." >&2
+        return 1
+      fi
+      ;;
+  esac
+  if [[ "$url" == http://* ]]; then
+    hostport="${url#http://}"
+    hostport="${hostport%%/*}"
+    host="${hostport%%:*}"
+    case "$host" in
+      "127."*|localhost|portal) ;;
+      *)
+        origin="http://${hostport}"
+        if [[ ",${origins// /}," != *",${origin},"* ]]; then
+          echo "ERROR: HUITZILOPOCHTLI_WORKSHOP_URL=$url is plain HTTP on a non-loopback origin; add ${origin} to HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS (comma-separated) or use HTTPS before restarting the engine." >&2
+          return 1
+        fi
+        ;;
+    esac
+  fi
+  return 0
+}
+
 # Firewall setup is optional. Not every engine host has ufw installed (the
 # 2026-12-03 target did not), and a missing or unhappy firewall must never fail
 # a code deploy.
@@ -182,6 +224,9 @@ HUITZILOPOCHTLI_RATE_BURST=100
 HUITZILOPOCHTLI_MAX_CONNS=128
 HUITZILOPOCHTLI_MAX_VERIFY=4
 HUITZILOPOCHTLI_WORKSHOP_URL=${HUITZ_WORKSHOP_URL:-}
+# v1.4.1 opt-ins (leave empty/absent unless this deployment explicitly needs them)
+HUITZILOPOCHTLI_ALLOW_PLAINTEXT=${HUITZ_ALLOW_PLAINTEXT:-}
+HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS=${HUITZ_WORKSHOP_ALLOWED_ORIGINS:-}
 HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD=${HUITZ_WORKSHOP_ADMIN_PASSWORD:-}
 # Shared with the portal's HUITZ_PREBIND_SECRET; one side only is harmless
 # (manual join), but you want both.
@@ -224,8 +269,17 @@ fi
 chmod 600 "$ENV_FILE"
 chown root:root "$ENV_FILE"
 
-# Box scenarios carry ${VAR} placeholders; per-box deployment values live in
-# pools.yaml, never in the repository.
+# Upgrades keep the old engine.env. If the operator explicitly supplied a
+# v1.4.1 opt-in on this run, add it without disturbing existing values.
+if ! grep -q '^HUITZILOPOCHTLI_ALLOW_PLAINTEXT=' "$ENV_FILE" \
+   && [[ -n "${HUITZ_ALLOW_PLAINTEXT:-}" ]]; then
+  printf 'HUITZILOPOCHTLI_ALLOW_PLAINTEXT=%s\n' "$HUITZ_ALLOW_PLAINTEXT" >> "$ENV_FILE"
+fi
+if ! grep -q '^HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS=' "$ENV_FILE" \
+   && [[ -n "${HUITZ_WORKSHOP_ALLOWED_ORIGINS:-}" ]]; then
+  printf 'HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS=%s\n' \
+    "$HUITZ_WORKSHOP_ALLOWED_ORIGINS" >> "$ENV_FILE"
+fi
 if ! grep -q '^HUITZILOPOCHTLI_POOLS_FILE=' "$ENV_FILE"; then
   printf 'HUITZILOPOCHTLI_POOLS_FILE=%s\n' "$ETC_DIR/pools.yaml" >> "$ENV_FILE"
 fi
@@ -242,6 +296,8 @@ install -m 644 "$APP_DIR/deploy/huitzilopochtli-engine.service" /etc/systemd/sys
 install -m 644 "$APP_DIR/deploy/huitzilopochtli-backup.service" /etc/systemd/system/
 install -m 644 "$APP_DIR/deploy/huitzilopochtli-backup.timer" /etc/systemd/system/
 systemctl daemon-reload
+
+preflight_engine_env "$ENV_FILE" || exit 1
 
 PRE_RESTART_EPOCH=$(date +%s)
 activate_engine

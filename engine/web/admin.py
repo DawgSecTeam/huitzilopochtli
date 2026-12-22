@@ -576,7 +576,8 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
                            lineup: Optional[list] = None,
                            tab: str = "overview",
                            audit_rows: Optional[list] = None,
-                           slots_by_player: Optional[dict] = None) -> str:
+                           slots_by_player: Optional[dict] = None,
+                           stale_warn: str = "") -> str:
     if tab not in ADMIN_COMP_TABS and tab != "all":
         tab = "overview"
     now = time.time()
@@ -829,7 +830,10 @@ def admin_competition_page(comp: CompetitionRecord, board: dict, players: list,
             f"<strong>Competition paused</strong> since {esc(since)}: "
             f"{esc(cut_note)}. Scoring, sweeps and access are frozen; "
             f"resume to give the paused time back."))
-    flash = (pause_flash +
+    stale_flash = (callout("warn", f"<strong>Stale live competition:</strong> "
+                                     f"{esc(stale_warn)}")
+                   if stale_warn else "")
+    flash = (pause_flash + stale_flash +
              (callout("ok", esc(msg)) if msg else "") +
              (callout("error", esc(error)) if error else ""))
 

@@ -28,6 +28,7 @@ import yaml
 from boxbuilder.pipeline import _resolve_provider, compile_box, install_box, plant_box
 from boxbuilder.spec import BoxSpec
 from boxbuilder.verify import prepare_seal
+from common import template_verify
 
 REQUIRED_ENV_VARS = (
     "PROXMOX_URL",
@@ -419,13 +420,47 @@ def default_template_name(spec: BoxSpec) -> str:
     return f"{prefix}-{slug}-template"
 
 
+def template_attestation(compile_res: dict, *, verified_by: str = None) -> Optional[dict]:
+    """Describe the compiled manifest for the pools 'templates' registry.
+
+    The build already verified the on-box manifest hash against this compiled
+    artifact (boxbuilder.verify lineage.manifest); this records the scenario
+    version and canonical check shape the engine gate compares against.
+    Returns None when the build result predates manifest state (e.g. a test
+    stub), so callers preserve the old pools-update behaviour.
+    """
+    manifest_path = (compile_res or {}).get("manifest")
+    if not manifest_path or not os.path.isfile(manifest_path):
+        return None
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    manifest_sha = (compile_res or {}).get("manifest_sha256") or \
+        template_verify.file_sha256(manifest_path)
+    attestation = template_verify.attestation_from_manifest(
+        manifest, manifest_sha256=manifest_sha,
+        verified_by=verified_by or "boxbuilder-proxmox-build",
+    )
+    attestation["verified_at"] = int(time.time())
+    return attestation
+
+
 def update_pools_file(path: str, scenario_name: str, template_vm_id: int, *,
                       access_method: Optional[str] = None,
                       username: Optional[str] = None,
                       password: Optional[str] = None,
-                      vm_count: Optional[int] = None) -> dict:
+                      vm_count: Optional[int] = None,
+                      attestation: Optional[dict] = None) -> dict:
     """Atomically update ``scenarios[scenario_name]`` in a pools.yaml file
-    with the newly sealed template VMID, preserving mode 0600."""
+    with the newly sealed template VMID, preserving mode 0600.
+
+    When an attestation is supplied it is written to the top-level
+    ``templates[<vmid>]`` registry in the same atomic replace.
+    """
     data = {}
     if os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as f:
@@ -447,6 +482,12 @@ def update_pools_file(path: str, scenario_name: str, template_vm_id: int, *,
     if vm_count is not None:
         entry["vm_count"] = int(vm_count)
     scenarios[scenario_name] = entry
+    if attestation:
+        templates = data.get("templates")
+        if not isinstance(templates, dict):
+            templates = {}
+            data["templates"] = templates
+        templates[str(int(template_vm_id))] = dict(attestation)
 
     parent = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(parent, exist_ok=True)
@@ -493,6 +534,7 @@ def build_proxmox_template(
     pool_username: Optional[str] = None,
     pool_password: Optional[str] = None,
     pool_vm_count: Optional[int] = None,
+    allow_rename_referenced_template: bool = False,
     clone_timeout_s: float = DEFAULT_CLONE_TIMEOUT_S,
     agent_timeout_s: float = DEFAULT_AGENT_TIMEOUT_S,
     ip_timeout_s: float = DEFAULT_IP_TIMEOUT_S,
@@ -648,10 +690,30 @@ def build_proxmox_template(
             log(f"[proxmox-build] converting VM {new_vmid} to template...")
             client.convert_to_template(new_vmid)
             # Preserve any previous template with the same name for rollback.
+            referenced = set()
+            if pools_file and os.path.isfile(pools_file):
+                try:
+                    with open(pools_file, "r", encoding="utf-8") as f:
+                        saved = yaml.safe_load(f.read()) or {}
+                    for pool in (saved.get("scenarios") or {}).values():
+                        if isinstance(pool, dict) and pool.get("template_vm_id") is not None:
+                            referenced.add(str(pool["template_vm_id"]))
+                    for vmid in (saved.get("templates") or {}).keys():
+                        referenced.add(str(vmid))
+                except (OSError, yaml.YAMLError):
+                    referenced = set()
             for existing in client.list_vms():
                 if (existing.get("name") == final_name
                         and int(existing.get("vmid", -1)) != new_vmid):
                     old_id = int(existing["vmid"])
+                    if (str(old_id) in referenced
+                            and not allow_rename_referenced_template):
+                        raise ProxmoxBuildError(
+                            f"prior template {old_id} is referenced by {pools_file}; "
+                            "refusing to rename it automatically (use a distinct "
+                            "--template-name or pass --allow-rename-referenced-template "
+                            "after an owner-approved cutover)"
+                        )
                     backup_name = f"{final_name}-prev-{old_id}"
                     log(f"[proxmox-build] renaming prior template {old_id} -> {backup_name}")
                     client.rename_vm(old_id, backup_name)
@@ -676,6 +738,11 @@ def build_proxmox_template(
 
         pools_updated = None
         if pools_file:
+            attestation = (template_attestation(compile_res)
+                           if seal else None)
+            if seal and attestation is None:
+                log("[proxmox-build] warning: no compiled manifest available; "
+                    "not recording template verification")
             pools_updated = update_pools_file(
                 pools_file,
                 scenario_name,
@@ -684,6 +751,7 @@ def build_proxmox_template(
                 username=pool_username or spec.provider.get("user"),
                 password=pool_password or spec.provider.get("password"),
                 vm_count=pool_vm_count,
+                attestation=attestation,
             )
             log(f"[proxmox-build] updated {pools_file} for {scenario_name} -> VMID {new_vmid}")
 

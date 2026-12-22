@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import time
@@ -493,6 +494,43 @@ def public_competition_payload(store: Store, comp: CompetitionRecord,
         "can_join": (comp.status == "live" and comp.join_open
                      and (comp.max_players <= 0 or count < comp.max_players)),
     }
+
+
+def stale_live_reason(store: Store, comp: Optional[CompetitionRecord],
+                      now: Optional[float] = None) -> Optional[str]:
+    """A human-readable warning for a live competition with no active run.
+
+    Detection only: this never ends a competition. ``join_open`` is included
+    in the text because an open join flag is what hid the stale competition
+    from the existing auto-end gate.
+    """
+    if comp is None or comp.status != "live" or paused(comp):
+        return None
+    now = time.time() if now is None else now
+    players = store.list_players(comp.id)
+    for p in players:
+        if p.status == "running" and (p.ends_at is None or now < p.ends_at):
+            return None
+        if (p.status == "invited" and comp.join_open
+                and (p.join_code_expires_at is None
+                     or p.join_code_expires_at > now)):
+            return None
+    try:
+        threshold = float(
+            os.environ.get("HUITZILOPOCHTLI_STALE_LIVE_WARN_S", "1800"))
+    except (TypeError, ValueError):
+        threshold = 1800.0
+    if threshold <= 0:
+        threshold = 1800.0
+    last_activity = max(
+        [p.finished_at or p.ends_at or p.joined_at or 0.0 for p in players]
+        + [comp.started_at or comp.ended_at or comp.created_at or 0.0])
+    age = now - float(last_activity)
+    if age < threshold:
+        return None
+    return (f"live competition has no active run for {int(age)}s "
+            f"(join_open={'yes' if comp.join_open else 'no'}); "
+            "end it if it is finished")
 
 
 def extend_runs(store: Store, comp: CompetitionRecord, seconds: int, *,

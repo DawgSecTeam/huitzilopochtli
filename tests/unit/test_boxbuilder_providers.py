@@ -192,3 +192,13 @@ def test_honor_windows_install_ships_no_joiner():
     handle = _windows_install("honor", start_agent=True)
     assert "huitz-join-win.pyw" not in [name for name, _ in handle.puts]
     assert not any("-Ranked" in ps for ps in handle.ps_cmds)
+
+
+def test_ranked_openrc_install_does_not_enable_the_agent_at_boot():
+    from boxbuilder.providers.ssh import SshHandle
+    handle = _RecordingSshHandle()
+    SshHandle.install_init(handle, "openrc", mode="ranked", start_agent=False)
+    cmds = "\n".join(handle.cmds)
+    assert "rc-update del huitzilopochtli-agent default" in cmds
+    assert "rc-update add huitzilopochtli-agent default" not in cmds
+    assert "rc-service huitzilopochtli-agent start" not in cmds

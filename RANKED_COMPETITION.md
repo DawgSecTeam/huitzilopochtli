@@ -404,6 +404,18 @@ back to the committed `${VAR}` expansion (single-box deployments). The
 installer creates an empty map if none is supplied and copies one from
 `HUITZ_POOLS_FILE` when given.
 
+The same file may carry a top-level `templates:` registry keyed by template
+VMID. `boxbuilder proxmox-build --update-pools-file` records the scenario name,
+version, manifest hashes, and compiled check-shape digest there after a sealed
+build; the engine compares that attestation with its current `boxes/` compile
+before starting a draft, pre-deploying, or provisioning a new pool. The gate is
+controlled by `HUITZILOPOCHTLI_TEMPLATE_GATE` (`off|warn|enforce`, default
+`warn`; use `enforce` after backfilling the registry); an optional
+`HUITZILOPOCHTLI_EXPECTED_ENGINE_URL` additionally pins the manifest's
+`engine_url`. Existing live pools are grandfathered during rollout. Changing
+`engine_url` (for example from an IP to a hostname) still requires rebuilding
+and re-signing the templates.
+
 **The file must be readable by the engine's own user** (`huitz` under the
 reference install — `chown huitz:huitz`, `chmod 600`). A root-owned 0600 file
 fails the scan exactly like a malformed one: the store keeps serving the last
@@ -508,6 +520,9 @@ A failed join shows the error, the VM link, a link back, and the fallback code.
 
 ```bash
 # engine.env
+# v1.4.1 lab/range opt-ins (use TLS or loopback instead when possible):
+# HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1
+# HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS=http://<portal-host>:<port>
 HUITZILOPOCHTLI_WORKSHOP_SECRET=<hex>
 # portal .env
 HUITZ_PREBIND_SECRET=<hex>

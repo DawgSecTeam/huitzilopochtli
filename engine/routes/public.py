@@ -280,6 +280,19 @@ class PublicRoutesMixin:
         if not workshop.valid_console_url(base, url):
             self._send_html(502, web.error_page(502, "Could not open the VM", "", back))
             return
+        if result.get("joined") is False:
+            detail = str(result.get("detail") or
+                         "the automatic join did not complete").strip()[:500]
+            self.store.add_audit(
+                "player", "prebind_join_failed", comp.id, player_id,
+                details_json=json.dumps({"ok": False, "detail": detail}),
+                remote_addr=self.client_address[0] if self.client_address else None)
+            self._send_html(502, web.error_page(
+                502, "VM opened but join failed",
+                "The VM is ready, but the automatic join did not complete: "
+                f"{detail}. Reopen your VM link to retry the join.",
+                back))
+            return
         self._redirect(url)
 
     def _handle_public_reclaim(self, player_id: str) -> None:

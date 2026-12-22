@@ -28,8 +28,7 @@ def source_stamp() -> tuple:
     return (path, st.st_mtime_ns, st.st_size, st.st_mode, st.st_uid)
 
 
-def load_overrides(path: str = None) -> dict:
-    """Scenario name -> pool mapping. A missing file means no overrides."""
+def _load_document(path: str = None) -> dict:
     path = path or pools_path()
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -48,16 +47,44 @@ def load_overrides(path: str = None) -> dict:
         return {}
     if not isinstance(data, dict):
         raise PoolConfigError(f"{path}: expected a mapping with 'scenarios'")
+    return data
+
+
+def load_overrides(path: str = None) -> dict:
+    """Scenario name -> pool mapping. A missing file means no overrides."""
+    data = _load_document(path)
     scenarios = data.get("scenarios") or {}
     if not isinstance(scenarios, dict):
-        raise PoolConfigError(f"{path}: 'scenarios' must be a mapping")
+        raise PoolConfigError(f"{path or pools_path()}: 'scenarios' must be a mapping")
     out = {}
     for name, pool in scenarios.items():
         if not isinstance(name, str) or not name.strip():
-            raise PoolConfigError(f"{path}: scenario names must be non-empty strings")
+            raise PoolConfigError(
+                f"{path or pools_path()}: scenario names must be non-empty strings")
         if not isinstance(pool, dict) or not pool:
-            raise PoolConfigError(f"{path}: scenario {name!r} must map to a pool object")
+            raise PoolConfigError(
+                f"{path or pools_path()}: scenario {name!r} must map to a pool object")
         out[name] = dict(pool)
+    return out
+
+
+def load_templates(path: str = None) -> dict:
+    """Template VMID (as string key) -> verification attestation mapping.
+
+    Missing registry/missing file means an empty mapping; the engine's gate
+    decides whether that blocks (enforce mode) or only warns.
+    """
+    data = _load_document(path)
+    templates = data.get("templates") or {}
+    if not isinstance(templates, dict):
+        raise PoolConfigError(
+            f"{path or pools_path()}: 'templates' must be a mapping")
+    out = {}
+    for vmid, attestation in templates.items():
+        if not isinstance(attestation, dict) or not attestation:
+            raise PoolConfigError(
+                f"{path or pools_path()}: template {vmid!r} must map to a verification object")
+        out[str(vmid)] = dict(attestation)
     return out
 
 

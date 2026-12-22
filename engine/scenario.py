@@ -227,6 +227,10 @@ _SCAN_CACHE = {"key": None, "result": (None, ())}
 #: replaced whole with every full scan. The box is listed anyway.
 _SCAN_POOL_PROBLEMS: dict = {}
 
+#: scenario name -> the current ranked compile's check shape (id/type/category),
+#: used by the template-verification gate.
+_SCAN_SHAPES: dict = {}
+
 
 def _pool_expansion_error(message: str) -> bool:
     """True when a build failure is exactly "a pool placeholder stayed ${}".
@@ -288,6 +292,7 @@ def _scan_box_folder() -> tuple:
     declared = set()
     errors = []
     pool_problems = {}
+    shapes = {}
     for box_path, source in sources:
         try:
             with open(source, "r", encoding="utf-8") as f:
@@ -343,6 +348,11 @@ def _scan_box_folder() -> tuple:
                     f"{source}: scenario {name!r} v{version} shadows v"
                     f"{previous[0]} from {previous[1]} (older fork)")
             scenarios[name] = entry
+            shapes[name] = [
+                {"id": c.id, "type": c.type,
+                 "category": getattr(c.category, "value", c.category)}
+                for c in parts["check_specs"]
+            ]
             if pool_problem:
                 pool_problems[name] = pool_problem
             else:
@@ -361,6 +371,8 @@ def _scan_box_folder() -> tuple:
         _SCAN_CACHE["result"] = result
         _SCAN_POOL_PROBLEMS.clear()
         _SCAN_POOL_PROBLEMS.update(pool_problems)
+        _SCAN_SHAPES.clear()
+        _SCAN_SHAPES.update(shapes)
     return result
 
 
@@ -380,6 +392,19 @@ def current_box_scenario(scenario_name: str) -> Optional[tuple]:
     scenarios, _errors = _scan_box_folder()
     found = (scenarios or {}).get(scenario_name)
     return None if found is None else (found[0], found[2])
+
+
+def current_scenario_shape(scenario_name: str) -> Optional[dict]:
+    """Current ranked scenario's version and compiled check shape, or None."""
+    _scan_box_folder()
+    with _SCAN_LOCK:
+        checks = _SCAN_SHAPES.get(scenario_name)
+        found = (_SCAN_CACHE["result"][0] or {}).get(scenario_name)
+        if checks is None or found is None:
+            return None
+        return {"scenario_name": scenario_name,
+                "scenario_version": found[0],
+                "checks": [dict(c) for c in checks]}
 
 
 def load_box_scenario(name: str, version: int) -> Optional[tuple]:

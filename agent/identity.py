@@ -21,6 +21,17 @@ class Identity:
     public_key: bytes
     last_seq: int
 
+def new_identity() -> Identity:
+    """Generate an in-memory identity without persisting it."""
+    private_key, public_key = signing.keypair()
+    return Identity(
+        box_id=str(uuid.uuid4()),
+        private_key=private_key,
+        public_key=public_key,
+        last_seq=0,
+    )
+
+
 def load_or_create(identity_path: str) -> Identity:
     """Load the identity file, or generate a new Ed25519 keypair + box_id
     (UUID) and persist it (mode 0600) if none exists yet.
@@ -77,13 +88,7 @@ def load_or_create(identity_path: str) -> Identity:
             last_seq=last_seq,
         )
 
-    private_key, public_key = signing.keypair()
-    identity = Identity(
-        box_id=str(uuid.uuid4()),
-        private_key=private_key,
-        public_key=public_key,
-        last_seq=0,
-    )
+    identity = new_identity()
     save(identity_path, identity)
     return identity
 

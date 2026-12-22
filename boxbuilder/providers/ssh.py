@@ -341,10 +341,13 @@ class SshHandle(BoxHandle):
                     "rc-service huitzilopochtli-agent start"
                 )
             else:
+                # A ranked competition box starts its agent only after a
+                # successful `huitz join`; do not leave OpenRC enabling it at
+                # boot (which would start an unjoined agent loop).
                 res = self.run(
                     f"install -m 755 {tmp} /etc/init.d/huitzilopochtli-agent && "
-                    "rc-update add huitzilopochtli-agent default && "
-                    "rc-service huitzilopochtli-agent stop >/dev/null 2>&1; true"
+                    "rc-update del huitzilopochtli-agent default >/dev/null 2>&1 || true; "
+                    "rc-service huitzilopochtli-agent stop >/dev/null 2>&1 || true; true"
                 )
             if not res.ok:
                 raise RuntimeError(f"failed to enable openrc service: {res.stderr.strip()}")
