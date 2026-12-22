@@ -204,7 +204,7 @@ def test_engine_unit_has_bounded_memory_and_restart_limits():
         "CapabilityBoundingSet=", "AmbientCapabilities=",
         "ProtectKernelTunables=true", "ProtectKernelModules=true",
         "ProtectControlGroups=true", "ProtectProc=invisible",
-        "RestrictSUIDSGID=true", "UMask=0077", "LimitNOFILE=4096",
+        "RestrictSUIDSGID=true", "UMask=0077", "LimitNOFILE=8192",
     ):
         assert directive in unit
 

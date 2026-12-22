@@ -1,5 +1,6 @@
 """Tests for engine/store.py's Store class: round-trip behavior of every
 public method, backed by a real sqlite3 file per test."""
+import gc
 import os
 import sqlite3
 import tempfile
@@ -531,3 +532,115 @@ def test_join_code_hash_is_unique(store):
     with pytest.raises(JoinCodeCollision):
         store.create_player("c2", "Bob", "bob", "same-hash", 999.0)
     assert store.get_player_by_join_hash("same-hash").display_name == "Ada"
+
+
+def _open_fd_count() -> int:
+    fd_dir = "/proc/self/fd"
+    if not os.path.isdir(fd_dir):
+        pytest.skip("requires /proc/self/fd")
+    return len(os.listdir(fd_dir))
+
+
+def test_reader_thread_churn_has_bounded_fd_growth(tmp_path):
+    store = Store(str(tmp_path / "thread-churn.db"))
+    try:
+        store.add_audit("admin", "boot", details_json="{}")
+        # Warm up the shared read connection before taking the baseline.
+        assert len(store.list_audit()) == 1
+        before = _open_fd_count()
+        errors = []
+
+        def read_audit():
+            try:
+                store.list_audit()
+            except BaseException as exc:  # noqa: BLE001 - surface in the assertion
+                errors.append(exc)
+
+        threads = [threading.Thread(target=read_audit) for _ in range(150)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10.0)
+
+        assert not any(thread.is_alive() for thread in threads)
+        assert errors == []
+        gc.collect()
+        assert _open_fd_count() - before <= 4
+    finally:
+        store.close()
+
+
+def test_reader_fd_count_is_stable_across_long_run(tmp_path):
+    store = Store(str(tmp_path / "long-run.db"))
+    try:
+        store.add_audit("admin", "boot", details_json="{}")
+        store.list_audit()
+        samples = [_open_fd_count()]
+        errors = []
+
+        def read_audit():
+            try:
+                store.list_audit()
+            except BaseException as exc:  # noqa: BLE001 - surface in the assertion
+                errors.append(exc)
+
+        for batch in range(20):
+            threads = [
+                threading.Thread(target=read_audit) for _ in range(50)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10.0)
+            assert not any(thread.is_alive() for thread in threads)
+            assert errors == []
+            store.add_audit("admin", f"batch-{batch}", details_json="{}")
+            gc.collect()
+            samples.append(_open_fd_count())
+
+        assert errors == []
+        assert samples[-1] - samples[0] <= 4
+        assert max(samples) - samples[0] <= 4
+    finally:
+        store.close()
+
+
+def test_shared_reader_concurrent_writes_and_idempotent_close(tmp_path):
+    store = Store(str(tmp_path / "concurrent.db"))
+    n_readers, n_writers = 8, 4
+    barrier = threading.Barrier(n_readers + n_writers)
+    errors = []
+
+    def read_audit():
+        try:
+            barrier.wait(timeout=5.0)
+            for _ in range(25):
+                store.list_audit()
+        except BaseException as exc:  # noqa: BLE001 - surface in the assertion
+            errors.append(exc)
+
+    def write_audit():
+        try:
+            barrier.wait(timeout=5.0)
+            for _ in range(25):
+                store.add_audit("writer", "tick", details_json="{}")
+        except BaseException as exc:  # noqa: BLE001 - surface in the assertion
+            errors.append(exc)
+
+    threads = (
+        [threading.Thread(target=read_audit) for _ in range(n_readers)]
+        + [threading.Thread(target=write_audit) for _ in range(n_writers)]
+    )
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=15.0)
+
+        assert not any(thread.is_alive() for thread in threads)
+        assert errors == []
+        assert len(store.list_audit(limit=1000)) == n_writers * 25
+        store.close()
+        store.close()
+    finally:
+        store.close()

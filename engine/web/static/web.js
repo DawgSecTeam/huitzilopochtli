@@ -3,26 +3,54 @@
 'use strict';
 function $all(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s));}
 var tbtn=document.getElementById('theme-toggle');
-function themeLabel(t){return t==='dark'?'Switch to light theme':'Switch to dark theme';}
+var themeMedia=window.matchMedia?window.matchMedia('(prefers-color-scheme: light)'):null;
+function themePreference(){
+  var p=document.documentElement.getAttribute('data-theme-preference');
+  if(p==='light'||p==='dark'||p==='system')return p;
+  try{
+    var saved=localStorage.getItem('huitz-theme');
+    if(saved==='light'||saved==='dark'||saved==='system')return saved;
+  }catch(e){}
+  return 'system';
+}
+function nextTheme(p){
+  if(p==='system')return 'light';
+  if(p==='light')return 'dark';
+  return 'system';
+}
+function themeLabel(p){return 'Switch to '+nextTheme(p)+' theme';}
+function resolvedTheme(p){
+  if(p!=='system')return p;
+  return themeMedia&&themeMedia.matches?'light':'dark';
+}
 function setThemeMeta(t){
   var m=document.querySelector('meta[name=theme-color]');
   if(m)m.setAttribute('content',t==='light'?'#f7f1e3':'#141413');
 }
+function applyTheme(p,persist){
+  var r=document.documentElement,t=resolvedTheme(p);
+  r.setAttribute('data-theme-preference',p);
+  r.setAttribute('data-theme',t);
+  if(persist){try{localStorage.setItem('huitz-theme',p);}catch(e){}}
+  if(tbtn){
+    tbtn.setAttribute('aria-pressed',p==='system'?'mixed':p==='dark'?'true':'false');
+    tbtn.setAttribute('title',themeLabel(p));
+    tbtn.setAttribute('aria-label',themeLabel(p));
+  }
+  setThemeMeta(t);
+}
 if(tbtn){
+  applyTheme(themePreference(),false);
   tbtn.addEventListener('click',function(){
-    var r=document.documentElement;
-    var next=r.getAttribute('data-theme')==='light'?'dark':'light';
-    r.setAttribute('data-theme',next);
-    try{localStorage.setItem('huitz-theme',next);}catch(e){}
-    tbtn.setAttribute('aria-pressed',next==='dark'?'true':'false');
-    tbtn.setAttribute('title',themeLabel(next));
-    tbtn.setAttribute('aria-label',themeLabel(next));
-    setThemeMeta(next);
+    applyTheme(nextTheme(themePreference()),true);
   });
-  var curTheme=document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light';
-  tbtn.setAttribute('aria-pressed',curTheme==='dark'?'true':'false');
-  tbtn.setAttribute('title',themeLabel(curTheme));
-  tbtn.setAttribute('aria-label',themeLabel(curTheme));
+  if(themeMedia){
+    var followSystem=function(){
+      if(themePreference()==='system')applyTheme('system',false);
+    };
+    if(themeMedia.addEventListener)themeMedia.addEventListener('change',followSystem);
+    else if(themeMedia.addListener)themeMedia.addListener(followSystem);
+  }
 }
 /* Status dots: tap toggles the tooltip (touch has no hover), and dots near the
    viewport top flip the tooltip below themselves. */

@@ -41,9 +41,10 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
         self._txn_depth = 0
         self._txn_owner_tid: Optional[int] = None
         self._db_path = db_path
-        self._reader_local = threading.local()
-        self._reader_conns_lock = threading.Lock()
-        self._reader_conns: list = []
+        # Lock order: _reader_lock before _lock. One shared reader connection
+        # keeps short-lived HTTP and sweeper threads from accumulating fds.
+        self._reader_lock = threading.Lock()
+        self._reader_conn = None
         database_existed = False
         if db_path != ":memory:":
             database_existed = os.path.exists(db_path)
@@ -106,10 +107,11 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
         """Yield a SQLite connection for read-only queries.
 
         For file-backed WAL databases outside an active ``atomic()`` on this
-        thread, uses a thread-local read-only connection so dashboard/leaderboard
-        reads do not block behind concurrent write transactions. Inside
-        ``atomic()`` or for ``:memory:`` stores, uses the primary connection
-        under ``self._lock`` so uncommitted writes remain visible.
+        thread, uses one shared read-only connection guarded by
+        ``_reader_lock`` so dashboard/leaderboard reads do not block behind
+        concurrent write transactions. Inside ``atomic()`` or for ``:memory:``
+        stores, uses the primary connection under ``self._lock`` so uncommitted
+        writes remain visible.
         """
         tid = threading.get_ident()
         if (
@@ -121,31 +123,28 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
                 yield self._conn
             return
 
-        rconn = getattr(self._reader_local, "conn", None)
-        if rconn is None:
-            rconn = sqlite3.connect(
-                self._db_path, timeout=5.0, check_same_thread=True
-            )
-            rconn.row_factory = sqlite3.Row
-            rconn.execute("PRAGMA query_only=ON")
-            rconn.execute("PRAGMA busy_timeout=5000")
-            rconn.execute("PRAGMA temp_store=MEMORY")
-            self._reader_local.conn = rconn
-            with self._reader_conns_lock:
-                if self._conn_closed:
-                    rconn.close()
-                    self._reader_local.conn = None
-                    with self._lock:
-                        yield self._conn
-                    return
-                self._reader_conns.append(rconn)
-        try:
-            yield rconn
-        except sqlite3.ProgrammingError:
-            # Store was closed concurrently while draining.
-            self._reader_local.conn = None
-            with self._lock:
-                yield self._conn
+        with self._reader_lock:
+            if self._conn_closed:
+                with self._lock:
+                    yield self._conn
+                return
+            rconn = self._reader_conn
+            if rconn is None:
+                rconn = sqlite3.connect(
+                    self._db_path, timeout=5.0, check_same_thread=False
+                )
+                rconn.row_factory = sqlite3.Row
+                rconn.execute("PRAGMA query_only=ON")
+                rconn.execute("PRAGMA busy_timeout=5000")
+                rconn.execute("PRAGMA temp_store=MEMORY")
+                self._reader_conn = rconn
+            try:
+                yield rconn
+            except sqlite3.ProgrammingError:
+                # Store was closed concurrently while draining.
+                self._reader_conn = None
+                with self._lock:
+                    yield self._conn
 
     def close(self) -> None:
         """Close the connection on the way out of the process.
@@ -156,22 +155,22 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
         Idempotent; a daemon thread still running behind the drain gets a plain
         "closed database" error, which the sweep's own error handling already
         absorbs."""
-        with self._lock:
-            if self._conn_closed:
-                return
-            self._conn_closed = True
-            with self._reader_conns_lock:
-                readers = list(self._reader_conns)
-                self._reader_conns.clear()
-            for rconn in readers:
+        with self._reader_lock:
+            with self._lock:
+                if self._conn_closed:
+                    return
+                self._conn_closed = True
+                rconn = self._reader_conn
+                self._reader_conn = None
+                if rconn is not None:
+                    try:
+                        rconn.close()
+                    except sqlite3.Error:
+                        pass
                 try:
-                    rconn.close()
+                    self._conn.close()
                 except sqlite3.Error:
                     pass
-            try:
-                self._conn.close()
-            except sqlite3.Error:
-                pass
 
     def _commit(self) -> None:
         """Commit unless an enclosing atomic() block owns the transaction."""
