@@ -373,18 +373,20 @@ THEME_INIT = (
     "if(cur==='light'||cur==='dark'){var m0=document.querySelector("
     "'meta[name=theme-color]');if(m0)m0.setAttribute('content',"
     f"cur==='light'?'{_THEMES['light']['bg']}':'{_THEMES['dark']['bg']}');return;}}"
-    "var t=localStorage.getItem('huitz-theme');"
-    "if(t!=='light'&&t!=='dark'){t=(window.matchMedia&&"
-    "matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';}"
-    "d.setAttribute('data-theme',t);"
+    "var p='system';try{var saved=localStorage.getItem('huitz-theme');"
+    "if(saved==='light'||saved==='dark'||saved==='system'){p=saved;}}catch(e){}"
+    "var t=p;if(t==='system'){t=(window.matchMedia&&"
+    "window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';}"
+    "d.setAttribute('data-theme-preference',p);d.setAttribute('data-theme',t);"
     "var m=document.querySelector('meta[name=theme-color]');"
     f"if(m)m.setAttribute('content',t==='light'?'{_THEMES['light']['bg']}':'{_THEMES['dark']['bg']}');}}"
-    "catch(e){d.setAttribute('data-theme','light');}})();"
+    "catch(e){d.setAttribute('data-theme-preference','system');"
+    "d.setAttribute('data-theme','light');}})();"
 )
 
 _THEME_TOGGLE = (
     '<button id="theme-toggle" class="icon-btn" type="button"'
-    ' aria-label="Toggle dark or light theme" aria-pressed="false" title="Toggle theme">'
+    ' aria-label="Switch to light theme" aria-pressed="mixed" title="Switch to light theme">'
     '<svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"'
     ' stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle>'
     '<path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2'
@@ -392,7 +394,10 @@ _THEME_TOGGLE = (
     '<svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"'
     ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
     '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg>'
-    '</button>'
+    '<svg class="ic-system" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"'
+    ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<rect x="3" y="4" width="18" height="14" rx="2"></rect><path d="M8 21h8M12 18v3"></path>'
+    '</svg></button>'
 )
 
 

@@ -119,8 +119,9 @@ engine refuses to delete a competition out from under its players.
 forward by the given minutes, and a run the receipt clock has already frozen as
 finished restarts on the same deadline as everyone else (its VM, scores, and
 rank are untouched — the next check-in just keeps scoring). This is engine
-metadata only — it never pauses a clock or moves the box side; the workshop
-portal's reclaim clock is bumped alongside when the new deadline closes on it.
+metadata only — it never pauses a clock or moves the box side; box lifetimes
+follow the live competition's lease heartbeat (below), so no extra clock work
+is needed here.
 Slots that never claimed a box have no clock to move; removed and disqualified
 slots are never resurrected.
 
@@ -186,8 +187,8 @@ clock pause:
   may linger until its own timeout. `stop` cuts cleanly but can lose
   in-memory state and leave a service down, so `suspend` is the default.
 - Scheduling a new end while paused is refused (it would be double-shifted);
-  resume first. Set the portal's Guacamole link TTL ahead of the event if you
-  want old console links to go stale quickly after resume.
+  resume first. The portal pays the paused interval back on the VM leases, so
+  boxes are not reclaimed during the break.
 
 ```bash
 curl -sS -X POST "$HUITZILOPOCHTLI_ENGINE_URL/admin/api/competitions/<id>/pause" \
@@ -358,31 +359,35 @@ ranked:
     template_vm_password: "${HUITZILOPOCHTLI_POOL_TEMPLATE_PASSWORD}"
     vm_count: 2      # pre-provisioned; the dispenser clones more on demand
     # defaults: dispenser: true, private: true, group: Challenge,
-    #           guac_link_ttl_seconds: 7200 (raised to the run's length at
-    #           provisioning — see below)
+    #           guac_link_ttl_seconds: 7200 (the VM's initial lease / idle
+    #           timeout; the live competition renews it — see below)
 ```
 
-**A pool's link TTL is never shorter than the run it serves.** The portal
-expires every VM it hands out on a clock of its own
-(`guac_link_ttl_seconds`) and its reaper destroys whatever is past it —
-*bound* boxes included, with the engine's own run clock still showing time
-left (a 3 h tryout on the 2 h default lost a player's box that way). The
-engine never trusts that clock to be long enough:
+**Box lifetimes are renewed by the engine while a competition is live.** The
+portal gives every VM a lease (`expires_at`); a claim starts it at the pool's
+configured lifetime (`guac_link_ttl_seconds`, 7200 s default) and the portal's
+reaper destroys any VM past that deadline, claimed boxes included. The engine
+does not predict run lengths. Instead the sweeper renews the leases of the
+boxes it intends to keep (`pools.heartbeat_pools` → `POST /api/admin/lease`):
 
-- a pool it provisions is created with
-  `max(pool block TTL, duration_s + HUITZILOPOCHTLI_POST_RUN_GRACE_S + 300 s)`;
-- every claim carries `min_ttl_seconds` with the same number (or what is left
-  of a seat clock that already started, for a second box claimed mid-run), so
-  a pool that predates that rule — or one **pinned** from the portal's own UI
-  — still cannot expire while its run is on;
-- the sweep bumps the portal clock of any bound box whose expiry nonetheless
-  lands inside its run (`pools.ensure_bound_claim_headroom`), which is what
-  repairs an existing pool with no re-provisioning and no portal upgrade. It
-  makes no portal call at all when the claims already have headroom.
+- an **engine-owned pool** is renewed whole — its bound boxes and the idle
+  pre-warmed spares waiting for the next player — via `pool_code`;
+- an **admin-pinned external pool** is renewed only for this competition's
+  currently bound claims, via `uids`, so the engine never extends boxes it does
+  not own;
+- a heartbeat raises deadlines to at least `now + HUITZILOPOCHTLI_LEASE_SECONDS`
+  (default 1800 s), never shortens them, and is throttled to one per
+  competition per `HUITZILOPOCHTLI_HEARTBEAT_INTERVAL_S` (default 300 s);
+- a **paused** competition sends no heartbeat: the portal skips the reaper for
+  paused pools and pays the interval back to every lease on resume;
+- when a competition ends (or the engine stops), heartbeats stop and the boxes
+  expire on their last deadline — the normal teardown still destroys them
+  explicitly.
 
-The configured TTL stays the **floor**: a claim never shortens what an
-operator set, and a competition with no usable duration keeps the portal
-default (7200 s) exactly as before.
+Overtime, mid-run claims, a box swapped in for an expired one, and a break of
+any length therefore need no special clock arithmetic: the heartbeat covers
+them, and a portal that cannot be reached simply leaves boxes on the lease
+last renewed (the reaper judges that deadline, not the engine's run clock).
 
 When the engine parses `boxes/` directly, one global
 `HUITZILOPOCHTLI_POOL_TEMPLATE_VM_ID` cannot describe several ranked boxes
@@ -403,6 +408,18 @@ scenarios:
 back to the committed `${VAR}` expansion (single-box deployments). The
 installer creates an empty map if none is supplied and copies one from
 `HUITZ_POOLS_FILE` when given.
+
+The same file may carry a top-level `templates:` registry keyed by template
+VMID. `boxbuilder proxmox-build --update-pools-file` records the scenario name,
+version, manifest hashes, and compiled check-shape digest there after a sealed
+build; the engine compares that attestation with its current `boxes/` compile
+before starting a draft, pre-deploying, or provisioning a new pool. The gate is
+controlled by `HUITZILOPOCHTLI_TEMPLATE_GATE` (`off|warn|enforce`, default
+`warn`; use `enforce` after backfilling the registry); an optional
+`HUITZILOPOCHTLI_EXPECTED_ENGINE_URL` additionally pins the manifest's
+`engine_url`. Existing live pools are grandfathered during rollout. Changing
+`engine_url` (for example from an IP to a hostname) still requires rebuilding
+and re-signing the templates.
 
 **The file must be readable by the engine's own user** (`huitz` under the
 reference install — `chown huitz:huitz`, `chmod 600`). A root-owned 0600 file
@@ -508,11 +525,15 @@ A failed join shows the error, the VM link, a link back, and the fallback code.
 
 ```bash
 # engine.env
+# v1.4.1 lab/range opt-ins (use TLS or loopback instead when possible):
+# HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1
+# HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS=http://<portal-host>:<port>
 HUITZILOPOCHTLI_WORKSHOP_SECRET=<hex>
 # portal .env
-HUITZ_PREBIND_SECRET=<hex>
+PORTAL_API_SECRET=<hex>
 PUBLIC_URL=https://<portal-host>          # if players reach the portal by another name
-HUITZ_BIN=/usr/local/bin/huitz            # if huitz is not there
+PREBIND_COMMAND=/usr/local/bin/huitz join --code {code}     # how the guest joins
+PREBIND_COMMAND_WINDOWS=python C:\ProgramData\huitzilopochtli\agent.pyz join --code {code}
 ```
 
 `engine/deploy/install.sh` writes `engine.env` only on a fresh install; add

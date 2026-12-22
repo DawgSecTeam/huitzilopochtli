@@ -199,6 +199,36 @@ def _start_agent(config=None) -> None:
                 last = str(exc)[:300]
         raise JoinError(f"could not start the agent service: {last}")
 
+def _pending_identity_path(identity_path: str) -> str:
+    return identity_path + ".pending"
+
+
+def _mark_enrolled(identity_path: str) -> None:
+    marker = identity_path + ".enrolled"
+    tmp = marker + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("enrolled\n")
+    os.replace(tmp, marker)
+
+
+def _join_identity(config):
+    """Return (identity, pending_path).
+
+    A failed join must not leave an identity that the agent runtime mistakes
+    for a completed enrollment. New identities are staged in ``.pending``;
+    an identity created by an older join (or a retry of a response-lost join)
+    is adopted instead of discarded.
+    """
+    if os.path.exists(config.identity_path):
+        return agent.identity.load_or_create(config.identity_path), None
+    pending = _pending_identity_path(config.identity_path)
+    if os.path.exists(pending):
+        return agent.identity.load_or_create(pending), pending
+    identity = agent.identity.new_identity()
+    agent.identity.save(pending, identity)
+    return identity, pending
+
+
 def join(config_path: str, code: str, start_service: bool = True) -> dict:
     code = (code or "").strip().upper()
     if not code:
@@ -217,7 +247,7 @@ def join(config_path: str, code: str, start_service: bool = True) -> dict:
         raise JoinError(f"cannot load signed manifest: {exc}") from exc
     if not manifest.engine_url:
         raise JoinError("the manifest has no engine_url")
-    identity = agent.identity.load_or_create(config.identity_path)
+    identity, pending_path = _join_identity(config)
     body = {
         "join_code": code,
         "box_id": identity.box_id,
@@ -234,12 +264,18 @@ def join(config_path: str, code: str, start_service: bool = True) -> dict:
     )
     identity.last_seq = 0
     agent.identity.save(config.identity_path, identity)
-    marker = config.identity_path + ".enrolled"
     try:
-        with open(marker, "w", encoding="utf-8") as f:
-            f.write("enrolled\n")
+        _mark_enrolled(config.identity_path)
     except OSError as exc:
-        raise JoinError(f"could not write enrollment marker {marker!r}: {exc}") from exc
+        raise JoinError(
+            f"could not write enrollment marker "
+            f"{config.identity_path + '.enrolled'!r}: {exc}") from exc
+    for leftover in (pending_path, config.identity_path + ".needs-operator"):
+        if leftover:
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
     if start_service:
         _start_agent(config)
     return result

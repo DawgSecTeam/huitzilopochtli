@@ -429,6 +429,7 @@ def cmd_proxmox_build(args) -> int:
             destroy_on_fail=args.destroy_on_fail,
             bootstrap_password=args.bootstrap_password,
             pools_file=args.update_pools_file,
+            allow_rename_referenced_template=args.allow_rename_referenced_template,
             pool_access_method=args.pool_access_method,
             pool_username=args.pool_username,
             pool_password=args.pool_password,
@@ -588,6 +589,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="destroy the cloned VM if a build step fails (default: keep for inspection)")
     p_pmx.add_argument("--update-pools-file",
                        help="atomically update template_vm_id in this pools.yaml after sealing")
+    p_pmx.add_argument("--allow-rename-referenced-template", action="store_true",
+                       help="allow renaming a same-named prior template that the "
+                            "pools file still references (requires an owner-approved cutover)")
     p_pmx.add_argument("--pool-access-method", choices=("ssh", "vnc", "rdp"),
                        help="access method to record when --update-pools-file is set")
     p_pmx.add_argument("--pool-username",

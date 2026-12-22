@@ -182,6 +182,17 @@ class _Workshop(BaseHTTPRequestHandler):
                 return
             self._reply(200, {"extended": body.get("vmid")})
             return
+        if self.path == "/api/admin/lease":
+            if not self._admin():
+                self._reply(403, {"detail": "admin auth required"})
+                return
+            entries = [{"uid": u, "vmid": 0, "expires_at": time.time() + body.get("seconds", 0)}
+                       for u in (body.get("uids") or [])]
+            if body.get("pool_code") and not entries:
+                entries = [{"uid": "u-lease", "vmid": 1,
+                            "expires_at": time.time() + body.get("seconds", 0)}]
+            self._reply(200, {"renewed": len(entries), "entries": entries})
+            return
         if (self.path.startswith("/api/admin/pools/")
                 and self.path.endswith(("/pause", "/resume"))):
             if not self._admin():
@@ -422,7 +433,7 @@ def test_public_join_signed_join_and_leaderboard(tmp_path):
         claim_reqs = [r for r in _Workshop.requests if r[0] == "/api/claim"]
         assert claim_reqs, _Workshop.requests
         _path, headers, body = claim_reqs[0]
-        assert headers.get("X-Huitz-Secret") == "ws-secret"
+        assert headers.get("X-Portal-Secret") == "ws-secret"
         assert body["prebind"]["code"] == code
         assert body["prebind"]["back_url"].endswith("/c/http-comp/me")
 
@@ -1238,8 +1249,6 @@ def test_extend_overtime(tmp_path):
         report = json.loads(body)
         assert report["ok"] is True and len(report["extended"]) == 1
         assert report["extended"][0]["player_id"] == player["player_id"]
-        assert report["vm_bump"] == {
-            "bumped": False, "reason": "portal reclaim clocks have headroom"}
         conn = sqlite3.connect(db); conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM players WHERE player_id = ?",
                            (player["player_id"],)).fetchone()
@@ -1250,32 +1259,14 @@ def test_extend_overtime(tmp_path):
         lead = json.loads(body)["leaderboard"][0]
         assert 900 < lead["remaining_s"] <= 4500
 
-        _Workshop.vms = [{"vmid": 352, "student_id": _Workshop.pools[0]["name"] + "-1",
-                          "pool": "PROV1", "claimed": True, "expired": False,
-                          "os": "Linux", "expires_at": row["ends_at"] - 300}]
-        conn = sqlite3.connect(db)
-        conn.execute("UPDATE players SET claim_expires_at = ? WHERE player_id = ?",
-                     (row["ends_at"] - 300, player["player_id"]))
-        conn.commit(); conn.close()
-        _n_before = len([r for r in _Workshop.requests
-                         if r[0] == "/api/admin/extend"])
+        # A second overtime moves the receipt clock; box lifetimes follow the
+        # heartbeat, so no separate portal clock bump is requested here.
         status, body = _http(
             "POST", base + f"/admin/api/competitions/{ot['id']}/extend",
             urllib.parse.urlencode({"minutes": "10"}), auth)
         assert status == 200, body
         report = json.loads(body)
-        # Sized to the deadline it has to clear, not to the 10 minutes of
-        # overtime alone: this claim clock already ended 5 minutes short of a
-        # run that now has more than an hour to go, and a flat one-hour bump
-        # would leave the bound box expiring mid-run again.
-        extends = [r[2] for r in _Workshop.requests[_n_before:]
-                   if r[0] == "/api/admin/extend"]
-        assert {e["vmid"] for e in extends} == {352}, extends
-        deadline_s = row["ends_at"] + 600 - time.time()
-        assert any(deadline_s < e["hours"] * 3600 <= deadline_s + 3900
-                   for e in extends), extends
-        assert report["vm_bump"]["bumped"] is True
-        assert report["vm_bump"]["outcomes"] == [{"vmid": 352, "ok": True}]
+        assert report["ok"] is True and len(report["extended"]) == 1
 
         conn = sqlite3.connect(db)
         conn.execute("UPDATE players SET ends_at = ? WHERE player_id = ?",

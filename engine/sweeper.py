@@ -31,6 +31,25 @@ SWEEP_PLAYERS_PER_TICK = 200
 
 
 _SWEEP_PLAYER_BUDGET = 25
+_STALE_AUDITED: set = set()
+_STALE_LOCK = threading.Lock()
+
+
+def _warn_stale_live(store: Store, comp: CompetitionRecord, now: float,
+                     stats: dict) -> None:
+    reason = competition.stale_live_reason(store, comp, now)
+    if not reason:
+        with _STALE_LOCK:
+            _STALE_AUDITED.discard(comp.id)
+        return
+    with _STALE_LOCK:
+        first = comp.id not in _STALE_AUDITED
+        _STALE_AUDITED.add(comp.id)
+    if first:
+        store.add_audit("system", "competition_stale_live", comp.id,
+                        details_json=json.dumps({"reason": reason}))
+        if "stale_live" in stats:
+            stats["stale_live"] = stats.get("stale_live", 0) + 1
 
 def _retry_backoff(attempts) -> float:
     tries = max(1, attempts or 1)
@@ -147,6 +166,7 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
     if competition.paused(comp):
         _retry_pause_work(store, comp, now)
         return
+    _warn_stale_live(store, comp, now, stats)
     back = _back_url(comp)
     for p in _sweep_players(comp.id, store.list_players(comp.id)):
         if not _claims_mod._claim_open(comp, p, now):
@@ -229,14 +249,15 @@ def _sweep_one(store: Store, comp: CompetitionRecord, server_secret: bytes,
                             store.add_audit("system", "player_box_released", comp.id, p.player_id,
                                             details_json=json.dumps({"ended_at": run_end,
                                                                      "scenario": name}))
-    # Bound boxes last: if a claim clock still lands inside someone's run --
-    # a pool created with the old 2h default behind a longer run, or a portal
-    # that has no claim-time TTL support -- push the portal clock past it
-    # before its reaper can purge the VM mid-run.
+    # Lease heartbeat: the portal destroys any VM past its deadline, so a live
+    # competition renews the lease of the boxes it intends to keep (owned
+    # pools whole, pinned external pools only for currently bound claims).
     if base:
-        headroom = pools.ensure_bound_claim_headroom(store, comp, now=now)
-        if headroom.get("bumped"):
-            stats["headroom_bumped"] = stats.get("headroom_bumped", 0) + 1
+        heartbeat = pools.heartbeat_pools(store, comp, now=now)
+        if heartbeat.get("renewed"):
+            stats["leases_renewed"] = stats.get("leases_renewed", 0) + heartbeat["renewed"]
+        if heartbeat.get("errors"):
+            stats["heartbeat_errors"] = stats.get("heartbeat_errors", 0) + len(heartbeat["errors"])
     _maybe_auto_end(store, comp, now, stats, portal_enabled=True)
 
 

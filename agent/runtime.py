@@ -380,6 +380,24 @@ def _enrolled_marker_path(identity_path: str) -> str:
     return identity_path + ".enrolled"
 
 
+def _operator_marker_path(identity_path: str) -> str:
+    return identity_path + ".needs-operator"
+
+
+def _mark_operator_action(identity_path: str, reason: str) -> None:
+    """Record that automatic retries cannot fix this box; exit cleanly so the
+    service does not restart-loop. A successful re-join removes the marker."""
+    marker = _operator_marker_path(identity_path)
+    try:
+        tmp = marker + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(str(reason)[:500] + "\n")
+        os.replace(tmp, marker)
+    except OSError as e:
+        print(f"WARNING: could not record operator-action marker {marker!r}: {e}",
+              file=sys.stderr)
+
+
 def _mark_enrolled(identity_path: str) -> None:
     marker = _enrolled_marker_path(identity_path)
     if os.path.exists(marker):
@@ -478,15 +496,20 @@ def _run_directives(response, identity_path: str, ctx) -> None:
             return
 
 
+class _WaitingForJoin(Exception):
+    """A ranked competition box has no marker and no token: it has not been
+    joined by a player yet. Wait for the join, do not crash-loop."""
+
+
 def _ensure_enrolled(config, manifest, identity) -> bool:
     marker = _enrolled_marker_path(config.identity_path)
     if os.path.exists(marker):
         return False
 
     if config.enrollment_token is None:
-        raise ValueError(
-            "ranked mode requires enrollment_token in agent_config.json "
-            "(enrollment has not completed yet)"
+        raise _WaitingForJoin(
+            "ranked box is not joined yet (no enrolled marker and no "
+            "enrollment_token); waiting for `huitz join`"
         )
 
     try:
@@ -674,16 +697,23 @@ def _ranked_loop(config, manifest, ctx) -> None:
     _write_ranked_placeholder(config, manifest)
     first_checkin_deadline = time.monotonic() + _FIRST_CHECKIN_DEADLINE_S
     identity = agent.identity.load_or_create(config.identity_path)
+    waiting_logged = False
     while True:
         try:
             _ensure_enrolled(config, manifest, identity)
             break
+        except _WaitingForJoin as e:
+            if not waiting_logged:
+                print(f"WAITING: {e}", file=sys.stderr)
+                waiting_logged = True
+            time.sleep(max(config.checkin_interval_s or 0, 60))
         except (agent.identity.EnrollmentConflict,
                 agent.identity.EnrollmentRejected,
                 ValueError, FileNotFoundError) as e:
             print(f"FATAL: enrollment cannot succeed without operator action: {e}",
                   file=sys.stderr)
-            raise SystemExit(1)
+            _mark_operator_action(config.identity_path, str(e))
+            raise SystemExit(0)
         except Exception as e:  # noqa: BLE001
             print(f"WARNING: enrollment failed, retrying later: {e}",
                   file=sys.stderr)
@@ -725,7 +755,8 @@ def _ranked_loop(config, manifest, ctx) -> None:
         except agent.transport.FatalTransportError as e:
             print(f"FATAL: {e}; fix the engine certificate before retrying",
                   file=sys.stderr)
-            raise SystemExit(1)
+            _mark_operator_action(config.identity_path, str(e))
+            raise SystemExit(0)
         except agent.transport.PermanentRejection as e:
             print(f"WARNING: {e}", file=sys.stderr)
             if e.last_seq is not None:

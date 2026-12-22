@@ -17,6 +17,10 @@ Description=Huitzilopochtli scoring agent
 Documentation=file:///opt/.huitzilopochtli/README.md
 After=network-online.target
 Wants=network-online.target
+# Bound restart storms from a permanent configuration error; the agent exits 0
+# (with identity.json.needs-operator) for errors an operator must fix.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -27,7 +31,7 @@ ExecStart=/usr/bin/python3 /opt/.huitzilopochtli/agent.pyz /opt/.huitzilopochtli
 ExecStartPost=/opt/.huitzilopochtli/sync-report.sh
 WorkingDirectory=/opt/.huitzilopochtli
 Restart=on-failure
-RestartSec=5s
+RestartSec=10s
 
 # Hardening (best-effort; loosen if checks need broader host access).
 # ProtectHome off (not read-only): ExecStartPost writes into users' $HOME.

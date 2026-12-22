@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from common.scenario_record import validate_pool_spec
 from engine import admin_operations, auth, claims, competition, scenario as scenario_mod, web, workshop
-from engine import pools, warmer
+from engine import pools, template_verify, warmer
 
 
 class AdminRoutesMixin:
@@ -22,6 +22,7 @@ class AdminRoutesMixin:
         payload = competition.leaderboard_payload(self.store, comp, include_hidden=include_hidden)
         payload["competition"].update({
             "auto_end": comp.auto_end, "max_team_members": comp.max_team_members,
+            "stale_live": competition.stale_live_reason(self.store, comp),
             "scenarios": [{"name": name, "version": version} for name, version in
                           pools.lineup_of(self.store, comp)],
         })
@@ -124,8 +125,14 @@ class AdminRoutesMixin:
         for comp in comps:
             if comp.status == "ended":
                 continue
+            warnings = []
             if pools.predeploy_blocker(self.store, comp, check_pin=False):
-                pool_warn[comp.id] = pools.POOL_SOURCE_MISSING_SHORT
+                warnings.append(pools.POOL_SOURCE_MISSING_SHORT)
+            stale = competition.stale_live_reason(self.store, comp)
+            if stale:
+                warnings.append(stale)
+            if warnings:
+                pool_warn[comp.id] = "; ".join(warnings)
         self._send_html(200, web.admin_dashboard_page(
             comps, counts, session.csrf_token, pool_warn=pool_warn,
             pool_counts=pools.portal_pool_counts()))
@@ -205,6 +212,7 @@ class AdminRoutesMixin:
             pool_details=pool_info,
             predeploy_warn=pools.predeploy_blocker(
                 self.store, comp, pool=pool) or "",
+            stale_warn=competition.stale_live_reason(self.store, comp) or "",
             public_base=self._public_base(),
             tab=tab,
             audit_rows=([r for r in self.store.list_audit(limit=1000)
@@ -405,7 +413,6 @@ class AdminRoutesMixin:
                     minutes,
                     actor=actor,
                     remote_addr=self.client_address[0] if self.client_address else None,
-                    extend_pool_fn=pools.extend_pool_expiry,
                 )
             except competition.ExtendRefused as exc:
                 message = ("Competition is not live." if comp.status != "live"
@@ -418,10 +425,9 @@ class AdminRoutesMixin:
                                                    error=message)
                 return
             report = res["report"]
-            bump = res["vm_bump"]
             scheduled_moved_to = res["scheduled_moved_to"]
             if session is None:
-                self._send_json(200, {"ok": True, **report, "vm_bump": bump})
+                self._send_json(200, {"ok": True, **report})
                 return
             note = (f"Extended {len(report['extended'])} run(s) by "
                     f"{minutes} min.")
@@ -431,10 +437,6 @@ class AdminRoutesMixin:
             if scheduled_moved_to is not None:
                 note += (f" Scheduled end moved to "
                          f"{competition.format_scheduled_end(scheduled_moved_to)}.")
-            if not bump.get("bumped"):
-                reason = bump.get("reason") or ""
-                if reason and "headroom" not in reason:
-                    note += f" VM clocks: {reason}"
             self._redirect(f"/admin/competitions/{comp.id}?msg="
                            + note.replace(" ", "+"))
             return
@@ -772,6 +774,20 @@ class AdminRoutesMixin:
                         self._render_admin_competition(
                             session, comp.id, error=message, tab="boxes")
                     return
+                if template_verify.gate_mode() == "enforce":
+                    problem = template_verify.verification_problem(
+                        spec.get("template_vm_id"), target_scen,
+                        versions.get(target_scen, comp.scenario_version))
+                    if problem:
+                        message = (f"Template verification failed: {problem}. "
+                                   "Verify/rebuild the template and record it "
+                                   "in the local template registry first.")
+                        if session is None:
+                            self._send_json(409, {"error": message})
+                        else:
+                            self._render_admin_competition(
+                                session, comp.id, error=message, tab="boxes")
+                        return
                 self.store.set_competition_pool_spec(comp.id, target_scen, spec)
                 cleared_pin = False
                 if str(form.get("reprovision", "")).strip().lower() in ("1", "on", "true"):

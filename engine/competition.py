@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import time
@@ -495,6 +496,43 @@ def public_competition_payload(store: Store, comp: CompetitionRecord,
     }
 
 
+def stale_live_reason(store: Store, comp: Optional[CompetitionRecord],
+                      now: Optional[float] = None) -> Optional[str]:
+    """A human-readable warning for a live competition with no active run.
+
+    Detection only: this never ends a competition. ``join_open`` is included
+    in the text because an open join flag is what hid the stale competition
+    from the existing auto-end gate.
+    """
+    if comp is None or comp.status != "live" or paused(comp):
+        return None
+    now = time.time() if now is None else now
+    players = store.list_players(comp.id)
+    for p in players:
+        if p.status == "running" and (p.ends_at is None or now < p.ends_at):
+            return None
+        if (p.status == "invited" and comp.join_open
+                and (p.join_code_expires_at is None
+                     or p.join_code_expires_at > now)):
+            return None
+    try:
+        threshold = float(
+            os.environ.get("HUITZILOPOCHTLI_STALE_LIVE_WARN_S", "1800"))
+    except (TypeError, ValueError):
+        threshold = 1800.0
+    if threshold <= 0:
+        threshold = 1800.0
+    last_activity = max(
+        [p.finished_at or p.ends_at or p.joined_at or 0.0 for p in players]
+        + [comp.started_at or comp.ended_at or comp.created_at or 0.0])
+    age = now - float(last_activity)
+    if age < threshold:
+        return None
+    return (f"live competition has no active run for {int(age)}s "
+            f"(join_open={'yes' if comp.join_open else 'no'}); "
+            "end it if it is finished")
+
+
 def extend_runs(store: Store, comp: CompetitionRecord, seconds: int, *,
                 now: Optional[float] = None) -> dict:
     """Grant overtime to a live competition's runs. Scoring runs on the engine
@@ -887,10 +925,10 @@ def extend_competition_with_pool(
     *,
     actor: str,
     remote_addr: Optional[str] = None,
-    extend_pool_fn=None,
 ) -> dict:
-    """Multi-step overtime mutation: extend live runs, bump portal pool expiry,
-    shift scheduled_end_at if set, and record the audit entry."""
+    """Multi-step overtime mutation: extend live runs, shift scheduled_end_at
+    if set, and record the audit entry. Box lifetimes need no extra work: the
+    live competition's heartbeat keeps the portal leases renewed."""
     seconds = minutes * 60
     with store.atomic():
         comp = store.get_competition(comp.id)
@@ -904,12 +942,6 @@ def extend_competition_with_pool(
         if comp.scheduled_end_at is not None:
             scheduled_moved_to = comp.scheduled_end_at + seconds
             store.update_competition(comp.id, scheduled_end_at=scheduled_moved_to)
-    bump = {"bumped": False, "reason": "not attempted"}
-    if extend_pool_fn is not None:
-        try:
-            bump = extend_pool_fn(store, comp, seconds)
-        except Exception as exc:
-            bump = {"bumped": False, "reason": str(exc)[:200]}
     store.add_audit(
         actor,
         "competition_extend",
@@ -919,13 +951,11 @@ def extend_competition_with_pool(
             "extended": len(report["extended"]),
             "resumed": len(report["resumed"]),
             "scheduled_end_moved_to": scheduled_moved_to,
-            "vm_bump": bump,
         }),
         remote_addr=remote_addr,
     )
     return {
         "report": report,
-        "vm_bump": bump,
         "scheduled_moved_to": scheduled_moved_to,
     }
 

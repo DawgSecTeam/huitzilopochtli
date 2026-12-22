@@ -204,6 +204,54 @@ def test_engine_unit_has_bounded_memory_and_restart_limits():
         "CapabilityBoundingSet=", "AmbientCapabilities=",
         "ProtectKernelTunables=true", "ProtectKernelModules=true",
         "ProtectControlGroups=true", "ProtectProc=invisible",
-        "RestrictSUIDSGID=true", "UMask=0077", "LimitNOFILE=4096",
+        "RestrictSUIDSGID=true", "UMask=0077", "LimitNOFILE=8192",
     ):
         assert directive in unit
+
+
+def _preflight(tmp_path, env_text):
+    env_file = tmp_path / "engine.env"
+    env_file.write_text(env_text, encoding="utf-8")
+    return _run_function(
+        tmp_path, "preflight_engine_env", 'preflight_engine_env "$ENV_FILE"',
+        preamble='warn() { echo "WARNING: $*" >&2; }',
+        path_dirs=["/usr/bin", "/bin"], env={"ENV_FILE": str(env_file)})
+
+
+def test_preflight_refuses_plaintext_nonloopback_without_opt_in(tmp_path):
+    result = _preflight(tmp_path, "HUITZILOPOCHTLI_BIND=0.0.0.0\n")
+    assert result.returncode != 0
+    assert "HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1" in result.stderr
+
+
+def test_preflight_accepts_loopback_and_explicit_opt_in(tmp_path):
+    assert _preflight(tmp_path, "HUITZILOPOCHTLI_BIND=127.0.0.1\n").returncode == 0
+    result = _preflight(
+        tmp_path, "HUITZILOPOCHTLI_BIND=0.0.0.0\n"
+                  "HUITZILOPOCHTLI_ALLOW_PLAINTEXT=1\n")
+    assert result.returncode == 0, result.stderr
+
+
+def test_preflight_requires_allowed_origin_for_http_portal(tmp_path):
+    result = _preflight(
+        tmp_path, "HUITZILOPOCHTLI_BIND=127.0.0.1\n"
+                  "HUITZILOPOCHTLI_WORKSHOP_URL=http://10.67.70.254:5000\n")
+    assert result.returncode != 0
+    assert "HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS" in result.stderr
+    result = _preflight(
+        tmp_path, "HUITZILOPOCHTLI_BIND=127.0.0.1\n"
+                  "HUITZILOPOCHTLI_WORKSHOP_URL=http://10.67.70.254:5000\n"
+                  "HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS="
+                  "http://10.67.70.254:5000\n")
+    assert result.returncode == 0, result.stderr
+
+
+def test_deploy_docs_and_example_name_v141_opt_ins():
+    example = (REPO_ROOT / "engine" / "deploy" /
+               "engine.env.example").read_text(encoding="utf-8")
+    assert "HUITZILOPOCHTLI_ALLOW_PLAINTEXT" in example
+    assert "HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS" in example
+    readme = (REPO_ROOT / "engine" / "deploy" / "README.md").read_text(
+        encoding="utf-8")
+    assert "HUITZILOPOCHTLI_ALLOW_PLAINTEXT" in readme
+    assert "HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS" in readme

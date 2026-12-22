@@ -82,6 +82,17 @@ def test_screenshot_button_follows_the_board_visibility():
     assert "data-shot" not in web.display_page(_payload())
 
 
+def test_theme_switcher_supports_the_system_preference():
+    page = web.layout("T", "<p>x</p>")
+    assert 'class="ic-system"' in page
+    assert 'aria-pressed="mixed"' in page
+    assert "saved==='system'" in web.THEME_INIT
+    assert "data-theme-preference" in web.THEME_INIT
+    assert "nextTheme" in web.JS
+    assert "followSystem" in web.JS
+    assert "addEventListener('change',followSystem)" in web.JS
+
+
 def test_failed_box_shows_a_retry_action():
     player = _player(status="invited", box_id=None, claim_url=None,
                      claim_error="No VMs available right now.")
