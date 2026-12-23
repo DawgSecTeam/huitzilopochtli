@@ -140,6 +140,26 @@ def _canonical_origin(value) -> Optional[str]:
     return f"{scheme}://{netloc}"
 
 
+def origin_matches_public_url(headers) -> bool:
+    """True when the request's Origin header is absent or names the configured
+    public origin (HUITZILOPOCHTLI_PUBLIC_URL).
+
+    ``Origin: null`` -- sandboxed/opaque origins -- is not a meaningful
+    same-origin value for a state-changing request: treat it as cross-site
+    rather than silently exempting it.  Requests with no Origin header at
+    all (curl, server-to-server calls) pass; browsers always send Origin or
+    Sec-Fetch-Site on state-changing navigations."""
+    origin = (headers.get("Origin") or "").strip()
+    if not origin:
+        return True
+    # main() refuses to start without this setting, so the request Host
+    # header and bind address can never become an implicit allowlist.
+    configured = _canonical_origin(os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", ""))
+    normalized = _canonical_origin(origin)
+    return (normalized is not None and configured is not None
+            and normalized == configured)
+
+
 _MAX_JSON_DEPTH = 512
 
 

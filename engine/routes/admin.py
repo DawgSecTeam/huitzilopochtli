@@ -2,6 +2,7 @@
 import dataclasses
 import hmac
 import json
+import re
 import time
 from typing import Optional
 from urllib.parse import quote
@@ -9,6 +10,19 @@ from urllib.parse import quote
 from common.scenario_record import validate_pool_spec
 from engine import admin_operations, auth, claims, competition, scenario as scenario_mod, web, workshop
 from engine import pools, template_verify, warmer
+
+# A ``back`` form field may only name a same-origin absolute path.  Raw CR/LF
+# would split the Location header (response splitting); a backslash lets
+# browsers read /\host as //host (open redirect); // is protocol-relative;
+# and % is excluded because the form decoder has already decoded once -- a
+# remaining % means double-encoding, which has no legitimate use here.
+_SAFE_BACK_RE = re.compile(r"^/(?![/\\])[A-Za-z0-9._~!$&'()*+,;=:@/?#-]*$")
+
+
+def _safe_back(value, default: str = "/admin") -> str:
+    if not isinstance(value, str) or not _SAFE_BACK_RE.match(value):
+        return default
+    return value
 
 
 class AdminRoutesMixin:
@@ -394,9 +408,8 @@ class AdminRoutesMixin:
             if session is None and self.headers.get("Accept") == "application/json":
                 self._send_json(200, {"ok": True, "hidden": hidden})
                 return
-            back = str(form.get("back", ""))
-            self._redirect(back if back.startswith("/") and
-                           not back.startswith("//") else "/admin")
+            back = _safe_back(str(form.get("back", "")))
+            self._redirect(back)
             return
         if action == "extend":
             # Overtime: move every live run's RECEIPT-clock deadline. Metadata

@@ -367,7 +367,9 @@ class CompetitionsMixin:
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE competitions SET status = 'ended', join_open = 0, "
-                "ended_at = ? WHERE id = ? AND status IN ('draft', 'live')",
+                "ended_at = ?, paused_at = NULL, pause_state = 'none', "
+                "pause_error = NULL "
+                "WHERE id = ? AND status IN ('draft', 'live')",
                 (now, comp_id)
             )
             if cur.rowcount:

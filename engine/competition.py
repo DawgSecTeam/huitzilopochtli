@@ -826,6 +826,12 @@ def create_competition(store: Store, *, slug: str, name: str,
         raise ValueError(err)
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Competition name is required.")
+    if len(name) > 120:
+        raise ValueError("Competition name must be at most 120 characters.")
+    if any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in name):
+        raise ValueError("Competition name contains control characters.")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in name):
+        raise ValueError("Competition name contains lone surrogates.")
     if not isinstance(max_players, int) or isinstance(max_players, bool) or max_players < 1:
         raise ValueError("max_players must be a positive integer.")
     if (not isinstance(max_team_members, int) or isinstance(max_team_members, bool)

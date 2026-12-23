@@ -9,6 +9,16 @@ from engine import pools, warmer
 from engine.warmer import WARM_MAX
 
 
+def _strict_int(body, key, default):
+    """JSON numbers only: no bool (an int subclass), no float truncation,
+    no numeric strings -- the caller's type confusion must not silently
+    become a different value."""
+    v = body.get(key, default)
+    if type(v) is not int:
+        raise ValueError(f"{key} must be an integer.")
+    return v
+
+
 def create_draft(store, body):
     """Create a draft using the same input contract as the admin JSON API."""
     theme = json.dumps({"accent": web.sanitize_accent(body.get("accent") or "#5f4a38")})
@@ -39,7 +49,10 @@ def create_draft(store, body):
                         f"scenario {e_name!r} is not in the box "
                         "folder; pass its version explicitly")
                 e_ver = cur[0]
-            lineup.append((e_name, int(e_ver)))
+            if type(e_ver) is not int:
+                raise ValueError(
+                    f"scenario {e_name!r}: version must be an integer.")
+            lineup.append((e_name, e_ver))
         scenario_name = lineup[0][0]
         scenario_version = lineup[0][1]
         if any(store.get_scenario(n, v) is None
@@ -57,7 +70,9 @@ def create_draft(store, body):
                     f"box folder; pass scenario_version explicitly")
             scenario_version = current[0]
         else:
-            scenario_version = int(raw_version)
+            if type(raw_version) is not int:
+                raise ValueError("scenario_version must be an integer.")
+            scenario_version = raw_version
             if current is not None and scenario_version != current[0]:
                 raise ValueError(
                     f"Scenario {scenario_name} v{scenario_version} is not "
@@ -71,18 +86,21 @@ def create_draft(store, body):
                 f"scenario.")
     # Pools are provisioned per competition at claim time; no caller-chosen
     # pool is accepted.
+    auto_end = body.get("auto_end", False)
+    if type(auto_end) is not bool:
+        raise ValueError("auto_end must be true or false.")
     comp = competition.create_competition(
         store, slug=slug,
         name=body.get("name", ""),
         scenario_name=(lineup[0][0] if lineup else scenario_name),
         scenario_version=(lineup[0][1] if lineup
                           else scenario_version),
-        max_players=int(body.get("max_players", 32)),
-        duration_s=int(body.get("duration_s", 7200)),
+        max_players=_strict_int(body, "max_players", 32),
+        duration_s=_strict_int(body, "duration_s", 7200),
         theme_json=theme,
         join_instructions=body.get("join_instructions"),
-        auto_end=bool(body.get("auto_end", False)),
-        max_team_members=int(body.get("max_team_members", 10)),
+        auto_end=auto_end,
+        max_team_members=_strict_int(body, "max_team_members", 10),
         scenarios=lineup,
     )
     return comp

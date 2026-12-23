@@ -39,6 +39,7 @@ from engine.http_support import (
     _jsonable,
     _strict_json_loads,
     drain_timeout_s,
+    origin_matches_public_url,
 )
 from engine.metrics import DEFAULT_METRICS
 from engine.sweeper import dispatch_sweep, sweep_in_flight
@@ -135,7 +136,14 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # ``same-origin``, not ``no-referrer``: under no-referrer Chromium
+        # sends ``Origin: null`` on same-origin form POST navigations, which
+        # _same_origin_post then rejects as cross-site -- every browser form
+        # (join, login, logout, admin actions) would 403.  same-origin still
+        # sends no Referer to cross-origin targets (e.g. the Guacamole
+        # console link) and attackers' cross-site POSTs keep their own
+        # Origin, which the same-origin check rejects.
+        self.send_header("Referrer-Policy", "same-origin")
         # No inline scripts anywhere (assets are /static/ hashed files,
         # confirms run through one modal): script-src needs no 'unsafe-inline'.
         self.send_header("Content-Security-Policy",
@@ -196,20 +204,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if sfs and sfs not in ("same-origin", "none"):
             return False
-        origin = (self.headers.get("Origin") or "").strip()
-        if origin:
-            # main() refuses to start without this setting, so the request Host
-            # header and bind address can never become an implicit allowlist.
-            configured = _canonical_origin(
-                os.environ.get("HUITZILOPOCHTLI_PUBLIC_URL", ""))
-            # ``Origin: null`` is not a meaningful same-origin value for a
-            # state-changing browser POST.  Treat it as a cross-site request
-            # rather than silently exempting sandboxed/opaque origins.
-            normalized_origin = _canonical_origin(origin)
-            if (normalized_origin is None or configured is None
-                    or normalized_origin != configured):
-                return False
-        return True
+        return origin_matches_public_url(self.headers)
 
     _COMP_TAB_RE = re.compile(r"^(/admin/competitions/[^/?#]+)((?:\?.*)?)$")
 
@@ -223,7 +218,7 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         self.send_response(303)
         self.send_header("Location", location)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Length", "0")
         for k, v in (extra_headers or {}).items():
             self.send_header(k, v)
@@ -831,6 +826,15 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
     def do_POST(self):
         parts = urlsplit(self.path)
         path = parts.path
+        # Every admin POST (form actions and JSON API alike) must be
+        # same-origin: browsers attach cached basic-auth credentials to
+        # cross-site requests, and token/basic auth skip the CSRF token, so
+        # this check is the CSRF defense for those auth paths.  Requests
+        # with no Origin/Sec-Fetch-Site headers (curl, server-to-server)
+        # pass -- browsers always send at least one on POST navigations.
+        if path.startswith("/admin") and not self._same_origin_post():
+            self._send_json(403, {"error": "cross-site request refused"})
+            return
         wanted_tab = (parse_qs(parts.query).get("tab") or [""])[0]
         self._admin_tab = wanted_tab if wanted_tab in web.ADMIN_COMP_TABS else ""
         if path == "/enroll":

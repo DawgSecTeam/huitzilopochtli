@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from engine import claims, competition, web, workshop
 from engine import pools
+from engine.http_support import origin_matches_public_url
 
 
 def _verify_seat_recovery_code(server_secret: bytes, player_id: str,
@@ -212,6 +213,7 @@ class PublicRoutesMixin:
     def _handle_console_open(self, player_id: str, query: str) -> None:
         is_admin = self._admin_actor()[0]
         if (self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+                or not origin_matches_public_url(self.headers)
                 or (self._verified_player_id() != player_id and not is_admin)):
             self._send_html(403, web.error_page(403, "Player session required", "", "/"))
             return
