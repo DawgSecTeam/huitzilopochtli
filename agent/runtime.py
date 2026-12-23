@@ -59,12 +59,40 @@ class _WallClock:
         return time.time()
 
 
+_BOOT_ID_CACHE: str | None = None
+
+
 def _read_boot_id() -> str:
+    """Stable per-boot identifier for the check-in bundle.
+
+    POSIX reads the kernel boot_id.  Windows has no /proc, and the old
+    fallback generated a fresh uuid4 on EVERY call -- so each check-in looked
+    like a new boot to the engine's reboot detection.  On Windows derive the
+    id from GetTickCount64 (ms since boot): stable across check-ins and agent
+    restarts within one boot, different after a reboot.  The value is cached
+    per process either way."""
+    global _BOOT_ID_CACHE
+    if _BOOT_ID_CACHE:
+        return _BOOT_ID_CACHE
+    boot_id = ""
     try:
         with open(_BOOT_ID_PATH, "r", encoding="utf-8") as f:
-            return f.read().strip()
+            boot_id = f.read().strip()
     except OSError:
-        return str(uuid.uuid4())
+        pass
+    if not boot_id and os.name == "nt":
+        try:
+            import ctypes
+            ms = ctypes.windll.kernel32.GetTickCount64()
+            # Boot epoch in whole seconds; rounding absorbs sub-second clock
+            # corrections between calls within one boot.
+            boot_id = f"win-{int(time.time() - ms / 1000.0)}"
+        except Exception:
+            boot_id = ""
+    if not boot_id:
+        boot_id = str(uuid.uuid4())
+    _BOOT_ID_CACHE = boot_id
+    return boot_id
 
 
 def _primary_desktop_dir() -> str | None:
@@ -879,4 +907,15 @@ def _ranked_loop(config, manifest, ctx) -> None:
                 interval = nxt
         if run_finished:
             interval = max(interval, 60)
-        time.sleep(_checkin_sleep_s(interval))
+        # The interval is the engine's collect-to-collect cadence, not a
+        # post-work sleep: collection + check-in + rendering already consumed
+        # part of it (a 25 s collection on top of a 60 s interval made the
+        # effective period ~85-90 s and left little margin before the
+        # engine's stale threshold).  Sleep only what remains.
+        remaining = interval - (time.monotonic() - started)
+        if remaining > 0:
+            time.sleep(_checkin_sleep_s(remaining))
+        else:
+            # Work already exceeded the interval; yield briefly rather than
+            # busy-looping the engine.
+            time.sleep(1.0)

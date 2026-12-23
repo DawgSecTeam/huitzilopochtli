@@ -14,6 +14,25 @@ from engine import scenario as scenario_mod
 from engine.http_support import origin_matches_public_url
 from engine.routes.admin import _safe_back
 from engine.store import Store
+from common.schema import Manifest, Mode
+
+
+def _agent_config(tmp_path, **overrides):
+    """Minimal agent config file (mirrors test_agent_1_0_runtime._config)."""
+    import json as _json
+    from agent.config import load_config
+    data = {
+        "mode": "honor",
+        "manifest_path": str(tmp_path / "manifest.json"),
+        "rubric_path": str(tmp_path / "rubric.json"),
+        "identity_path": None,
+        "report_path": str(tmp_path / "report.html"),
+        "checkin_interval_s": None,
+    }
+    data.update(overrides)
+    path = tmp_path / "config.json"
+    path.write_text(_json.dumps(data))
+    return load_config(str(path))
 
 
 def _handler(headers):
@@ -188,3 +207,102 @@ def test_create_competition_accepts_normal_name(tmp_path, monkeypatch):
         scenario_name="Broadneck Post", scenario_version=1,
         max_players=2, duration_s=3600)
     assert comp.name == "Phase 1 — Finals!"
+
+
+# --- agent: boot_id must be stable across check-ins (was a fresh uuid4 per
+# call on Windows, so every check-in looked like a new boot)
+
+def test_boot_id_is_stable_across_calls(monkeypatch):
+    import agent.runtime as rt
+    monkeypatch.setattr(rt, "_BOOT_ID_CACHE", None)
+    monkeypatch.setattr(rt, "_BOOT_ID_PATH", "/nonexistent/boot_id")
+    first = rt._read_boot_id()
+    second = rt._read_boot_id()
+    assert first == second, "boot_id must not change between check-ins"
+    assert first
+
+
+def test_boot_id_reads_kernel_value_when_present(tmp_path, monkeypatch):
+    import agent.runtime as rt
+    p = tmp_path / "boot_id"
+    p.write_text("kernel-boot-123\n")
+    monkeypatch.setattr(rt, "_BOOT_ID_CACHE", None)
+    monkeypatch.setattr(rt, "_BOOT_ID_PATH", str(p))
+    assert rt._read_boot_id() == "kernel-boot-123"
+    assert rt._read_boot_id() == "kernel-boot-123"
+
+
+# --- agent: the check-in interval is collect-to-collect, so the loop must
+# sleep only what collection+checkin+render did not already consume.
+
+def test_ranked_loop_sleeps_only_the_remaining_interval(tmp_path, monkeypatch):
+    import agent.identity
+    import agent.transport
+    import agent.runtime as rt
+
+    cfg = _agent_config(tmp_path, mode="ranked",
+                  identity_path=str(tmp_path / "identity.json"),
+                  checkin_interval_s=60)
+    manifest = Manifest(
+        schema_version=1, scenario_name="sc", scenario_version=1,
+        mode=Mode.RANKED, engine_url="http://127.0.0.1:9",
+        hosts=["localhost"], checks=[],
+    )
+    identity = agent.identity.Identity(
+        box_id="b", private_key=b"x" * 32, public_key=b"y" * 32, last_seq=0)
+
+    clock = {"t": 1000.0}
+    sleeps = []
+
+    def fake_monotonic():
+        return clock["t"]
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        clock["t"] += s
+
+    # collection consumes 25 s of the 60 s interval
+    def fake_collect(checks, ctx):
+        clock["t"] += 25.0
+        return []
+
+    calls = {"n": 0}
+
+    class _Client:
+        def __init__(self, *a, **kw):
+            pass
+
+        def checkin(self, _bundle):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise SystemExit(0)  # stop the loop after two iterations
+            return SimpleNamespace(
+                run_status="running", score=SimpleNamespace(total=0),
+                server_time=clock["t"], next_checkin_s=None,
+                player_name="p", disqualified=False, rank=None,
+                rank_total=None, run_ends_at=None, directives=[],
+            )
+
+    monkeypatch.setattr(agent.identity, "load_or_create", lambda _p: identity)
+    monkeypatch.setattr(rt, "_ensure_enrolled", lambda *a: False)
+    monkeypatch.setattr(rt.agent.collector, "run_all", fake_collect)
+    monkeypatch.setattr(agent.transport, "TransportClient", _Client)
+    monkeypatch.setattr(rt.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(rt.time, "sleep", fake_sleep)
+    monkeypatch.setattr(rt, "_checkin_sleep_s", lambda interval: float(interval))
+    monkeypatch.setattr(rt, "_write_ranked_placeholder", lambda *a: None)
+    monkeypatch.setattr(rt, "_warn_if_plain_http", lambda *a: None)
+    monkeypatch.setattr(rt, "_cached_ranked_response", lambda *a: None)
+    monkeypatch.setattr(rt, "_mark_enrolled", lambda *a: None)
+    monkeypatch.setattr(rt, "_scrub_enrollment_token", lambda *a: None)
+    monkeypatch.setattr(rt, "_run_directives", lambda *a: None)
+    monkeypatch.setattr(rt, "_sync_desktop_copies", lambda *a: None)
+    monkeypatch.setattr(rt.agent.identity, "save", lambda *a: None)
+
+    with pytest.raises(SystemExit):
+        rt._ranked_loop(cfg, manifest, ctx=None)
+
+    # first iteration: 25 s of work, so the sleep must be ~35 s, not 60 s
+    assert sleeps, "loop never slept"
+    assert sleeps[0] == pytest.approx(35.0, abs=0.5), (
+        f"expected ~35 s remaining sleep, got {sleeps[0]}")
