@@ -256,7 +256,7 @@ class PublicRoutesMixin:
             self._send_html(503, web.error_page(503, "Workshop unavailable", "", back))
             return
         try:
-            result = workshop.open_vm(
+            result = workshop.open_vm_wait(
                 base, target.claim_uid, secret=secret) if target.claim_uid else {}
         except workshop.WorkshopError as exc:
             # Older Workshop releases supplied a short-lived console URL directly.

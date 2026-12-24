@@ -89,6 +89,9 @@ def create_draft(store, body):
     auto_end = body.get("auto_end", False)
     if type(auto_end) is not bool:
         raise ValueError("auto_end must be true or false.")
+    join_instructions = body.get("join_instructions")
+    if join_instructions is not None and not isinstance(join_instructions, str):
+        raise ValueError("join_instructions must be a string.")
     comp = competition.create_competition(
         store, slug=slug,
         name=body.get("name", ""),
@@ -98,7 +101,7 @@ def create_draft(store, body):
         max_players=_strict_int(body, "max_players", 32),
         duration_s=_strict_int(body, "duration_s", 7200),
         theme_json=theme,
-        join_instructions=body.get("join_instructions"),
+        join_instructions=join_instructions,
         auto_end=auto_end,
         max_team_members=_strict_int(body, "max_team_members", 10),
         scenarios=lineup,

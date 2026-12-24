@@ -17,6 +17,12 @@ class WorkshopError(Exception):
     pass
 
 
+class WorkshopTimeout(WorkshopError):
+    """The portal did not answer within the call's deadline. The portal may
+    still finish the requested job server-side, so callers that can re-attach
+    (open_vm_wait) treat this as retryable."""
+
+
 #: The production portal sits behind Cloudflare, whose browser-integrity
 #: check answers urllib's default "Python-urllib/x" User-Agent with HTTP 403
 #: (error 1010). Identify the engine by name on every call.
@@ -162,13 +168,13 @@ def _require_dict(value, operation: str) -> dict:
 def _remaining(deadline: float) -> float:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise WorkshopError("workshop portal request timed out")
+        raise WorkshopTimeout("workshop portal request timed out")
     return remaining
 
 
 def _check_deadline(deadline: float) -> None:
     if time.monotonic() >= deadline:
-        raise WorkshopError("workshop portal request timed out")
+        raise WorkshopTimeout("workshop portal request timed out")
 
 
 def _set_response_timeout(resp, deadline: float) -> None:
@@ -330,7 +336,7 @@ def _call_sync(base_url: str, method: str, path: str, body: Optional[dict] = Non
     except (urllib.error.URLError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
         if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError):
-            raise WorkshopError("workshop portal request timed out") from exc
+            raise WorkshopTimeout("workshop portal request timed out") from exc
         raise WorkshopError(f"workshop portal unreachable: {exc}") from exc
 
 
@@ -408,6 +414,54 @@ def open_vm(base_url: str, uid: str, timeout: float = 45.0,
     result = _call(base_url, "POST", f"/api/open/{quote(uid, safe='')}",
                    timeout=timeout, headers=headers)
     return _require_dict(result, "open")
+
+
+#: Total budget for one console open. The portal answers 503 "still starting"
+#: after its own ~40 s wait, but a first claim on a freshly provisioned
+#: Windows pool -- clone boot plus the in-guest prebind join, which the portal
+#: caps at 90 s -- can outlast a single wait. Repeat POSTs re-attach to the
+#: portal's running open job, so each retry buys another wait on the same job.
+OPEN_TOTAL_WAIT_S = float(os.environ.get("HUITZILOPOCHTLI_OPEN_TOTAL_WAIT_S", "150"))
+#: Per-attempt timeout: the portal's full wait (~40 s) plus minting overhead.
+OPEN_ATTEMPT_TIMEOUT_S = 50.0
+#: Statuses that mean "the open job is still running server-side; retry".
+_OPEN_RETRY_STATUSES = (503, 429)
+
+
+def open_vm_wait(base_url: str, uid: str, secret: Optional[str] = None,
+                 total_timeout: Optional[float] = None) -> dict:
+    """open_vm, retrying while the portal reports the VM still starting.
+
+    A single open_vm call fails when the portal's own wait expires (503),
+    which on a first Windows claim happens while the prebind join is still
+    running -- the player would see "Could not open the VM" even though the
+    claim completes seconds later. Retrying re-attaches to the same portal
+    job, so the player's browser simply waits for the real answer. Any other
+    error (bad credentials, unknown VM, older portal without the job API)
+    propagates immediately.
+    """
+    if total_timeout is None:
+        total_timeout = OPEN_TOTAL_WAIT_S
+    deadline = time.monotonic() + max(0.001, total_timeout)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise WorkshopTimeout("workshop portal request timed out")
+        try:
+            return open_vm(base_url, uid,
+                           timeout=min(OPEN_ATTEMPT_TIMEOUT_S, remaining),
+                           secret=secret)
+        except WorkshopError as exc:
+            retryable = (isinstance(exc, WorkshopTimeout)
+                         or getattr(exc, "status", None) in _OPEN_RETRY_STATUSES)
+            if not retryable:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            # Back off briefly: the portal job keeps running server-side, and
+            # rapid re-POSTs would only trip its per-route rate limit.
+            time.sleep(min(2.0, remaining))
 
 
 def poll_ticket(base_url: str, ticket: str, *, secret: Optional[str] = None,
