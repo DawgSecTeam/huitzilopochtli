@@ -149,7 +149,7 @@ Enrollment and join validate tokens or codes before signature verification, then
 
 - **Oracle (`engine/adversary_oracle.py`)** evaluates authored schedules against the engine receipt clock and records issued events in `adversary_log`. Check-in responses carry the issued directives and the agent records executed event IDs locally to avoid repeating them.
 - **Allowlist (`agent/adversary/`):**
-  - `flush_firewall`: resets firewall rules while ensuring default chain policies remain `ACCEPT` so box-to-engine check-ins are never bricked.
+  - `flush_firewall`: resets firewall rules while ensuring default chain policies remain `ACCEPT` so box-to-engine check-ins are never bricked. On Windows that is `netsh advfirewall reset` immediately followed by `netsh advfirewall set allprofiles state off` — a bare reset also re-enables filtering with the default inbound-block policy, which on the WS2022 templates disables the Remote Desktop rules and locks players out of their console (verified live: new RDP refused, existing sessions killed by network timeout); disabling all profiles right after leaves the effective policy `ACCEPT`, matching the POSIX flush+`ACCEPT` branches.
   - `kill_service`: stops a named non-agent service via the active `PlatformContext` (`systemd`, `openrc`, `windows`).
   - `drop_inert_artifact`: writes bounded inert text under `/tmp/huitz-adv/` or `/var/tmp/huitz-adv/` (rejecting symlinks, traversal, and Windows drive escapes).
   - `wall_message`: broadcasts plain UTF-8 text to logged-in terminals (`wall -n` with `text=True` on POSIX; `msg.exe *` on Windows).

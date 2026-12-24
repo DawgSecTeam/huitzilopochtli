@@ -394,9 +394,22 @@ def test_kill_service_uses_sc_exe_on_windows(monkeypatch):
 
 
 def test_flush_firewall_uses_netsh_on_windows(monkeypatch):
+    """Windows flushes rules via netsh reset, then disables all profiles so
+    the effective policy stays ACCEPT: a bare reset re-enables filtering
+    with the default inbound-block policy, which disabled the RDP rules and
+    locked players out of their console (wave-4 live finding)."""
     calls = []
     monkeypatch.setattr(actions, "_IS_WINDOWS", True)
     monkeypatch.setattr(actions.subprocess, "run",
                         lambda argv, **kw: calls.append(argv))
     actions._flush_firewall({}, None)
-    assert calls == [["netsh", "advfirewall", "reset"]]
+    assert calls == [["netsh", "advfirewall", "reset"],
+                     ["netsh", "advfirewall", "set", "allprofiles", "state", "off"]]
+
+
+def test_flush_firewall_windows_swallows_exceptions(monkeypatch):
+    def boom(argv, **kw):
+        raise OSError("no netsh")
+    monkeypatch.setattr(actions, "_IS_WINDOWS", True)
+    monkeypatch.setattr(actions.subprocess, "run", boom)
+    actions._flush_firewall({}, None)  # must not raise

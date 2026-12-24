@@ -88,10 +88,24 @@ def register(name: str):
 
 @register("flush_firewall")
 def _flush_firewall(params: dict, ctx: "agent.platform.base.PlatformContext") -> None:
-    """Flush local packet filter rules. Tries iptables then nft; no-op if absent."""
+    """Flush local packet filter rules, leaving default policies ACCEPT.
+    Windows: netsh reset then all profiles off. POSIX: iptables then nft;
+    no-op if neither is present."""
     if _IS_WINDOWS:
+        # architecture.md §12: flush rules but never brick connectivity. A
+        # bare `netsh advfirewall reset` restores the default rules AND
+        # re-enables filtering with the default inbound-block policy — on
+        # the WS2022 templates that disables the Remote Desktop rules and
+        # locks players out of their console (verified live: new RDP
+        # connections refused, existing sessions killed by a network
+        # timeout ~30s later). Reset first (rules flushed to defaults),
+        # then disable all profiles so the effective policy is ACCEPT,
+        # matching the iptables/nft branches below.
         try:
             subprocess.run(["netsh", "advfirewall", "reset"], check=False,
+                           capture_output=True, timeout=15)
+            subprocess.run(["netsh", "advfirewall", "set", "allprofiles",
+                            "state", "off"], check=False,
                            capture_output=True, timeout=15)
         except Exception:
             pass
