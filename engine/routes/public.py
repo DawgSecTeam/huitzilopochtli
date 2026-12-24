@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from engine import claims, competition, web, workshop
 from engine import pools
 from engine.http_support import origin_matches_public_url
+from engine.store_records import normalize_name
 
 
 def _verify_seat_recovery_code(server_secret: bytes, player_id: str,
@@ -155,7 +156,8 @@ class PublicRoutesMixin:
             **self._team_context(comp, player)))
 
     def _handle_public_me(self) -> None:
-        pid = self._verified_player_id()
+        session = self._player_session()
+        pid = session[0] if session else None
         player = self.store.get_player(pid) if pid else None
         if player is None:
             self._send_json(404, {"error": "no player session"})
@@ -174,6 +176,11 @@ class PublicRoutesMixin:
                 "status": player.status, "box_id": player.box_id,
                 "started_at": player.started_at, "ends_at": player.ends_at,
                 "claim_url": _public_console_link(player, player.player_id),
+                # Teammate sessions share the captain's seat: surface which
+                # handle the session holds so a member can tell who they are
+                # (wave-2 finding W2L-3). Captain sessions have no handle.
+                "handle": self._session_member_handle(player.player_id, session),
+                "captain": not session or session[1] is None,
             },
             "competition": competition.public_competition_payload(self.store, comp)
             if comp else None,
@@ -484,6 +491,19 @@ class PublicRoutesMixin:
             return
         self._redirect(f"/c/{comp.slug}/me", extra_headers={"Set-Cookie": cookie})
 
+    def _session_member_handle(self, player_id: str, session) -> str:
+        """Display handle for a teammate session ('' for captain sessions).
+
+        Sessions store the normalized handle; map it back to the roster's
+        display form so teammates can tell which handle they hold.
+        """
+        if not session or not session[1]:
+            return ""
+        for handle, _added in self.store.list_team_members(player_id):
+            if normalize_name(handle) == session[1]:
+                return handle
+        return session[1]
+
     def _team_context(self, comp, player) -> dict:
         if not player.team_token_plain and competition.is_active_player(player, comp):
             with self.store.atomic():
@@ -494,13 +514,16 @@ class PublicRoutesMixin:
         url = (f"{self._public_base()}/c/{comp.slug}/team/"
                f"{player.team_token_plain}") if player.team_token_plain else ""
         session = self._player_session()
+        is_captain = bool(session) and session[0] == player.player_id and session[1] is None
         recovery_code = ""
         if (session == (player.player_id, None)
                 and os.environ.get("HUITZILOPOCHTLI_DISABLE_NAME_RECOVERY") != "1"):
             recovery_code = claims.seat_recovery_code(
                 self.server_secret, player.player_id, now=time.time())
         return {"team_members": self.store.list_team_members(player.player_id),
-                "team_url": url, "recovery_code": recovery_code}
+                "team_url": url, "recovery_code": recovery_code,
+                "is_captain": is_captain,
+                "member_handle": self._session_member_handle(player.player_id, session)}
 
     def _resolve_team_token(self, slug: str, token: str):
         comp = self.store.get_competition_by_slug(slug)

@@ -193,7 +193,9 @@ def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
                           team_members=None,
                           team_url: str = "",
                           boxes=None, recovery_code: str = "",
-                          scoring: Optional[list] = None) -> str:
+                          scoring: Optional[list] = None,
+                          is_captain: bool = True,
+                          member_handle: str = "") -> str:
     row = board_row or {}
     rows = board_rows or []
     services = (services if services is not None
@@ -221,7 +223,7 @@ def home_competition_page(comp: CompetitionRecord, player: PlayerRecord,
     team_block = ""
     if player.team_token_plain:
         team_block = (f'<details class="fold"><summary>Team</summary>'
-                      f'{_team_inner(comp, player, csrf, team_members or [], team_url, recovery_code)}</details>')
+                      f'{_team_inner(comp, player, csrf, team_members or [], team_url, recovery_code, is_captain=is_captain, member_handle=member_handle)}</details>')
     facts = (f'''<dl class="kv flat tight">
 <dt>Scenario</dt><dd>{esc(comp.scenario_name)}</dd>
 <dt>Players</dt><dd>{_players_joined(joined, comp.max_players)}</dd>

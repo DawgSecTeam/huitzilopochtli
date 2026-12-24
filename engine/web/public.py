@@ -307,25 +307,47 @@ existing competition seat.</p>
 
 
 def _team_inner(comp: CompetitionRecord, player: PlayerRecord, csrf: str,
-                members: list, team_url: str, recovery_code: str = "") -> str:
+                members: list, team_url: str, recovery_code: str = "",
+                is_captain: bool = True, member_handle: str = "") -> str:
     if not player.team_token_plain:
         return ""
     url = team_url or f"/c/{esc(comp.slug)}/team/{esc(player.team_token_plain)}"
-    rows = "".join(
-        f'<li><span>{esc(handle)}</span>'
-        f'<form method="post" action="/c/{esc(comp.slug)}/team" class="inline"'
-        f' data-confirm="Remove {esc(handle)} and replace the team invite link?">'
-        f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
-        f'<input type="hidden" name="action" value="remove">'
-        f'<input type="hidden" name="handle" value="{esc(handle)}">'
-        f'<button class="btn ghost sm" type="submit">Remove</button></form></li>'
-        for handle, _added in members)
+    if is_captain:
+        rows = "".join(
+            f'<li><span>{esc(handle)}</span>'
+            f'<form method="post" action="/c/{esc(comp.slug)}/team" class="inline"'
+            f' data-confirm="Remove {esc(handle)} and replace the team invite link?">'
+            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+            f'<input type="hidden" name="action" value="remove">'
+            f'<input type="hidden" name="handle" value="{esc(handle)}">'
+            f'<button class="btn ghost sm" type="submit">Remove</button></form></li>'
+            for handle, _added in members)
+    else:
+        # Teammate session: read-only roster. The server already refuses
+        # captain actions for member sessions (403); the page must not offer
+        # them either (wave-2 finding W2L-3).
+        def _row(handle: str, _added) -> str:
+            you = ' <span class="muted small">(you)</span>' if (
+                member_handle and handle == member_handle) else ""
+            return f'<li><span>{esc(handle)}{you}</span></li>'
+        rows = "".join(_row(handle, added) for handle, added in members)
     rows = (f'<li><span>{esc(player.display_name)} <span class="muted small">'
             f'(captain)</span></span></li>') + rows
     cap = max(1, comp.max_team_members)
     count = len(members) + 1
-    recovery = (f'<p>Seat recovery code <code>{esc(recovery_code)}</code> '
-                f'{_copy_btn(recovery_code, "Copy recovery code")}</p>' if recovery_code else "")
+    recovery = ""
+    if is_captain and recovery_code:
+        recovery = (f'<p>Seat recovery code <code>{esc(recovery_code)}</code> '
+                    f'{_copy_btn(recovery_code, "Copy recovery code")}</p>')
+    if not is_captain:
+        you = (f'You are joined as <b>{esc(member_handle)}</b>. ' if member_handle else
+               'You are joined as a teammate. ')
+        return f"""<p class="small">{you}Only the captain can manage the
+roster and the invite link; the server refuses those actions for teammate
+sessions.</p>
+<p><code>{esc(url)}</code> {_copy_btn(url, "Copy link")}</p>
+<h3>Team <span class="muted small">{count}/{cap}</span></h3>
+<ul>{rows or '<li class="muted small">No teammates listed yet.</li>'}</ul>"""
     return f"""{recovery}<p class="small">Teammates who open this link pick a name and
 join this roster and share the seat’s boxes and clock. Rotating replaces the link
 and signs teammates out.</p>
