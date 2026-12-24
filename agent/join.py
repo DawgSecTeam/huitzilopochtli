@@ -21,12 +21,17 @@ from common.crypto import signing
 from common.version import AGENT_VERSION
 
 #: A short, best-effort wait for the first engine-confirmed check-in after the
-#: task starts. It has to stay small: the portal runs `huitz join` through the
-#: guest agent with a 90 s budget (workshop server.py:run_prebind_join), and
-#: overrunning it reports a failed join for a box that actually bound -- the
-#: player then retries with a spent code. Recovery from a genuinely wedged loop
-#: is the agent's own first-check-in deadline (agent/runtime.py), which exits so
-#: the task's 5-minute trigger starts a clean one.
+#: task starts. It stays small relative to the portal's guest-exec budget
+#: (wvd server.py PREBIND_JOIN_TIMEOUT_S = 240 s in run_prebind_join): the
+#: wait is only a courtesy notice, and a slow first collection must not turn
+#: a good join into a reported failure. Even if the portal's window does
+#: expire, recovery is safe now: the engine answers a re-join from an already
+#: bound identity with the original success payload
+#: (engine/competition.py handle_join), and console-open opens a bound box
+#: even when the portal reports joined:False (engine/routes/public.py).
+#: Recovery from a genuinely wedged loop is the agent's own first-check-in
+#: deadline (agent/runtime.py), which exits so the task's 5-minute trigger
+#: starts a clean one.
 _FIRST_CHECKIN_WAIT_S = 25.0
 
 class JoinError(Exception):
@@ -128,8 +133,10 @@ def _start_agent_windows(config=None) -> None:
     mode is a long-lived loop), so exit codes alone cannot tell a start from
     a no-op. End any stale instance first, then start and wait briefly for a
     real check-in. Nothing here may be slow: this runs inside the portal's
-    90 s guest-exec budget, and a join that reports failure for a box that
-    actually bound sends the player to retry with a spent code.
+    guest-exec budget (wvd server.py PREBIND_JOIN_TIMEOUT_S = 240 s), and a
+    join that reports failure for a box that actually bound used to send the
+    player to retry with a spent code -- the engine now answers such
+    re-joins idempotently, but this sequence still has to fit the window.
     """
     stale = _schtasks("/End", "/TN", "HuitzilopochtliAgent")
     if isinstance(stale, Exception):

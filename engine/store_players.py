@@ -1,4 +1,5 @@
 """Players, run slots, and team roster repository mixin."""
+import base64
 import sqlite3
 import time
 import uuid
@@ -239,6 +240,53 @@ class PlayersMixin:
                     "LIMIT 1", (box_id,),
                 ).fetchone()
         return None if row is None else self._player_from_row(row)
+
+    def get_bound_box_player(self, box_id: str, public_key: bytes,
+                             scenario_name: str, scenario_version: int):
+        """Resolve an idempotent re-join: the (player, competition) this box
+        identity is currently bound to, or None.
+
+        Used when a join request presents a spent/unknown code: the portal
+        re-runs the join command after its guest-exec window expires and the
+        agent retries with the same identity, whose code cleared at first
+        bind. The boxes row keeps the public key and scenario presented at
+        first bind, and player_boxes marks the binding live (unbound_at NULL)
+        until a release or removal, so a matching row means this exact
+        identity already joined. The caller must still verify the request
+        signature against the presented key -- this lookup only establishes
+        that the identity claims an existing binding, never that the caller
+        holds its private key. Enrollment-only boxes (no player_boxes row),
+        released/removed bindings, key mismatches, and scenario mismatches
+        all return None so the caller fails closed with the usual 403.
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT b.public_key, b.scenario_name, b.scenario_version, "
+                "pb.player_id FROM player_boxes pb "
+                "JOIN boxes b ON b.box_id = pb.box_id "
+                "WHERE pb.box_id = ? AND pb.unbound_at IS NULL "
+                "AND b.player_id = pb.player_id",
+                (box_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            bound_key = base64.b64decode(row["public_key"], validate=True)
+        except Exception:
+            return None
+        if bound_key != public_key:
+            return None
+        if row["scenario_name"] != scenario_name:
+            return None
+        if row["scenario_version"] != scenario_version:
+            return None
+        player = self.get_player(row["player_id"])
+        if player is None:
+            return None
+        comp = self.get_competition(player.competition_id)
+        if comp is None:
+            return None
+        return player, comp
 
     def get_player_by_join_hash(self, code_hash: str) -> Optional[PlayerRecord]:
         with self._lock:

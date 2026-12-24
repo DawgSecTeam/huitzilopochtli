@@ -45,11 +45,13 @@ def test_windows_join_does_not_restart_a_task_that_checked_in(monkeypatch):
 
 def test_windows_join_notes_a_slow_first_collection_without_restarting(
         monkeypatch, capsys):
-    """The join runs inside the portal's 90 s guest-exec budget, so a slow
-    first collection is noted -- never waited out and never reported as a
-    failed join: the binding is recorded and the code is spent, so a failure
-    here would send the player to retry with a burnt code. Recovery from a
-    wedged loop is the agent's own first-check-in deadline."""
+    """The join runs inside the portal's guest-exec budget (wvd server.py
+    PREBIND_JOIN_TIMEOUT_S = 240 s), so a slow first collection is noted --
+    never waited out and never reported as a failed join: the binding is
+    recorded and the code is spent, so a failure here would send the player
+    to retry with a burnt code (the engine now answers such re-joins
+    idempotently, but the wait still stays small). Recovery from a wedged
+    loop is the agent's own first-check-in deadline."""
     calls = _windows_start(monkeypatch, config=types.SimpleNamespace(),
                            wait=lambda _config, _timeout: False)
     assert calls == [
@@ -62,8 +64,8 @@ def test_windows_join_notes_a_slow_first_collection_without_restarting(
 
 
 def test_windows_join_wait_stays_inside_the_portal_exec_budget():
-    """A generous wait would overrun the portal's 90 s join and turn a good
-    join into a reported failure."""
+    """A generous wait would overrun the portal's join window (wvd server.py
+    PREBIND_JOIN_TIMEOUT_S) and turn a good join into a reported failure."""
     assert join_mod._FIRST_CHECKIN_WAIT_S <= 30
 
 

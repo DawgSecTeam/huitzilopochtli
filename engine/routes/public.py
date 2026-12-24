@@ -292,6 +292,23 @@ class PublicRoutesMixin:
         if result.get("joined") is False:
             detail = str(result.get("detail") or
                          "the automatic join did not complete").strip()[:500]
+            # The portal's joined flag only describes its own guest-exec
+            # window: the box's join POST can succeed engine-side while the
+            # portal is still waiting (agent task startup outlasts the
+            # window), and the portal then reports failure for a box that is
+            # already bound. A bound box has joined by definition -- the flag
+            # is an observation, not the binding -- so open the console and
+            # leave a warning audit instead of failing the open with a 502.
+            if current.box_id and current.box_released_at is None:
+                self.store.add_audit(
+                    "player", "prebind_join_unconfirmed", comp.id, player_id,
+                    details_json=json.dumps(
+                        {"ok": False, "detail": detail, "bound": True,
+                         "box_id": current.box_id}),
+                    remote_addr=(self.client_address[0]
+                                 if self.client_address else None))
+                self._redirect(url)
+                return
             self.store.add_audit(
                 "player", "prebind_join_failed", comp.id, player_id,
                 details_json=json.dumps({"ok": False, "detail": detail}),

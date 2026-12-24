@@ -746,7 +746,33 @@ def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
     # signature verification so invalid/expired codes cannot exhaust VerifyGate.
     pre_player = store.get_player_by_join_hash(code_hash)
     if pre_player is None:
-        return 403, {"error": "invalid join code"}
+        # Idempotent re-join: the portal re-runs the join command when its
+        # guest-exec window expires, and the agent retries with the same
+        # identity and the now-spent code (the code clears at first bind).
+        # A box that already bound proves it is the same box by signing this
+        # request with the bound public key, so it receives the original
+        # success payload instead of a 403. Any identity that is not currently
+        # bound falls through to the same 403 as before -- code verification
+        # for new binds is unchanged, and the signature check below keeps the
+        # answer indistinguishable from an unknown code for guessers.
+        replay = store.get_bound_box_player(
+            body["box_id"], public_key,
+            body["scenario_name"], body["scenario_version"])
+        if replay is None:
+            return 403, {"error": "invalid join code"}
+        player, comp = replay
+        canonical_bytes = canon.canonicalize(body)
+        verified = verify_gate.verify(public_key, canonical_bytes, sig)
+        if verified is None:
+            return 503, {"error": "engine busy verifying signatures; retry"}
+        if not verified:
+            return 403, {"error": "invalid join code"}
+        store.add_audit(
+            "system", "join", comp.id, player.player_id,
+            details_json='{"box_id": %s, "rejoin": true}'
+                         % json.dumps(body["box_id"]),
+            remote_addr=remote_addr)
+        return 200, _join_success_payload(comp, player, next_checkin_s)
     pre_comp = store.get_competition(pre_player.competition_id)
     if pre_comp is None:
         return 403, {"error": "invalid join code"}
@@ -794,7 +820,13 @@ def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
     store.add_audit("system", "join", comp.id, player.player_id,
                     details_json='{"box_id": %s}' % json.dumps(body["box_id"]),
                     remote_addr=remote_addr)
-    return 200, {
+    return 200, _join_success_payload(comp, player, next_checkin_s)
+
+
+def _join_success_payload(comp, player, next_checkin_s: int) -> dict:
+    """The payload a bound box needs to start its ranked loop. Shared by the
+    first bind and the idempotent re-join so a retry sees the same answer."""
+    return {
         "ok": True,
         "player_id": player.player_id,
         "player_name": player.display_name,

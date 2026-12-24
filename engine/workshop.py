@@ -418,10 +418,15 @@ def open_vm(base_url: str, uid: str, timeout: float = 45.0,
 
 #: Total budget for one console open. The portal answers 503 "still starting"
 #: after its own ~40 s wait, but a first claim on a freshly provisioned
-#: Windows pool -- clone boot plus the in-guest prebind join, which the portal
-#: caps at 90 s -- can outlast a single wait. Repeat POSTs re-attach to the
-#: portal's running open job, so each retry buys another wait on the same job.
-OPEN_TOTAL_WAIT_S = float(os.environ.get("HUITZILOPOCHTLI_OPEN_TOTAL_WAIT_S", "150"))
+#: Windows pool -- clone boot plus the in-guest prebind join -- can outlast a
+#: single wait. Repeat POSTs re-attach to the portal's running open job, so
+#: each retry buys another wait on the same job. The budget must cover the
+#: portal's worst-case open job with headroom: the qga boot wait
+#: (guest.py wait_ready, 120 s) + the prebind join window (wvd server.py
+#: PREBIND_JOIN_TIMEOUT_S = 240 s, itself sized to the agent join's worst
+#: case in agent/join.py) + a 30 s mint margin = 390 s, plus 30 s of
+#: headroom. Bounded on purpose: this wait holds an engine request thread.
+OPEN_TOTAL_WAIT_S = float(os.environ.get("HUITZILOPOCHTLI_OPEN_TOTAL_WAIT_S", "420"))
 #: Per-attempt timeout: the portal's full wait (~40 s) plus minting overhead.
 OPEN_ATTEMPT_TIMEOUT_S = 50.0
 #: Statuses that mean "the open job is still running server-side; retry".
