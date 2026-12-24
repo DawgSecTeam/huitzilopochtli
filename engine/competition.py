@@ -766,7 +766,13 @@ def handle_join(store: Store, body: dict, sig: bytes, server_secret: bytes,
     if verified is None:
         return 503, {"error": "engine busy verifying signatures; retry"}
     if not verified:
-        return 403, {"error": "bad signature"}
+        # Same status and message as an unknown code: at join time the code is
+        # the only credential, so a distinct "bad signature" answer would tell
+        # a guesser which codes are live. A legitimate box always signs with
+        # the key it is enrolling, so this only affects attackers and broken
+        # boxes. (Checkin/enroll keep their own "bad signature" error: there
+        # the box identity is already established and nothing is revealed.)
+        return 403, {"error": "invalid join code"}
     status, player, comp = store.bind_player_box_atomic(
         code_hash, body["box_id"], body["public_key"], body["scenario_name"],
         body["scenario_version"], now=clock_override,

@@ -153,3 +153,161 @@ def test_console_open_uses_the_waiting_variant():
     src = inspect.getsource(public.PublicRoutesMixin._handle_console_open)
     assert "open_vm_wait" in src
     assert "workshop.open_vm(" not in src
+
+
+# --- Wave-2 security findings: join-code oracle, failed-guess auditing and
+# rate limiting, admin Basic-auth brute force, scenario-upload audit gap.
+
+
+def _scenario_store(tmp_path):
+    """Store with one live competition (mirrors tests/unit/test_competition.py)."""
+    from common.schema import SCHEMA_VERSION
+    from engine import competition, scenario as scenario_mod
+    from engine.store import Store
+
+    rubric = {
+        "schema_version": SCHEMA_VERSION,
+        "scenario_name": "TestComp",
+        "scenario_version": 1,
+        "entries": [
+            {"check_id": "banner", "category": "vuln",
+             "matcher": {"tag": "equals", "value": "ok"}, "points": 10,
+             "sla": None},
+        ],
+    }
+    store = Store(str(tmp_path / "engine.db"))
+    scenario_mod.save_scenario_record(store, rubric, {}, [])
+    comp = competition.create_competition(
+        store, slug="test-comp", name="Test Comp",
+        scenario_name="TestComp", scenario_version=1,
+        max_players=2, duration_s=3600, workshop_pool_code=None)
+    store.start_competition(comp.id)
+    return store, store.get_competition(comp.id)
+
+
+def _join_body(code, pub, box_id="box-x"):
+    import base64
+    from common.version import AGENT_VERSION
+    return {
+        "join_code": code, "box_id": box_id,
+        "public_key": base64.b64encode(pub).decode("ascii"),
+        "agent_version": AGENT_VERSION, "scenario_name": "TestComp",
+        "scenario_version": 1,
+    }
+
+
+def test_join_bad_signature_is_indistinguishable_from_unknown_code(tmp_path):
+    from common import canon
+    from common.crypto import signing
+    from engine import competition
+
+    store, comp = _scenario_store(tmp_path)
+    secret = b"s"
+    _player, code, err = competition.create_player_with_code(store, comp, "Ada", secret)
+    assert err is None
+    priv, pub = signing.keypair()
+
+    # Unknown code, correctly self-signed.
+    body = _join_body("WRONG123", pub)
+    sig = signing.sign(priv, canon.canonicalize(body))
+    status_unknown, payload_unknown = competition.handle_join(store, body, sig, secret)
+
+    # Live code, garbage signature.
+    body = _join_body(code, pub)
+    status_bad_sig, payload_bad_sig = competition.handle_join(
+        store, body, b"\x00" * 64, secret)
+
+    # A guesser must not be able to tell live codes from dead ones.
+    assert status_unknown == status_bad_sig == 403
+    assert payload_unknown == payload_bad_sig == {"error": "invalid join code"}
+
+
+def _fake_admin_handler(store, monkeypatch, password="pw"):
+    import base64
+    from engine.http_support import _RateLimiter
+    from engine.server import Handler
+
+    monkeypatch.setenv("HUITZILOPOCHTLI_ADMIN_USER", "admin")
+    monkeypatch.setenv("HUITZILOPOCHTLI_ADMIN_PASSWORD", password)
+    monkeypatch.delenv("HUITZILOPOCHTLI_TRUST_PROXY", raising=False)
+    h = Handler.__new__(Handler)
+    h.store = store
+    h.admin_token = ""
+    h.headers = {}
+    h.client_address = ("203.0.113.9", 12345)
+    h.rate_limiter = None
+    h.auth_fail_limiter = _RateLimiter(6, 5)
+    h.join_fail_limiter = None
+    sent = []
+    h._send_json = lambda status, payload: sent.append((status, payload))
+    return h, sent
+
+
+def _basic(user, password):
+    import base64
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+def test_admin_basic_gate_audits_then_429s(tmp_path, monkeypatch):
+    from engine.store import Store
+    store = Store(str(tmp_path / "engine.db"))
+    h, sent = _fake_admin_handler(store, monkeypatch)
+    h.headers = {"Authorization": _basic("admin", "wrong")}
+
+    for _ in range(5):
+        assert h._admin_basic_auth_gate() is False  # falls through to normal 403
+    rows = [r for r in store.list_audit(limit=50)
+            if r.action == "admin_basic_auth_failed"]
+    assert len(rows) == 5
+    assert rows[0].remote_addr == "203.0.113.9"
+
+    # Bucket empty: the next failure is answered 429 right here.
+    assert h._admin_basic_auth_gate() is True
+    assert sent and sent[-1][0] == 429
+    # No further audit rows once the bucket is empty (no log flooding).
+    rows = [r for r in store.list_audit(limit=50)
+            if r.action == "admin_basic_auth_failed"]
+    assert len(rows) == 5
+
+
+def test_admin_basic_gate_honors_valid_credentials_and_sessions(tmp_path, monkeypatch):
+    from engine import auth
+    from engine.store import Store
+    store = Store(str(tmp_path / "engine.db"))
+    h, sent = _fake_admin_handler(store, monkeypatch)
+
+    h.headers = {"Authorization": _basic("admin", "pw")}
+    assert h._admin_basic_auth_gate() is False
+    assert sent == []
+
+    # A valid session cookie wins over stale cached Basic credentials, so a
+    # signed-in admin is never locked out by them.
+    token, _csrf = auth.new_session(store, "admin")
+    h.headers = {"Cookie": f"{auth.COOKIE_NAME}={token}",
+                 "Authorization": _basic("admin", "wrong")}
+    for _ in range(8):
+        assert h._admin_basic_auth_gate() is False
+    assert sent == []
+    rows = [r for r in store.list_audit(limit=50)
+            if r.action == "admin_basic_auth_failed"]
+    assert rows == []
+
+
+def test_join_failures_are_audited_and_rate_limited_wiring():
+    from engine.routes import api
+    src = inspect.getsource(api.ApiRoutesMixin._handle_join)
+    assert "join_fail_limiter" in src
+    assert "join_rejected" in src
+    assert "429" in src
+
+
+def test_scenario_upload_is_audited_wiring():
+    from engine.routes import api
+    src = inspect.getsource(api.ApiRoutesMixin._handle_admin_upload_scenario)
+    assert "scenario_upload" in src
+
+
+def test_admin_basic_gate_wired_into_get_and_post():
+    from engine import server as srv
+    assert "_admin_basic_auth_gate" in inspect.getsource(srv.Handler.do_GET)
+    assert "_admin_basic_auth_gate" in inspect.getsource(srv.Handler.do_POST)

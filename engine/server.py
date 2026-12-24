@@ -81,6 +81,8 @@ class EngineContext:
     admin_token: str = ""
     next_checkin_s: int = 60
     rate_limiter: Optional["_RateLimiter"] = None
+    auth_fail_limiter: Optional["_RateLimiter"] = None
+    join_fail_limiter: Optional["_RateLimiter"] = None
     flash_store: Optional["_Flash"] = None
     claims_runtime: ClaimsRuntime = dataclasses.field(default_factory=lambda: DEFAULT_RUNTIME)
     event_bus: EventBus = dataclasses.field(default_factory=EventBus)
@@ -93,6 +95,8 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
     admin_token: str = ""
     next_checkin_s: int = 60
     rate_limiter: "_RateLimiter" = None
+    auth_fail_limiter: "_RateLimiter" = None
+    join_fail_limiter: "_RateLimiter" = None
     flash_store: "_Flash" = None
     event_bus: Optional[EventBus] = None
 
@@ -107,6 +111,8 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             self.admin_token = ctx.admin_token
             self.next_checkin_s = ctx.next_checkin_s
             self.rate_limiter = ctx.rate_limiter
+            self.auth_fail_limiter = ctx.auth_fail_limiter
+            self.join_fail_limiter = ctx.join_fail_limiter
             self.flash_store = ctx.flash_store
             self.claims_runtime = ctx.claims_runtime
             self.event_bus = ctx.event_bus
@@ -314,6 +320,46 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
             return True, basic[0], None, True
         return False, None, None, False
 
+    def _admin_basic_auth_gate(self) -> bool:
+        """Rate-limit and audit failed HTTP Basic admin auth.
+
+        The login form is rate-limited and audited, but browsers also attach
+        cached Basic credentials to every request, and that header path had no
+        failure handling at all: unlimited password guessing with no audit
+        rows. Token and session auth are honored first (same order as
+        _admin_actor) so a valid cookie is never locked out by stale cached
+        Basic credentials. Returns True when the request was answered here
+        (429); otherwise the request falls through to the normal auth flow.
+        """
+        if self.admin_token:
+            token = self.headers.get("X-HUITZILOPOCHTLI-Admin-Token")
+            if token is not None and hmac.compare_digest(
+                    self.admin_token.encode("utf-8"),
+                    token.encode("latin-1", "replace")):
+                return False
+        if auth.session_from_cookie(
+                self.store, self.headers.get("Cookie", "")) is not None:
+            return False
+        basic = auth.parse_basic(self.headers.get("Authorization", ""))
+        if basic is None or auth.check_credentials(*basic):
+            return False
+        limiter = getattr(self, "auth_fail_limiter", None)
+        allowed = (limiter.allow(self._client_ip(), "admin-basic-fail")
+                   if limiter is not None else True)
+        if allowed:
+            # Audit while the bucket has room; past it the 429 (and the rate
+            # metric) is the signal, and the audit log would otherwise flood.
+            self.store.add_audit(
+                "admin", "admin_basic_auth_failed", None, None,
+                details_json=json.dumps({"username": basic[0][:60]}),
+                remote_addr=(self.client_address[0]
+                             if self.client_address else None))
+            return False
+        DEFAULT_METRICS.record_rate_limited()
+        self._send_json(429, {"error": "too many failed admin sign-in attempts; "
+                                       "retry later"})
+        return True
+
     def _admin_page_session(self):
         ok, actor, session, _via = self._admin_actor()
         if not ok:
@@ -420,6 +466,8 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
     def do_GET(self):
         parts = urlsplit(self.path)
         path = parts.path
+        if path.startswith("/admin") and self._admin_basic_auth_gate():
+            return
         if path.startswith("/static/"):
             asset = web.static_asset(path)
             if asset is None:
@@ -835,6 +883,8 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
         if path.startswith("/admin") and not self._same_origin_post():
             self._send_json(403, {"error": "cross-site request refused"})
             return
+        if path.startswith("/admin") and self._admin_basic_auth_gate():
+            return
         wanted_tab = (parse_qs(parts.query).get("tab") or [""])[0]
         self._admin_tab = wanted_tab if wanted_tab in web.ADMIN_COMP_TABS else ""
         if path == "/enroll":
@@ -1195,6 +1245,20 @@ def main() -> None:
     except ValueError:
         rate, burst = 600, 100
     Handler.rate_limiter = _RateLimiter(rate, max(1, burst))
+    # Dedicated, much tighter buckets for credential-guessing failures. The
+    # global bucket is sized for check-in floods (600/min), which would give a
+    # password or join-code guesser ten attempts per second; these are sized
+    # for human typo rates instead.
+    try:
+        auth_fail_rate = int(os.environ.get("HUITZILOPOCHTLI_ADMIN_AUTH_FAIL_PER_MIN", "6"))
+        auth_fail_burst = int(os.environ.get("HUITZILOPOCHTLI_ADMIN_AUTH_FAIL_BURST", "5"))
+        join_fail_rate = int(os.environ.get("HUITZILOPOCHTLI_JOIN_FAIL_PER_MIN", "12"))
+        join_fail_burst = int(os.environ.get("HUITZILOPOCHTLI_JOIN_FAIL_BURST", "10"))
+    except ValueError:
+        auth_fail_rate, auth_fail_burst = 6, 5
+        join_fail_rate, join_fail_burst = 12, 10
+    Handler.auth_fail_limiter = _RateLimiter(auth_fail_rate, max(1, auth_fail_burst))
+    Handler.join_fail_limiter = _RateLimiter(join_fail_rate, max(1, join_fail_burst))
     if not Handler.admin_token:
         print("WARNING: HUITZILOPOCHTLI_ADMIN_TOKEN not set; /admin/* endpoints disabled (503)")
 
@@ -1298,6 +1362,8 @@ def main() -> None:
             admin_token=Handler.admin_token,
             next_checkin_s=Handler.next_checkin_s,
             rate_limiter=Handler.rate_limiter,
+            auth_fail_limiter=Handler.auth_fail_limiter,
+            join_fail_limiter=Handler.join_fail_limiter,
             flash_store=Handler.flash_store,
             claims_runtime=DEFAULT_RUNTIME,
         )

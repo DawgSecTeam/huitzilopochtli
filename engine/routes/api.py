@@ -80,6 +80,12 @@ class ApiRoutesMixin:
             print("ERROR: could not persist scenario record", file=sys.stderr)
             self._send_json(500, {"error": "could not persist scenario record"})
             return
+        self.store.add_audit(
+            "admin", "scenario_upload", None, None,
+            details_json=json.dumps({"scenario_name": scenario_name,
+                                      "scenario_version": scenario_version}),
+            remote_addr=(self.client_address[0]
+                         if self.client_address else None))
         self._send_json(200, {"ok": True, "scenario_name": scenario_name,
                               "scenario_version": scenario_version})
 
@@ -124,6 +130,26 @@ class ApiRoutesMixin:
             print(f"join rejected ({status}): box={body.get('box_id')!r} "
                   f"scenario={body.get('scenario_name')!r} "
                   f"error={payload.get('error')!r}", flush=True)
+            # Failed join attempts are credential guessing (the join code is
+            # the only secret at join time): audit them, and answer 429 once a
+            # source exhausts its small failure budget. Successful joins never
+            # touch this bucket, so legitimate prebind flows are unaffected.
+            limiter = getattr(self, "join_fail_limiter", None)
+            allowed = (limiter.allow(self._client_ip(), "join-fail")
+                       if limiter is not None else True)
+            if not allowed:
+                DEFAULT_METRICS.record_rate_limited()
+                self._send_json(429, {"error": "too many failed join attempts; "
+                                               "retry later"})
+                return
+            self.store.add_audit(
+                "system", "join_rejected", None, None,
+                details_json=json.dumps({
+                    "box_id": str(body.get("box_id"))[:128],
+                    "status": status,
+                    "error": str(payload.get("error"))[:120]}),
+                remote_addr=(self.client_address[0]
+                             if self.client_address else None))
         self._send_json(status, payload)
 
     def _handle_enroll(self):
