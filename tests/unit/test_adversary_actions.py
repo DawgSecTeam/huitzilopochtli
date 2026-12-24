@@ -404,6 +404,27 @@ def test_flush_firewall_uses_netsh_on_windows(monkeypatch):
                         lambda argv, **kw: calls.append(argv))
     actions._flush_firewall({}, None)
     assert calls == [["netsh", "advfirewall", "reset"],
+                     ["netsh", "advfirewall", "set", "allprofiles", "state", "off"],
+                     ["netsh", "advfirewall", "set", "allprofiles", "state", "off"]]
+
+
+def test_flush_firewall_windows_disable_runs_even_when_reset_fails(monkeypatch):
+    """A timed-out reset must never skip the compensating disable (wave-4
+    live finding: one shared try block left the box bricked)."""
+    import subprocess
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        if argv == ["netsh", "advfirewall", "reset"]:
+            raise subprocess.TimeoutExpired(argv, 300)
+        return None
+
+    monkeypatch.setattr(actions, "_IS_WINDOWS", True)
+    monkeypatch.setattr(actions.subprocess, "run", fake_run)
+    actions._flush_firewall({}, None)
+    assert calls == [["netsh", "advfirewall", "reset"],
+                     ["netsh", "advfirewall", "set", "allprofiles", "state", "off"],
                      ["netsh", "advfirewall", "set", "allprofiles", "state", "off"]]
 
 

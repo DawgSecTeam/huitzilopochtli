@@ -101,14 +101,21 @@ def _flush_firewall(params: dict, ctx: "agent.platform.base.PlatformContext") ->
         # timeout ~30s later). Reset first (rules flushed to defaults),
         # then disable all profiles so the effective policy is ACCEPT,
         # matching the iptables/nft branches below.
-        try:
-            subprocess.run(["netsh", "advfirewall", "reset"], check=False,
-                           capture_output=True, timeout=15)
-            subprocess.run(["netsh", "advfirewall", "set", "allprofiles",
-                            "state", "off"], check=False,
-                           capture_output=True, timeout=15)
-        except Exception:
-            pass
+        # Wave-4 live hardening (flushfw-verify): netsh firewall operations
+        # can take minutes on a domain-joined box with a cold policy store,
+        # and a timed-out reset can still land its effects server-side.
+        # Each command gets its OWN try block — with one shared try, a slow
+        # reset raised TimeoutExpired and skipped the compensating disable,
+        # leaving the box in exactly the old bricked state. The timeout is
+        # generous and the disable runs twice so a partially-applied first
+        # pass is completed by the second.
+        for argv in (["netsh", "advfirewall", "reset"],
+                     ["netsh", "advfirewall", "set", "allprofiles", "state", "off"],
+                     ["netsh", "advfirewall", "set", "allprofiles", "state", "off"]):
+            try:
+                subprocess.run(argv, check=False, capture_output=True, timeout=300)
+            except Exception:
+                pass
         return
     if shutil.which("iptables"):
         flush_ok = False
