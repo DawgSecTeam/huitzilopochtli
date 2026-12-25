@@ -77,10 +77,11 @@ class AdminRoutesMixin:
                 return
             wanted = query.get("competition", [""])[0]
             comp = self.store.get_competition_by_slug(wanted) if wanted else None
-            rows = self.store.list_audit(limit=self._AUDIT_FILTER_SCAN if wanted else limit)
-            if wanted:
-                keep = comp.id if comp else wanted
-                rows = [row for row in rows if row.competition_id == keep][:limit]
+            # Filter in SQL over the competition index, not over a bounded
+            # scan window: a filter must see the whole log, not just the
+            # newest N rows (H-07).
+            keep = (comp.id if comp is not None else wanted) or None
+            rows = self.store.list_audit(limit=limit, competition_id=keep)
             entries = []
             for row in rows:
                 entry = dataclasses.asdict(row)
@@ -95,6 +96,10 @@ class AdminRoutesMixin:
                 entry["details"] = details
                 entries.append(entry)
             self._send_json(200, {"entries": entries})
+            return
+        if path == "/admin/api/audit/verify":
+            # Tamper-evidence report for the audit HMAC chain (H-07).
+            self._send_json(200, self.store.verify_audit_chain())
             return
         operation_id = path.removeprefix("/admin/api/operations/")
         result = admin_operations.operation_status(self.store, operation_id)
@@ -153,10 +158,6 @@ class AdminRoutesMixin:
 
     _AUDIT_LIMIT_DEFAULT = 200
     _AUDIT_LIMIT_MAX = 1000
-    # The audit log is append-only and list_audit() reads a bounded window of
-    # it, so a filtered view searches a window too: wider than the page,
-    # fixed in size, and stated on the page.
-    _AUDIT_FILTER_SCAN = 2000
 
     def _render_admin_audit(self, query: dict) -> None:
         raw_limit = (query.get("limit") or [""])[0]
@@ -171,11 +172,10 @@ class AdminRoutesMixin:
             comp = (self.store.get_competition_by_slug(wanted)
                     or self.store.get_competition(wanted))
         comps = self.store.list_competitions()
-        scan = self._AUDIT_FILTER_SCAN if wanted else None
-        rows = self.store.list_audit(limit=scan or limit)
-        if wanted:
-            keep = comp.id if comp is not None else wanted
-            rows = [r for r in rows if r.competition_id == keep][:limit]
+        # Filter in SQL over the competition index so the view sees the whole
+        # log rather than a bounded scan window (H-07).
+        keep = (comp.id if comp is not None else wanted) or None
+        rows = self.store.list_audit(limit=limit, competition_id=keep)
         player_names = {}
         for r in rows:
             if r.player_id and r.player_id not in player_names:
@@ -185,7 +185,7 @@ class AdminRoutesMixin:
         self._send_html(200, web.admin_audit_page(
             rows, comps,
             competition_id=(comp.id if comp is not None else ""),
-            limit=limit, limit_max=self._AUDIT_LIMIT_MAX, scan=scan,
+            limit=limit, limit_max=self._AUDIT_LIMIT_MAX,
             unknown_filter=(wanted if (wanted and comp is None) else ""),
             player_names=player_names))
 
@@ -229,8 +229,7 @@ class AdminRoutesMixin:
             stale_warn=competition.stale_live_reason(self.store, comp) or "",
             public_base=self._public_base(),
             tab=tab,
-            audit_rows=([r for r in self.store.list_audit(limit=1000)
-                         if r.competition_id == comp.id][:100]
+            audit_rows=(self.store.list_audit(limit=100, competition_id=comp.id)
                         if tab == "activity" else None)))
 
 

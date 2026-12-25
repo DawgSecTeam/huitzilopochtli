@@ -1,6 +1,11 @@
 """SQLite-backed storage. See architecture.md §11.2."""
 import contextlib
+import hashlib
+import hmac
+import json
 import os
+import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -8,6 +13,7 @@ import time
 import uuid
 from typing import Optional
 
+from engine import audit_chain
 from engine.store_schema import (
     schema_deferred_statements,
     schema_table_names,
@@ -61,6 +67,7 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
         self._conn.row_factory = sqlite3.Row
         self._conn_closed = False
         self._sp_counter = 0
+        self._audit_key_cache: Optional[bytes] = None
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute("PRAGMA busy_timeout=5000")
@@ -96,6 +103,11 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             # index such as idx_boxes_competition.
             for statement in schema_table_statements():
                 self._conn.execute(statement)
+            # Resolve the audit chain key eagerly (H-07): it must be stable
+            # across restarts, so it is generated and persisted on first use
+            # rather than derived lazily per call. Runs inside this init
+            # transaction; the commit below persists it.
+            self._audit_chain_key()
             self._migrate_schema()
             for statement in schema_deferred_statements():
                 self._conn.execute(statement)
@@ -264,19 +276,181 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             )
             self._commit()
 
+    _AUDIT_KEY_META = "audit_chain_key"
+    _AUDIT_KEY_FP_META = "audit_chain_key_fp"
+    _AUDIT_TRIM_GATE = "audit_trim_gate"
+
+    def _audit_chain_key(self) -> bytes:
+        """The stable HMAC key for the audit chain (H-07).
+
+        Resolution order: ``HUITZILOPOCHTLI_AUDIT_KEY`` (kept outside the
+        database, e.g. in root-only engine.env — the installer generates one on
+        fresh hosts), else a generated key persisted in ``engine_meta`` so it
+        survives restarts. The key is resolved once per process and cached;
+        a fingerprint of the active key is stored so a key change between runs
+        is reported loudly instead of silently breaking verification.
+
+        Callers run inside a transaction that commits (Store init, add_audit,
+        or an enclosing atomic()), so the meta writes persist atomically with
+        the work that needed the key.
+        """
+        if self._audit_key_cache is not None:
+            return self._audit_key_cache
+        env = os.environ.get("HUITZILOPOCHTLI_AUDIT_KEY", "").strip()
+        with self._lock:
+            if env:
+                key = env.encode("utf-8")
+            else:
+                row = self._conn.execute(
+                    "SELECT value FROM engine_meta WHERE key = ?",
+                    (self._AUDIT_KEY_META,)).fetchone()
+                if row is not None:
+                    stored = row["value"]
+                else:
+                    stored = secrets.token_hex(32)
+                    self._conn.execute(
+                        "INSERT INTO engine_meta (key, value) VALUES (?, ?)",
+                        (self._AUDIT_KEY_META, stored))
+                key = (bytes.fromhex(stored)
+                       if re.fullmatch(r"[0-9a-fA-F]{64}", stored or "")
+                       else str(stored).encode("utf-8"))
+            fingerprint = hashlib.sha256(key).hexdigest()[:16]
+            row = self._conn.execute(
+                "SELECT value FROM engine_meta WHERE key = ?",
+                (self._AUDIT_KEY_FP_META,)).fetchone()
+            if row is None:
+                self._conn.execute(
+                    "INSERT INTO engine_meta (key, value) VALUES (?, ?)",
+                    (self._AUDIT_KEY_FP_META, fingerprint))
+            elif row["value"] != fingerprint:
+                print(
+                    "WARNING: the audit chain key changed (fingerprint "
+                    f"{row['value']} -> {fingerprint}); rows written under the "
+                    "previous key will verify as broken. Keep "
+                    "HUITZILOPOCHTLI_AUDIT_KEY stable across restarts.",
+                    file=sys.stderr, flush=True)
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO engine_meta (key, value) "
+                    "VALUES (?, ?)", (self._AUDIT_KEY_FP_META, fingerprint))
+        self._audit_key_cache = key
+        return key
+
+    def _insert_audit_locked(self, ts: float, actor: str, action: str,
+                             competition_id: Optional[str],
+                             player_id: Optional[str],
+                             details_json: Optional[str],
+                             remote_addr: Optional[str]) -> None:
+        """Append one chained audit row; caller holds ``self._lock`` (H-07)."""
+        key = self._audit_chain_key()
+        row = self._conn.execute(
+            "SELECT mac FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        prev_mac = (row["mac"] if row is not None and row["mac"]
+                    else audit_chain.GENESIS_MAC)
+        mac = audit_chain.chain_mac(
+            key, prev_mac, ts, actor, action, competition_id, player_id,
+            details_json, remote_addr)
+        self._conn.execute(
+            "INSERT INTO audit_log (ts, actor, action, competition_id, "
+            "player_id, details_json, remote_addr, prev_mac, mac) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (ts, actor, action, competition_id, player_id, details_json,
+             remote_addr, prev_mac, mac))
+
+    def _trim_audit_locked(self) -> None:
+        """Bound audit_log growth by trimming the oldest rows (H-07).
+
+        Runs inside add_audit's transaction. The append-only DELETE trigger
+        admits this trim only while the ``audit_trim_gate`` row exists; the
+        gate is written and cleared within this same uncommitted transaction,
+        so no other connection ever observes it open. Ids are monotonic and
+        trims are oldest-first, so the id span approximates the row count and
+        the bound check needs no COUNT(*) scan.
+        """
+        bound = audit_chain.audit_retention()
+        row = self._conn.execute(
+            "SELECT MIN(id) AS lo, MAX(id) AS hi FROM audit_log").fetchone()
+        if row is None or row["hi"] is None:
+            return
+        if row["hi"] - row["lo"] + 1 <= bound + audit_chain.trim_slack(bound):
+            return
+        cutoff = row["hi"] - bound
+        deleted = 0
+        self._conn.execute(
+            "INSERT OR REPLACE INTO engine_meta (key, value) VALUES (?, '1')",
+            (self._AUDIT_TRIM_GATE,))
+        try:
+            cur = self._conn.execute(
+                "DELETE FROM audit_log WHERE id <= ?", (cutoff,))
+            deleted = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        except sqlite3.Error as exc:
+            # An older ungated trigger (pre-H-07 database whose migration did
+            # not run) must not take the audit write down with it.
+            print(f"WARNING: audit retention trim failed: {exc}",
+                  file=sys.stderr, flush=True)
+        finally:
+            self._conn.execute(
+                "DELETE FROM engine_meta WHERE key = ?", (self._AUDIT_TRIM_GATE,))
+        if deleted:
+            # Leave a chained note so a dispute can see that history before a
+            # cutoff was trimmed by policy, and when.
+            self._insert_audit_locked(
+                time.time(), "system", "audit_retention_trim", None, None,
+                json.dumps({"deleted": deleted, "retention": bound,
+                            "cutoff_id": cutoff}), None)
+
     def add_audit(self, actor: str, action: str,
                   competition_id: Optional[str] = None,
                   player_id: Optional[str] = None,
                   details_json: Optional[str] = None,
                   remote_addr: Optional[str] = None) -> None:
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO audit_log (ts, actor, action, competition_id, player_id, "
-                "details_json, remote_addr) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (time.time(), actor, action, competition_id, player_id,
-                 details_json, remote_addr),
-            )
+            self._insert_audit_locked(
+                time.time(), actor, action, competition_id, player_id,
+                details_json, remote_addr)
+            self._trim_audit_locked()
             self._commit()
+
+    def verify_audit_chain(self) -> dict:
+        """Recompute the audit HMAC chain and report tamper evidence (H-07).
+
+        Walks every row in id order. Each row's mac must match a recomputation
+        over its stored prev_mac and content, and every row after the oldest
+        retained one must link to its predecessor's mac (the oldest row is an
+        anchor: a retention trim legitimately removes the chain prefix). A row
+        missing its mac, a content mismatch, or a broken link is reported.
+        Tail truncation (deleting the newest rows) is not detectable without an
+        external anchor.
+        """
+        key = self._audit_chain_key()
+        with self._reader() as conn:
+            rows = conn.execute(
+                "SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+        broken = []
+        prev_mac: Optional[str] = None
+        for index, row in enumerate(rows):
+            mac = row["mac"]
+            link = row["prev_mac"]
+            if not mac or not link:
+                broken.append({"id": row["id"], "reason": "missing chain mac"})
+                prev_mac = mac
+                continue
+            expected = audit_chain.chain_mac(
+                key, link, row["ts"], row["actor"], row["action"],
+                row["competition_id"], row["player_id"], row["details_json"],
+                row["remote_addr"])
+            if not hmac.compare_digest(mac, expected):
+                broken.append({"id": row["id"], "reason": "content mac mismatch"})
+            elif index > 0 and prev_mac is not None and link != prev_mac:
+                broken.append({"id": row["id"], "reason": "chain link mismatch"})
+            # Continue from the stored mac so one bad row does not cascade
+            # false positives over everything after it.
+            prev_mac = mac
+        return {
+            "ok": not broken,
+            "rows": len(rows),
+            "broken_total": len(broken),
+            "broken": broken[:50],
+        }
 
     def list_audit(self, limit: int = 200,
                    competition_id: Optional[str] = None) -> list:
@@ -294,6 +468,7 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             id=r["id"], ts=r["ts"], actor=r["actor"], action=r["action"],
             competition_id=r["competition_id"], player_id=r["player_id"],
             details_json=r["details_json"], remote_addr=r["remote_addr"],
+            prev_mac=r["prev_mac"], mac=r["mac"],
         ) for r in rows]
 
     def get_admin_operation(self, operation_id: str) -> Optional[dict]:

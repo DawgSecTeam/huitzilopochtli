@@ -1,6 +1,7 @@
 """Schema migration mixin for engine.store.Store."""
 import json
 
+from engine import audit_chain
 from engine.store_records import normalize_name
 from engine.store_schema import schema_table_columns
 
@@ -103,14 +104,32 @@ class MigrationsMixin:
         ).fetchone()
         return not row or "AUTOINCREMENT" not in (row["sql"] or "").upper()
 
-    def _rebuild_audit_log(self, columns_before: dict) -> None:
-        """Replace a legacy audit table with an AUTOINCREMENT key.
+    def _audit_log_needs_chain_backfill(self) -> bool:
+        """True when audit_log holds rows without chain macs (pre-H-07 history
+        whose prev_mac/mac columns generic healing added as NULL)."""
+        columns = self._table_columns("audit_log")
+        if not columns or "mac" not in columns:
+            return False
+        row = self._conn.execute(
+            "SELECT 1 FROM audit_log WHERE mac IS NULL OR prev_mac IS NULL "
+            "LIMIT 1"
+        ).fetchone()
+        return row is not None
 
-        Generic column healing cannot add a table primary key.  In particular,
-        adding an id column to a populated legacy table gives every row the
-        same placeholder value.  Copy the rows into the current shape without
-        those placeholders, letting SQLite backfill real ids in scan order.
+    def _rebuild_audit_log(self, columns_before: dict) -> None:
+        """Replace the audit table with the current shape, re-chaining every row.
+
+        Two conditions bring a table here: a legacy shape without the
+        AUTOINCREMENT id key, or rows whose chain macs are NULL (history that
+        predates H-07). The copy preserves ids when they are unique integers
+        (SQLite backfills real ids in scan order otherwise) and computes a
+        fresh prev_mac/mac for every row, so the tamper-evident chain covers
+        pre-feature history. Rows are copied in rowid chunks to bound memory
+        on large legacy tables. The old table's triggers and indexes
+        disappear with the DROP; Store's deferred schema statements recreate
+        them after this migration has finished copying the evidence rows.
         """
+        key = self._audit_chain_key()
         id_rows = self._conn.execute("SELECT id FROM audit_log").fetchall()
         ids = [row["id"] for row in id_rows]
         preserve_ids = (
@@ -118,25 +137,43 @@ class MigrationsMixin:
             and all(type(value) is int for value in ids)
             and len(set(ids)) == len(ids)
         )
-        id_column = "id, " if preserve_ids else ""
         self._conn.execute("DROP TABLE IF EXISTS audit_log__new")
         self._conn.execute(
             "CREATE TABLE audit_log__new ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "ts REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, "
             "competition_id TEXT, player_id TEXT, details_json TEXT, "
-            "remote_addr TEXT)"
+            "remote_addr TEXT, prev_mac TEXT, mac TEXT)"
         )
-        # The old table's append-only triggers and indexes disappear with the
-        # DROP below; Store's deferred schema statements recreate them after
-        # this migration has finished copying the evidence rows.
-        self._conn.execute(
+        id_column = "id, " if preserve_ids else ""
+        placeholders = ("?, " if preserve_ids else "") + "?, ?, ?, ?, ?, ?, ?, ?, ?"
+        insert_sql = (
             "INSERT INTO audit_log__new (" + id_column +
             "ts, actor, action, competition_id, player_id, details_json, "
-            "remote_addr) SELECT " + id_column +
-            "ts, actor, action, competition_id, player_id, details_json, "
-            "remote_addr FROM audit_log"
-        )
+            "remote_addr, prev_mac, mac) VALUES (" + placeholders + ")")
+        prev_mac = audit_chain.GENESIS_MAC
+        last_rowid = 0
+        while True:
+            chunk = self._conn.execute(
+                "SELECT rowid AS _rid, id, ts, actor, action, competition_id, "
+                "player_id, details_json, remote_addr FROM audit_log "
+                "WHERE rowid > ? ORDER BY rowid LIMIT 2000",
+                (last_rowid,)).fetchall()
+            if not chunk:
+                break
+            batch = []
+            for row in chunk:
+                mac = audit_chain.chain_mac(
+                    key, prev_mac, row["ts"], row["actor"], row["action"],
+                    row["competition_id"], row["player_id"],
+                    row["details_json"], row["remote_addr"])
+                batch.append(((row["id"],) if preserve_ids else ()) + (
+                    row["ts"], row["actor"], row["action"],
+                    row["competition_id"], row["player_id"],
+                    row["details_json"], row["remote_addr"], prev_mac, mac))
+                prev_mac = mac
+            self._conn.executemany(insert_sql, batch)
+            last_rowid = chunk[-1]["_rid"]
         self._conn.execute("DROP TABLE audit_log")
         self._conn.execute("ALTER TABLE audit_log__new RENAME TO audit_log")
 
@@ -431,11 +468,20 @@ class MigrationsMixin:
         )
         # SQLite cannot add a primary key or AUTOINCREMENT through ALTER TABLE.
         # Repair the two table shapes whose definitions the upsert and append
-        # paths rely on after generic missing-column healing has run.
+        # paths rely on after generic missing-column healing has run, and
+        # re-chain any audit history that predates the H-07 mac columns.
         self._ensure_scores_box_key()
-        if self._audit_log_needs_rebuild():
+        if (self._audit_log_needs_rebuild()
+                or self._audit_log_needs_chain_backfill()):
             self._rebuild_audit_log(audit_cols_before)
 
+        # Recreate the audit triggers from the current schema: the DELETE
+        # trigger gains the retention-trim gate (H-07), and CREATE TRIGGER IF
+        # NOT EXISTS would otherwise keep an older definition forever. The
+        # deferred schema statements run after this migration and recreate
+        # them (a table rebuild above already dropped them with the table).
+        self._conn.execute("DROP TRIGGER IF EXISTS audit_log_append_only_update")
+        self._conn.execute("DROP TRIGGER IF EXISTS audit_log_append_only_delete")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_audit_log_competition "
             "ON audit_log(competition_id)"

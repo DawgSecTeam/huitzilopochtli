@@ -155,6 +155,9 @@ class AuditRecord:
     player_id: Optional[str]
     details_json: Optional[str]
     remote_addr: Optional[str]
+    # Tamper-evidence chain fields (H-07); None on rows that predate chaining.
+    prev_mac: Optional[str] = None
+    mac: Optional[str] = None
 
 
 @dataclass

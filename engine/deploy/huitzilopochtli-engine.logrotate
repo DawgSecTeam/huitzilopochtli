@@ -1,0 +1,16 @@
+# Log rotation for deployments that redirect the engine's stdout/stderr to
+# files under /var/log/huitzilopochtli/ (the shipped systemd unit logs to the
+# journal instead, which journald.conf bounds via SystemMaxUse=).
+# Installed by engine/deploy/install.sh to /etc/logrotate.d/ when logrotate
+# is present. Size-based rotation caps the disk-fill slow burn from log
+# amplification (P2 #21); the engine also caps its own request-error output.
+/var/log/huitzilopochtli/*.log {
+    size 50M
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su root root
+}

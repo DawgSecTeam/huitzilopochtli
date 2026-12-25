@@ -27,13 +27,27 @@ def _box_permissions(ti: tarfile.TarInfo) -> tarfile.TarInfo:
 
 
 def _git_commit() -> str:
+    """Resolve the commit the bundle is stamped with.
+
+    Fail hard (P2 #24): a bundle stamped "unknown" deploys looking like any
+    other build — /health and the admin dashboard would report an unknown
+    commit while the operator believes they are running the reviewed tree.
+    Better to refuse the build than to ship an unattributable bundle.
+    """
     try:
         out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
                              capture_output=True, text=True, timeout=10,
                              check=True)
-        return out.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return "unknown"
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SystemExit(
+            f"build stamping failed: cannot resolve git HEAD in {ROOT}: {exc}\n"
+            "build the bundle from a git checkout, or stamp build_info.json "
+            "by hand before packaging")
+    commit = out.stdout.strip()
+    if not commit:
+        raise SystemExit(
+            f"build stamping failed: git rev-parse HEAD returned empty in {ROOT}")
+    return commit
 
 
 def _build_info_entry() -> tuple:

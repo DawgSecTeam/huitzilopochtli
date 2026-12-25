@@ -36,15 +36,23 @@ activate_engine() {
 # unit cycling; use the same explicit opt-ins the engine reads.
 preflight_engine_env() {
   local file="$1"
-  local bind="" tls_cert="" tls_key="" allow="" origins="" url=""
+  local bind="" tls_cert="" tls_key="" allow="" origins="" url="" client_ca=""
   local hostport="" host="" origin=""
   [[ -f "$file" ]] || { warn "no engine env at $file; skipping env preflight"; return 0; }
   bind="$(grep -E '^HUITZILOPOCHTLI_BIND=' "$file" | tail -1 | cut -d= -f2- || true)"
   tls_cert="$(grep -E '^HUITZILOPOCHTLI_TLS_CERT=' "$file" | tail -1 | cut -d= -f2- || true)"
   tls_key="$(grep -E '^HUITZILOPOCHTLI_TLS_KEY=' "$file" | tail -1 | cut -d= -f2- || true)"
+  client_ca="$(grep -E '^HUITZILOPOCHTLI_TLS_CLIENT_CA=' "$file" | tail -1 | cut -d= -f2- || true)"
   allow="$(grep -E '^HUITZILOPOCHTLI_ALLOW_PLAINTEXT=' "$file" | tail -1 | cut -d= -f2- || true)"
   origins="$(grep -E '^HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS=' "$file" | tail -1 | cut -d= -f2- || true)"
   url="$(grep -E '^HUITZILOPOCHTLI_WORKSHOP_URL=' "$file" | tail -1 | cut -d= -f2- || true)"
+  if [[ -n "$client_ca" && ( -z "$tls_cert" || -z "$tls_key" ) ]]; then
+    echo "ERROR: HUITZILOPOCHTLI_TLS_CLIENT_CA is set without HUITZILOPOCHTLI_TLS_CERT/HUITZILOPOCHTLI_TLS_KEY; the engine would refuse to start (mTLS needs a TLS listener)." >&2
+    return 1
+  fi
+  if [[ -n "$client_ca" ]]; then
+    warn "HUITZILOPOCHTLI_TLS_CLIENT_CA is set: every client, including this script's loopback health checks, must present a certificate signed by that CA (pass curl flags via HUITZ_CURL_ARGS)"
+  fi
   case "$bind" in
     ""|localhost|::1|127.*) ;;
     *)
@@ -82,8 +90,37 @@ configure_firewall() {
   fi
   ufw allow 22/tcp >/dev/null 2>&1 \
     || warn "ufw could not allow 22/tcp; continuing without that rule"
-  ufw allow "${HUITZ_PORT:-8080}/tcp" >/dev/null 2>&1 \
-    || warn "ufw could not allow ${HUITZ_PORT:-8080}/tcp; continuing without that rule"
+  local port="${HUITZ_PORT:-8080}"
+  local sources="${HUITZ_FIREWALL_SOURCES:-}"
+  if [[ -n "$sources" ]]; then
+    # H-02: restrict the engine port to named sources (e.g. the edge proxy's
+    # addresses) instead of opening it to every host that can route to the
+    # origin. Remove any previous broad rule for this port first.
+    ufw delete allow "${port}/tcp" >/dev/null 2>&1 || true
+    local src
+    local -a src_arr
+    IFS=',' read -ra src_arr <<< "$sources"
+    for src in "${src_arr[@]}"; do
+      src="${src//[[:space:]]/}"
+      [[ -z "$src" ]] && continue
+      ufw allow from "$src" to any port "$port" proto tcp >/dev/null 2>&1 \
+        || warn "ufw could not allow $src to port $port; continuing without that rule"
+    done
+  else
+    ufw allow "${port}/tcp" >/dev/null 2>&1 \
+      || warn "ufw could not allow ${port}/tcp; continuing without that rule"
+    # H-02: warn when the port is open to every source on a non-loopback
+    # bind — anyone who can reach the origin directly bypasses every edge
+    # control (WAF, rate limits, TLS termination). The env-file default keeps
+    # this function runnable standalone (the install tests extract it).
+    local bind="" env_file="${ENV_FILE:-/etc/huitzilopochtli/engine.env}"
+    [[ -f "$env_file" ]] \
+      && bind="$(grep -E '^HUITZILOPOCHTLI_BIND=' "$env_file" | tail -1 | cut -d= -f2- || true)"
+    case "$bind" in
+      ""|localhost|::1|127.*) ;;
+      *) warn "engine port $port is open to ALL sources on bind ${bind}; set HUITZ_FIREWALL_SOURCES (comma-separated IPs/CIDRs, e.g. the edge proxy) or HUITZILOPOCHTLI_TLS_CLIENT_CA (mTLS) to restrict origin access" ;;
+    esac
+  fi
   ufw --force enable >/dev/null 2>&1 \
     || warn "ufw could not be enabled; continuing the deploy"
   return 0
@@ -100,7 +137,7 @@ fi
 # clocks, claims and scores all survive in SQLite and on the portal. So: a
 # report, not a gate. See engine/deploy/guard.py.
 PRE_FLIGHT=0
-if HEALTH=$(curl -fsS --max-time 3 "$HEALTH_URL" 2>/dev/null); then
+if HEALTH=$(curl -fsS --max-time 3 ${HUITZ_CURL_ARGS:-} "$HEALTH_URL" 2>/dev/null); then
   PRE_FLIGHT=1
   printf '%s' "$HEALTH" | python3 "$SRC_DIR/engine/deploy/guard.py" || true
 fi
@@ -210,6 +247,11 @@ if [[ ! -f "$ENV_FILE" ]]; then
   ADMIN_PASS="${HUITZ_ADMIN_PASSWORD:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')}"
   ADMIN_TOKEN="${HUITZ_ADMIN_TOKEN:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')}"
   SERVER_SECRET="${HUITZ_SERVER_SECRET:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')}"
+  # H-07: the audit chain HMAC key lives outside the database on fresh hosts.
+  # Deliberately generated only here, not on upgrades: adding it to an
+  # engine.env whose database already chained rows under a generated key
+  # would change the key and break verification of those rows.
+  AUDIT_KEY="${HUITZ_AUDIT_KEY:-$(python3 -c 'import secrets;print(secrets.token_hex(32))')}"
   cat > "$ENV_FILE" <<EOF
 HUITZILOPOCHTLI_BIND=${HUITZ_BIND:-0.0.0.0}
 HUITZILOPOCHTLI_PORT=${HUITZ_PORT:-8080}
@@ -218,6 +260,8 @@ HUITZILOPOCHTLI_ADMIN_USER=${HUITZ_ADMIN_USER:-admin}
 HUITZILOPOCHTLI_ADMIN_PASSWORD=$ADMIN_PASS
 HUITZILOPOCHTLI_ADMIN_TOKEN=$ADMIN_TOKEN
 HUITZILOPOCHTLI_SERVER_SECRET=$SERVER_SECRET
+# H-07 audit chain key (keep stable across restarts; see engine.env.example)
+HUITZILOPOCHTLI_AUDIT_KEY=$AUDIT_KEY
 HUITZILOPOCHTLI_CHECKIN_INTERVAL_S=${HUITZ_CHECKIN_INTERVAL_S:-60}
 HUITZILOPOCHTLI_RATE_LIMIT_PER_MIN=600
 HUITZILOPOCHTLI_RATE_BURST=100
@@ -295,6 +339,16 @@ chmod 600 "$ETC_DIR/pools.yaml"
 install -m 644 "$APP_DIR/deploy/huitzilopochtli-engine.service" /etc/systemd/system/
 install -m 644 "$APP_DIR/deploy/huitzilopochtli-backup.service" /etc/systemd/system/
 install -m 644 "$APP_DIR/deploy/huitzilopochtli-backup.timer" /etc/systemd/system/
+# P2 #21: cap file-based stdout/stderr logs where logrotate exists. The
+# shipped unit logs to the journal (bounded by journald.conf); this covers
+# deployments that redirect output to /var/log/huitzilopochtli/.
+if command -v logrotate >/dev/null 2>&1; then
+  install -m 644 "$APP_DIR/deploy/huitzilopochtli-engine.logrotate" \
+    /etc/logrotate.d/huitzilopochtli-engine \
+    || warn "could not install the logrotate config; continuing without it"
+else
+  warn "logrotate is not installed; file-based engine logs are unrotated (journald logs are bounded by journald.conf)"
+fi
 systemctl daemon-reload
 
 preflight_engine_env "$ENV_FILE" || exit 1
@@ -313,7 +367,7 @@ echo "waiting for the engine to come back up…"
 HEALTH=""
 for _ in $(seq 1 60); do
   if systemctl is-active --quiet "$UNIT"; then
-    if NEW=$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null); then
+    if NEW=$(curl -fsS --max-time 2 ${HUITZ_CURL_ARGS:-} "$HEALTH_URL" 2>/dev/null); then
       if [[ "$PRE_FLIGHT" != 1 ]] || health_is_newer_than "$NEW" "$PRE_RESTART_EPOCH"; then
         HEALTH="$NEW"
         break

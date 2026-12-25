@@ -180,7 +180,7 @@ def _audit_action(action: str) -> str:
 
 def admin_audit_page(rows: list, comps: list, *, competition_id: str = "",
                      limit: int = 200, limit_max: int = 1000,
-                     scan: Optional[int] = None, unknown_filter: str = "",
+                     unknown_filter: str = "",
                      player_names: Optional[dict] = None) -> str:
     player_names = player_names or {}
     by_id = {c.id: c for c in comps}
@@ -211,8 +211,6 @@ def admin_audit_page(rows: list, comps: list, *, competition_id: str = "",
     empty = ("No matching audit entries." if competition_id or unknown_filter
              else "Nothing logged yet.")
     meta = "Newest first &middot; times are engine-local"
-    if scan is not None:
-        meta += f" &middot; filter searched the newest {esc(scan)} entries"
     reset = (button("Reset filters", kind="ghost", href="/admin/audit")
              if competition_id or unknown_filter else "")
     filters = f"""<form method="get" action="/admin/audit" class="filter-form admin-filter">

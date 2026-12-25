@@ -279,6 +279,56 @@ class DispatchCounted:
                 self._counted_cm.__exit__(None, None, None)
 
 
+class _ErrorLogCap:
+    """Rate-limited, deduplicated request-error logging (P2 #21).
+
+    socketserver's default ``handle_error`` prints a full traceback per failed
+    request, so an unauthenticated flood of malformed requests amplifies
+    several KB of log per request into stderr/the journal — a disk-fill slow
+    burn. This cap lets one truncated line per distinct error through, at most
+    MAX_PER_WINDOW per window, and reports how many lines it suppressed.
+    """
+
+    WINDOW_S = 60.0
+    MAX_PER_WINDOW = 30
+    _MAX_RECENT_KEYS = 4096
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._window_start = 0.0
+        self._logged = 0
+        self._suppressed = 0
+        self._recent = {}
+
+    def allow(self, key: str, now: float) -> bool:
+        """Return True when one line for this error key may be printed."""
+        with self._lock:
+            if now - self._window_start >= self.WINDOW_S:
+                suppressed = self._suppressed
+                self._window_start = now
+                self._logged = 0
+                self._suppressed = 0
+                self._recent = {}
+                if suppressed:
+                    print(
+                        f"engine: {suppressed} further request error line(s) "
+                        f"suppressed in the previous {self.WINDOW_S:g}s window",
+                        file=sys.stderr, flush=True)
+            if key in self._recent:
+                self._suppressed += 1
+                return False
+            if self._logged >= self.MAX_PER_WINDOW:
+                self._suppressed += 1
+                return False
+            if len(self._recent) >= self._MAX_RECENT_KEYS:
+                # Distinct-key flood within one window: stop remembering new
+                # keys rather than growing without bound.
+                self._recent.clear()
+            self._recent[key] = now
+            self._logged += 1
+            return True
+
+
 class _EngineHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer with a connection cap and per-thread TLS: wrapping
     the listening socket would run each handshake inside the single accept loop
@@ -297,8 +347,29 @@ class _EngineHTTPServer(ThreadingHTTPServer):
         self.event_ip_counts = {}
         self._busy = 0
         self._busy_cv = threading.Condition()
+        self._error_log_cap = _ErrorLogCap()
         self.ctx = ctx
         super().__init__(addr, handler)
+
+    def handle_error(self, request, client_address):
+        """Bounded request-error logging (P2 #21); see _ErrorLogCap.
+
+        Client disconnects mid-response (broken pipe / connection reset) are
+        counted in metrics but not logged: they are the common case and would
+        otherwise consume the whole logging budget and hide real errors.
+        """
+        exc_type, exc, _tb = sys.exc_info()
+        DEFAULT_METRICS.record_request_error()
+        if exc_type is not None and issubclass(
+                exc_type, (BrokenPipeError, ConnectionResetError,
+                           ConnectionAbortedError)):
+            return
+        name = getattr(exc_type, "__name__", None) or "Exception"
+        message = str(exc)[:200] if exc is not None else ""
+        peer = client_address[0] if client_address else "?"
+        if self._error_log_cap.allow(f"{peer}|{name}|{message}", time.monotonic()):
+            print(f"engine: request error from {peer}: {name}: {message}",
+                  file=sys.stderr, flush=True)
 
     @contextlib.contextmanager
     def request_dispatching(self):

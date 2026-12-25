@@ -577,7 +577,8 @@ class Handler(DispatchCounted, ApiRoutesMixin, PublicRoutesMixin,
                 return
             self._render_admin_audit(parse_qs(parts.query))
             return
-        if (path in ("/admin/api/scenarios", "/admin/api/audit")
+        if (path in ("/admin/api/scenarios", "/admin/api/audit",
+                     "/admin/api/audit/verify")
                 or path.startswith("/admin/api/operations/")):
             self._handle_admin_inspection(path, parse_qs(parts.query))
             return
@@ -1043,6 +1044,31 @@ def _enforce_tls_for_bind(bind_host: str, tls_cert: Optional[str],
     )
 
 
+def _build_tls_context(tls_cert: Optional[str], tls_key: Optional[str],
+                       tls_client_ca: str = "") -> Optional[ssl.SSLContext]:
+    """Build the server TLS context, or None for a plaintext listener.
+
+    H-02 origin authentication: when ``tls_client_ca`` is set, only clients
+    presenting a certificate signed by that CA may connect — e.g. an edge
+    proxy (Cloudflare Access / mTLS) in front of the engine — so reaching the
+    origin port directly no longer bypasses the edge controls. Loopback
+    health checks then need a client certificate too. mTLS requires a
+    cert/key pair; setting the CA without one refuses startup.
+    """
+    if not (tls_cert and tls_key):
+        if tls_client_ca:
+            raise RuntimeError(
+                "HUITZILOPOCHTLI_TLS_CLIENT_CA requires HUITZILOPOCHTLI_TLS_CERT "
+                "and HUITZILOPOCHTLI_TLS_KEY (mTLS needs a TLS listener)")
+        return None
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tls_cert, tls_key)
+    if tls_client_ca:
+        context.load_verify_locations(cafile=tls_client_ca)
+        context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
 def _resolve_server_secret(store: Store) -> bytes:
     secret_env = os.environ.get("HUITZILOPOCHTLI_SERVER_SECRET")
     if secret_env:
@@ -1274,11 +1300,10 @@ def main() -> None:
 
     tls_cert = os.environ.get("HUITZILOPOCHTLI_TLS_CERT")
     tls_key = os.environ.get("HUITZILOPOCHTLI_TLS_KEY")
+    tls_client_ca = os.environ.get("HUITZILOPOCHTLI_TLS_CLIENT_CA", "").strip()
     scheme = "http"
-    context = None
-    if tls_cert and tls_key:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(tls_cert, tls_key)
+    context = _build_tls_context(tls_cert, tls_key, tls_client_ca)
+    if context is not None:
         scheme = "https"
     else:
         _enforce_tls_for_bind(bind_host, tls_cert, tls_key)

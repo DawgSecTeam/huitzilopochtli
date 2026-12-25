@@ -37,6 +37,7 @@ class EngineMetrics:
         self._checkin_ms: collections.deque = collections.deque(maxlen=self._LATENCY_WINDOW)
         self.rate_limited = 0
         self.conn_shed_503 = 0
+        self.request_errors = 0
 
     def record_verify_start(self) -> None:
         with self._lock:
@@ -67,6 +68,10 @@ class EngineMetrics:
     def record_conn_shed(self) -> None:
         with self._lock:
             self.conn_shed_503 += 1
+
+    def record_request_error(self) -> None:
+        with self._lock:
+            self.request_errors += 1
 
     def snapshot(
         self,
@@ -104,6 +109,7 @@ class EngineMetrics:
                     "max_conns": max_conns,
                     "conn_shed_503": self.conn_shed_503,
                     "rate_limited": self.rate_limited,
+                    "request_errors": self.request_errors,
                     "sse_subscribers": sse_subscribers,
                 },
             }

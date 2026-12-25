@@ -281,7 +281,12 @@ CREATE TABLE IF NOT EXISTS audit_log (
     competition_id TEXT,
     player_id TEXT,
     details_json TEXT,
-    remote_addr TEXT
+    remote_addr TEXT,
+    -- Tamper-evidence chain (H-07): mac is HMAC-SHA256 over prev_mac and this
+    -- row's canonical content, keyed with HUITZILOPOCHTLI_AUDIT_KEY or the
+    -- generated engine_meta audit_chain_key. See engine/audit_chain.py.
+    prev_mac TEXT,
+    mac TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_log_competition ON audit_log(competition_id);
 
@@ -293,10 +298,16 @@ BEFORE UPDATE ON audit_log
 BEGIN
     SELECT RAISE(ABORT, 'audit_log is append-only');
 END;
+-- The DELETE trigger admits exactly one writer: the store's own bounded
+-- retention trim (H-07), which raises the audit_trim_gate row inside the same
+-- uncommitted transaction as the delete and always clears it before commit.
+-- Other connections never see the gate (read committed), so their deletes
+-- still abort; the HMAC chain covers edits made by dropping triggers.
 CREATE TRIGGER IF NOT EXISTS audit_log_append_only_delete
 BEFORE DELETE ON audit_log
 BEGIN
-    SELECT RAISE(ABORT, 'audit_log is append-only');
+    SELECT RAISE(ABORT, 'audit_log is append-only')
+    WHERE NOT EXISTS (SELECT 1 FROM engine_meta WHERE key = 'audit_trim_gate');
 END;
 
 CREATE TABLE IF NOT EXISTS admin_operations (
