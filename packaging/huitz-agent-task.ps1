@@ -9,12 +9,10 @@ $dir = 'C:\ProgramData\huitzilopochtli'
 $config = Join-Path $dir 'agent_config.json'
 
 # Resolve python robustly: PATH first, then known install roots — scoring
-# must survive whatever PATH a box ships with. C:\Python312 is canonical;
-# the C:\Program* entries are fallbacks for boxes sealed before the move.
+# must survive whatever PATH a box ships with. C:\Python312 is canonical.
 $pyExe = $null
 foreach ($cand in @((Get-Command python -ErrorAction SilentlyContinue).Source,
-                    'C:\Python312\python.exe', 'C:\Program Files\Python312\python.exe',
-                    'C:\Program\python.exe', 'C:\Program1\python.exe')) {
+                    'C:\Python312\python.exe', 'C:\Program Files\Python312\python.exe')) {
     if ($cand -and ($cand -notmatch 'WindowsApps') -and (Test-Path -LiteralPath $cand)) {
         $pyExe = $cand; break
     }

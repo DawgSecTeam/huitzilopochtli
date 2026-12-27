@@ -213,7 +213,7 @@ def test_the_sweep_runs_the_heartbeat(store, portal_env, monkeypatch):
     monkeypatch.setattr(sweeper, "autowarm_tick", lambda *a, **k: None)
     monkeypatch.setattr(claims.workshop, "release_vm", lambda *a, **k: {})
     monkeypatch.setattr(claims.workshop, "poll_ticket", lambda *a, **k: {})
-    claims.sweep(store, b"secret")
+    sweeper.sweep(store, b"secret")
     assert calls, "the sweep renewed the lease"
-    assert claims.sweep(store, b"secret") is not None  # cooldown, no storm
+    assert sweeper.sweep(store, b"secret") is not None  # cooldown, no storm
     assert len(calls) == 1

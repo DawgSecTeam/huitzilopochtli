@@ -236,39 +236,22 @@ BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
     conn.close()
 
 
-def test_prechain_history_is_backfilled_and_verifies(tmp_path):
+def test_prechain_history_is_rejected(tmp_path):
     path = tmp_path / "legacy.db"
     _legacy_db(path, rows=4)
-    s = Store(str(path))
-    try:
-        rows = _raw(s, "SELECT id, mac FROM audit_log ORDER BY id")
-        assert [r["id"] for r in rows] == [1, 2, 3, 4]
-        assert all(r["mac"] for r in rows), "every legacy row must be chained"
-        assert s.verify_audit_chain()["ok"] is True
-        s.add_audit("new", "n1")
-        assert s.verify_audit_chain()["ok"] is True
-        # Append-only still holds after the rebuild.
-        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
-            s._conn.execute("DELETE FROM audit_log")
-        s._conn.rollback()
-    finally:
-        s.close()
+    with pytest.raises(RuntimeError, match="no longer supported"):
+        Store(str(path))
 
 
-def test_backfilled_db_with_mac_columns_null_is_rechained(tmp_path):
+def test_backfilled_db_with_mac_columns_null_is_rejected(tmp_path):
     path = tmp_path / "half.db"
     _legacy_db(path, rows=3, with_mac_columns=True)
-    s = Store(str(path))
-    try:
-        assert s.verify_audit_chain()["ok"] is True
-        assert all(r["mac"] for r in _raw(s, "SELECT mac FROM audit_log"))
-    finally:
-        s.close()
+    with pytest.raises(RuntimeError, match="no longer supported"):
+        Store(str(path))
 
 
-def test_second_open_does_not_rebuild_again(tmp_path):
-    path = tmp_path / "legacy2.db"
-    _legacy_db(path, rows=2)
+def test_fresh_store_reopens_cleanly(tmp_path):
+    path = tmp_path / "fresh.db"
     s = Store(str(path))
     s.add_audit("new", "n1")
     s.close()

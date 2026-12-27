@@ -64,8 +64,8 @@ class CompetitionRecord:
     created_at: float
     started_at: Optional[float]
     ended_at: Optional[float]
-    #: Portal pool name this competition owns; None = legacy row (derive from
-    #: the slug) or unpinned. Teardown matches on it, never a slug prefix.
+    #: Portal pool name this competition owns, or None when unpinned.
+    #: Teardown matches on it, never a slug prefix.
     workshop_pool_name: Optional[str] = None
     #: End automatically once joins are closed and every run has finished.
     auto_end: bool = False

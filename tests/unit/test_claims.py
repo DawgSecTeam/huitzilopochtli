@@ -699,8 +699,8 @@ def test_cleanup_pool_leaves_a_pre_existing_shared_pool_alone(store, comp,
     assert store.get_competition(comp.id).workshop_pool_code is None
 
 
-def test_cleanup_pool_owns_a_legacy_named_multi_entry_pool(store, monkeypatch):
-    """An owned pool with an older name must still be reclaimed at End."""
+def test_cleanup_pool_leaves_a_legacy_named_multi_entry_pool_alone(store, monkeypatch):
+    """A pool whose name does not match its recorded pin is not reclaimed."""
     scenario_mod.save_scenario_record(store, _rubric("ClaimCompPoolB"), {}, [],
                                       _pool_spec(175))
     c = competition.create_competition(
@@ -743,10 +743,10 @@ def test_cleanup_pool_owns_a_legacy_named_multi_entry_pool(store, monkeypatch):
     monkeypatch.setenv("HUITZILOPOCHTLI_WORKSHOP_ADMIN_PASSWORD", "pw")
 
     stats = pools.cleanup_pool(store, c)
-    assert sorted(destroyed) == [201, 202, 203], destroyed
-    assert stats["destroyed"] == 3 and stats["deleted"] is True
-    assert stats["legacy"] is False
-    assert sorted(deleted) == ["LEG1", "LEG2"]
+    assert sorted(destroyed) == [203], destroyed
+    assert stats["destroyed"] == 1 and stats["deleted"] is True
+    assert stats["legacy"] is True
+    assert deleted == ["LEG2"]
 
 
 def test_cleanup_pool_keeps_the_pin_while_the_portal_is_down(store, comp,

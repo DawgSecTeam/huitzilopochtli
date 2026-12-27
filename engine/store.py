@@ -16,12 +16,12 @@ from typing import Optional
 from engine import audit_chain
 from engine.store_schema import (
     schema_deferred_statements,
+    schema_table_columns,
     schema_table_names,
     schema_table_statements,
 )
 from engine.store_boxes import BoxesMixin
 from engine.store_competitions import CompetitionsMixin
-from engine.store_migrations import MigrationsMixin
 from engine.store_players import PlayersMixin
 from engine.store_records import (  # noqa: F401
     AdminSessionRecord,
@@ -37,7 +37,7 @@ from engine.store_records import (  # noqa: F401
 )
 
 
-class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
+class Store(BoxesMixin, CompetitionsMixin, PlayersMixin):
     def __init__(self, db_path: str):
         """Open the sqlite3 file at db_path and ensure the schema exists. SQLite
         creates new files world-readable; create/tighten to 0600 -- the DB holds the
@@ -77,30 +77,20 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
                 self._conn.execute("PRAGMA temp_store=MEMORY")
                 self._conn.execute("PRAGMA cache_size=-16000")
 
-            # Capture file existence before os.open(..., O_CREAT): an existing
-            # empty SQLite file is still an existing database and must produce
-            # a warning when its expected tables are absent.  Inspect the
-            # database itself as well, since SQLite internal tables do not count
-            # as application schema.
             existing_tables = {
                 row["name"] for row in self._conn.execute(
                     "SELECT name FROM sqlite_master "
                     "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                 ).fetchall()
             }
-            expected_tables = set(schema_table_names())
-            missing_tables = sorted(expected_tables - existing_tables)
-            if database_existed and missing_tables:
-                print(
-                    "WARNING: existing database is missing expected table(s): "
-                    + ", ".join(missing_tables),
-                    file=sys.stderr,
-                    flush=True,
-                )
+            if existing_tables:
+                try:
+                    self._reject_legacy_schema(existing_tables)
+                except RuntimeError:
+                    self._conn.close()
+                    self._conn_closed = True
+                    raise
 
-            # Create tables first.  Migrations add reference columns before any
-            # deferred index is executed, so old schemas cannot crash on an
-            # index such as idx_boxes_competition.
             for statement in schema_table_statements():
                 self._conn.execute(statement)
             # Resolve the audit chain key eagerly (H-07): it must be stable
@@ -108,10 +98,91 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
             # rather than derived lazily per call. Runs inside this init
             # transaction; the commit below persists it.
             self._audit_chain_key()
-            self._migrate_schema()
             for statement in schema_deferred_statements():
                 self._conn.execute(statement)
             self._conn.commit()
+
+    def _table_columns(self, table: str) -> dict:
+        rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        return {row["name"]: row for row in rows}
+
+    def _reject_legacy_schema(self, existing_tables: set) -> None:
+        """Refuse to open databases with an older schema; no in-place migration."""
+        problems = []
+        expected_tables = set(schema_table_names())
+        missing_tables = sorted(expected_tables - existing_tables)
+        if missing_tables:
+            problems.append("missing table(s): " + ", ".join(missing_tables))
+
+        for table, expected_cols in schema_table_columns().items():
+            if table not in existing_tables:
+                continue
+            actual_cols = self._table_columns(table)
+            missing_cols = sorted(set(expected_cols) - set(actual_cols))
+            if missing_cols:
+                problems.append(
+                    f"table {table} missing column(s): " + ", ".join(missing_cols)
+                )
+
+        if "scenarios" in existing_tables:
+            cols = self._table_columns("scenarios")
+            pk_cols = [name for name, row in cols.items() if row["pk"]]
+            if pk_cols != ["scenario_name", "scenario_version"]:
+                problems.append("table scenarios has unsupported primary key")
+
+        if "scores" in existing_tables:
+            cols = self._table_columns("scores")
+            pk_cols = [name for name, row in cols.items() if row["pk"]]
+            has_unique = pk_cols == ["box_id"]
+            if not has_unique:
+                for idx in self._conn.execute("PRAGMA index_list(scores)").fetchall():
+                    if not idx["unique"] or ("partial" in idx.keys() and idx["partial"]):
+                        continue
+                    q = '"' + idx["name"].replace('"', '""') + '"'
+                    indexed = [
+                        r["name"]
+                        for r in self._conn.execute(f"PRAGMA index_info({q})").fetchall()
+                    ]
+                    if indexed == ["box_id"]:
+                        has_unique = True
+                        break
+            if not has_unique:
+                problems.append("table scores missing unique key on box_id")
+
+        if "audit_log" in existing_tables:
+            cols = self._table_columns("audit_log")
+            id_col = cols.get("id")
+            row = self._conn.execute(
+                "SELECT sql FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'audit_log'"
+            ).fetchone()
+            if (
+                id_col is None
+                or id_col["pk"] != 1
+                or (id_col["type"] or "").upper() != "INTEGER"
+                or not row
+                or "AUTOINCREMENT" not in (row["sql"] or "").upper()
+            ):
+                problems.append("table audit_log missing INTEGER PRIMARY KEY AUTOINCREMENT id")
+            elif {"mac", "prev_mac"} <= set(cols):
+                unmac = self._conn.execute(
+                    "SELECT 1 FROM audit_log WHERE mac IS NULL OR prev_mac IS NULL LIMIT 1"
+                ).fetchone()
+                if unmac is not None:
+                    problems.append("table audit_log contains unchained rows without mac/prev_mac")
+
+        if "team_members" in existing_tables:
+            cols = self._table_columns("team_members")
+            pk_cols = [name for name, row in cols.items() if row["pk"]]
+            if pk_cols != ["player_id", "handle_norm"]:
+                problems.append("table team_members has unsupported primary key")
+
+        if problems:
+            raise RuntimeError(
+                "Legacy database schema is no longer supported ("
+                + "; ".join(problems)
+                + "). Start with a fresh database."
+            )
 
 
     @contextlib.contextmanager
@@ -383,8 +454,7 @@ class Store(MigrationsMixin, BoxesMixin, CompetitionsMixin, PlayersMixin):
                 "DELETE FROM audit_log WHERE id <= ?", (cutoff,))
             deleted = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
         except sqlite3.Error as exc:
-            # An older ungated trigger (pre-H-07 database whose migration did
-            # not run) must not take the audit write down with it.
+            # Do not take the audit write down if a retention trim fails.
             print(f"WARNING: audit retention trim failed: {exc}",
                   file=sys.stderr, flush=True)
         finally:

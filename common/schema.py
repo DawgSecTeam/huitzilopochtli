@@ -308,7 +308,7 @@ class ScoreBreakdown:
     sla_status: list  # list[SlaStatus] — empty in honor mode
     computed_at: float
     # Ranked-only aggregate forensics award so the box can split the total
-    # without per-question results (§11.4); None from pre-split engines.
+    # without per-question results (§11.4); None in honor mode.
     forensics_points: Optional[int] = None
 
 

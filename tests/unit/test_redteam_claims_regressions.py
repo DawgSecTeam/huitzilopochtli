@@ -431,7 +431,7 @@ def test_public_console_open_still_opens_a_current_reservation(
 def test_public_console_links_hide_expiry_and_accept_lone_surrogates():
     record = SimpleNamespace(
         claim_url="https://portal.example/r/\ud800",
-        claim_expires_at=None)
+        claim_expires_at=time.time() + 600)
     link = public_routes._public_console_link(record, "player-1")
     assert link and link.startswith("/api/public/join/player-1/open?")
     record.claim_expires_at = time.time() - 1

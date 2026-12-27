@@ -28,26 +28,12 @@ $settings = New-ScheduledTaskSettingsSet `
     -ExecutionTimeLimit (New-TimeSpan -Days 3)
 
 $startup = New-ScheduledTaskTrigger -AtStartup
-try {
-    $recurring = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-        -RepetitionInterval (New-TimeSpan -Minutes 5) `
-        -RepetitionDuration ([TimeSpan]::FromDays(3650))
-    Register-ScheduledTask -TaskName $taskName -Action $action `
-        -Trigger @($startup, $recurring) -Principal $principal `
-        -Settings $settings -Force | Out-Null
-} catch {
-    # Older builds reject long repetition durations -- fall back to schtasks,
-    # which cannot express two triggers but covers the 5-minute cadence.
-    schtasks.exe /Create /F /TN $taskName /SC MINUTE /MO 5 /RU SYSTEM /RL HIGHEST `
-        /TR "`"$wrapper`" $arguments" | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "schtasks /Create failed with exit code $LASTEXITCODE"
-    }
-    schtasks.exe /Change /TN $taskName /ST 00:00 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "schtasks /Change failed with exit code $LASTEXITCODE"
-    }
-}
+$recurring = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+    -RepetitionInterval (New-TimeSpan -Minutes 5) `
+    -RepetitionDuration ([TimeSpan]::FromDays(3650))
+Register-ScheduledTask -TaskName $taskName -Action $action `
+    -Trigger @($startup, $recurring) -Principal $principal `
+    -Settings $settings -Force | Out-Null
 
 if (-not (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) {
     throw "scheduled task '$taskName' was not registered"

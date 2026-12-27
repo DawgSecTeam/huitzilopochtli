@@ -437,10 +437,7 @@ def _ensure_pool_locked(store: Store, comp: CompetitionRecord,
         if snap is not None:
             portal_spec = snap.get("config") or {}
             actual_name = snap.get("name")
-            primary_legacy = (owned and scenario_name == comp.scenario_name
-                              and actual_name == workshop.competition_pool_name(comp.slug)
-                              and pinned_name == scenario_pool_name(comp.slug, scenario_name, multi))
-            if actual_name and pinned_name and actual_name != pinned_name and not primary_legacy:
+            if actual_name and pinned_name and actual_name != pinned_name:
                 return None, f"workshop pool {pinned} no longer has its recorded name", False
             template = portal_spec.get("template_vm_id")
             if (spec and template is not None
@@ -1232,16 +1229,11 @@ def _cleanup_pool_pin(store, comp, row, multi, base, password, stats) -> bool:
         entry = entries[0] if entries else None
         if entry is not None:
             actual = entry.get("name")
-            legacy_names = {scenario_pool_name(comp.slug, scenario_name, multi)}
-            if scenario_name == comp.scenario_name:
-                legacy_names.add(workshop.competition_pool_name(comp.slug))
-            if actual != name and (name is None or name in legacy_names) and actual in legacy_names:
-                name = actual
             if actual != name:
                 if name and name.startswith(f"huitz-ranked-{comp.id}-"):
                     return False
-                # A portal code may be recycled or may have been inherited from
-                # an old operator pool. It confers no ownership by itself.
+                # A portal code may be recycled or may belong to an external
+                # operator pool. It confers no ownership by itself.
                 stats["legacy"] = True
                 return True
             code = entry.get("code")

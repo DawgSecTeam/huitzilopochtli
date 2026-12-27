@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS enrollment_tokens (
     token TEXT PRIMARY KEY,
     scenario_name TEXT NOT NULL,
     expires_at REAL NOT NULL,
-    consumed_at REAL
+    consumed_at REAL,
+    competition_id TEXT,
+    player_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS checkins (
@@ -43,6 +45,8 @@ CREATE TABLE IF NOT EXISTS sla_state (
     consec_fail INTEGER NOT NULL,
     last_credited_at REAL NOT NULL,
     accrued_points INTEGER NOT NULL,
+    last_observed_at REAL NOT NULL DEFAULT 0,
+    last_changed_at REAL NOT NULL DEFAULT 0,
     history_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (box_id, check_id)
 );
@@ -51,7 +55,12 @@ CREATE TABLE IF NOT EXISTS scores (
     scenario_name TEXT NOT NULL,
     total INTEGER NOT NULL,
     updated_at REAL NOT NULL,
-    first_scored_at REAL NOT NULL DEFAULT 0
+    first_scored_at REAL NOT NULL DEFAULT 0,
+    hardening_points INTEGER NOT NULL DEFAULT 0,
+    service_points INTEGER NOT NULL DEFAULT 0,
+    forensics_points INTEGER NOT NULL DEFAULT 0,
+    score_json TEXT,
+    ungraded_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_scores_scenario
     ON scores(scenario_name, total DESC, updated_at ASC, box_id ASC);
@@ -162,6 +171,10 @@ CREATE TABLE IF NOT EXISTS players (
     team_token_plain TEXT,
     UNIQUE (competition_id, display_name_norm)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_players_join_code
+    ON players(join_code_hash) WHERE join_code_hash IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_players_team_token
+    ON players(team_token_hash) WHERE team_token_hash IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS team_members (
     player_id TEXT NOT NULL,
@@ -291,8 +304,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS idx_audit_log_competition ON audit_log(competition_id);
 
 -- Audit history is evidence: application code appends rows but cannot rewrite
--- or remove them through ordinary SQL.  The migration layer rebuilds legacy
--- tables and recreates these triggers after copying their rows.
+-- or remove them through ordinary SQL.
 CREATE TRIGGER IF NOT EXISTS audit_log_append_only_update
 BEFORE UPDATE ON audit_log
 BEGIN
@@ -340,9 +352,7 @@ def _table_name(statement: str):
 def schema_statements():
     """Split the schema without relying on executescript's ordering.
 
-    In particular, table creation must precede migrations while index creation
-    must follow them: an old database can have a table without a column that a
-    later index references.
+    Tables are created before deferred indexes and triggers.
     """
     statements = []
     pending = ""

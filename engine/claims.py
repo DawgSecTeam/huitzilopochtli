@@ -24,10 +24,6 @@ from engine.store import (CompetitionRecord, JoinCodeCollision, PlayerRecord,
                           Store)
 from engine.warmer import autowarm_thread_entry
 
-# Backward-compat re-exports for callers that used the pre-refactor
-# claims.py surface (where pool/sweep helpers were re-exported here).
-from engine.sweeper import sweep  # noqa: F401,E402
-
 POLL_MIN_INTERVAL = 3.0
 MAX_POLL_BACKOFF = 30.0
 RETRY_MIN_INTERVAL = 15.0
@@ -631,22 +627,17 @@ def _reclaim_locked(store: Store, comp: CompetitionRecord, player: PlayerRecord,
 
 
 def claim_url_expired(record, now: Optional[float] = None) -> bool:
-    """Whether a stored portal URL has passed its reservation deadline.
-
-    Older rows have no deadline; keeping those URLs valid is important for
-    existing competitions.  ``surrogatepass`` is deliberately not needed here:
-    this helper only reads the numeric expiry and never encodes the URL.
-    """
+    """Whether a stored portal URL has passed its reservation deadline."""
     get = record.get if isinstance(record, dict) else lambda key, default=None: getattr(record, key, default)
     if not get("claim_url"):
         return False
     expires_at = get("claim_expires_at")
     if expires_at is None:
-        return False
+        return True
     try:
         deadline = float(expires_at)
     except (TypeError, ValueError):
-        return False
+        return True
     current = time.time() if now is None else now
     return current >= deadline
 

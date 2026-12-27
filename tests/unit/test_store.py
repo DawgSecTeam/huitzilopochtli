@@ -38,12 +38,8 @@ def test_migration_normalizes_existing_team_handles(tmp_path):
     finally:
         conn.close()
 
-    migrated = Store(path)
-    try:
-        assert migrated.has_team_member("seat", "anne d")
-        assert not migrated.add_team_member("seat", "ANNE D")
-    finally:
-        migrated.close()
+    with pytest.raises(RuntimeError, match="no longer supported"):
+        Store(path)
 
 
 def test_set_t0_if_unset_does_not_overwrite(store):
@@ -315,11 +311,8 @@ def test_pre_1_0_scenarios_table_is_migrated_in_place(tmp_path):
     conn.commit()
     conn.close()
 
-    store = Store(path)
-    assert store.get_scenario("legacy", 7)["rubric_json"] == rubric
-    assert store.get_scenario("legacy", 1) is None
-    scores = store.get_scores("legacy")
-    assert scores[0].first_scored_at == 200.0
+    with pytest.raises(RuntimeError, match="no longer supported"):
+        Store(path)
 
 
 def test_scenarios_are_keyed_by_name_and_version(store):
@@ -361,11 +354,8 @@ def test_pre_box_released_players_table_is_migrated_in_place(tmp_path):
     conn.commit()
     conn.close()
 
-    store = Store(path)
-    player = store.get_player("p1")
-    assert player.box_released_at is None
-    store.release_player_box("p1", now=123.0)
-    assert store.get_player("p1").box_released_at == 123.0
+    with pytest.raises(RuntimeError, match="no longer supported"):
+        Store(path)
 
 
 def test_pre_teams_players_table_is_migrated_in_place(tmp_path):
@@ -405,19 +395,8 @@ def test_pre_teams_players_table_is_migrated_in_place(tmp_path):
     conn.commit()
     conn.close()
 
-    store = Store(path)
-    player = store.get_player("p1")
-    assert player.team_token_hash is None and player.team_token_plain is None
-    assert store.list_team_members("p1") == []
-    assert store.add_team_member("p1", "bob")
-    assert [h for h, _ in store.list_team_members("p1")] == ["bob"]
-    from engine import competition as comp_mod
-    secret = b"migrated-secret"
-    assert comp_mod.rotate_team_token(store, player, secret)
-    assert store.get_player_by_team_token(
-        comp_mod.hash_team_token(secret,
-                                 store.get_player("p1").team_token_plain)
-    ).player_id == "p1"
+    with pytest.raises(RuntimeError, match="no longer supported"):
+        Store(path)
 
 
 def test_pre_multibox_rows_are_backfilled_in_place(tmp_path):
@@ -468,25 +447,8 @@ def test_pre_multibox_rows_are_backfilled_in_place(tmp_path):
     conn.commit()
     conn.close()
 
-    store = Store(path)
-    assert store.get_competition_scenarios("c1") == [("BoxA", 7)]
-    slots = store.list_run_slots("p1")
-    assert len(slots) == 1
-    assert slots[0].box_id == "bA1"
-    assert slots[0].scenario_name == "BoxA"
-    assert slots[0].scenario_version == 7
-    assert slots[0].bound_at == 102.0
-    assert store.list_competition_pools("c1") == [("BoxA", "CODE1",
-                                                   "huitz-ranked-solo")]
-    comp = store.get_competition("c1")
-    assert (comp.scenario_name, comp.scenario_version) == ("BoxA", 7)
-    assert (comp.workshop_pool_code, comp.workshop_pool_name) == (
-        "CODE1", "huitz-ranked-solo")
-    assert store.get_player("p1").box_id == "bA1"
-    again = Store(path)
-    assert again.get_competition_scenarios("c1") == [("BoxA", 7)]
-    assert len(again.list_run_slots("p1")) == 1
-    assert len(again.list_competition_pools("c1")) == 1
+    with pytest.raises(RuntimeError, match="no longer supported"):
+        Store(path)
 
 
 def test_get_or_set_t0_is_authoritative(store):

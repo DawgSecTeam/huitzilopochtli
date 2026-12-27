@@ -291,21 +291,9 @@ HUITZILOPOCHTLI_ADMIN_TOKEN=$ADMIN_TOKEN
 EOF
   chmod 600 /root/huitz-engine-credentials.txt
 fi
-# Older installs may predate header-token authentication. Add the same random
-# credential to their env and root-only credentials file instead of leaving the
-# first admin request as an opaque 403.
 if ! grep -q '^HUITZILOPOCHTLI_ADMIN_TOKEN=' "$ENV_FILE"; then
-  ADMIN_TOKEN="${HUITZ_ADMIN_TOKEN:-$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')}"
-  printf 'HUITZILOPOCHTLI_ADMIN_TOKEN=%s\n' "$ADMIN_TOKEN" >> "$ENV_FILE"
-  if [[ ! -f /root/huitz-engine-credentials.txt ]]; then
-    install -m 600 /dev/null /root/huitz-engine-credentials.txt
-  fi
-  {
-    printf 'HUITZILOPOCHTLI_ADMIN_USER=%s\n' "${HUITZ_ADMIN_USER:-admin}"
-    printf 'HUITZILOPOCHTLI_ADMIN_TOKEN=%s\n' "$ADMIN_TOKEN"
-  } >> /root/huitz-engine-credentials.txt
-  chmod 600 /root/huitz-engine-credentials.txt
-  chown root:root /root/huitz-engine-credentials.txt
+  echo "ERROR: Legacy engine.env ($ENV_FILE) is missing HUITZILOPOCHTLI_ADMIN_TOKEN and is no longer supported. Recreate engine.env for a fresh install." >&2
+  exit 1
 fi
 # Re-tighten on every install, including upgrades onto an existing engine.env.
 # The first-creation block above alone lets a drifted 0644 file keep exposing
@@ -313,19 +301,9 @@ fi
 chmod 600 "$ENV_FILE"
 chown root:root "$ENV_FILE"
 
-# Upgrades keep the old engine.env. If the operator explicitly supplied a
-# v1.4.1 opt-in on this run, add it without disturbing existing values.
-if ! grep -q '^HUITZILOPOCHTLI_ALLOW_PLAINTEXT=' "$ENV_FILE" \
-   && [[ -n "${HUITZ_ALLOW_PLAINTEXT:-}" ]]; then
-  printf 'HUITZILOPOCHTLI_ALLOW_PLAINTEXT=%s\n' "$HUITZ_ALLOW_PLAINTEXT" >> "$ENV_FILE"
-fi
-if ! grep -q '^HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS=' "$ENV_FILE" \
-   && [[ -n "${HUITZ_WORKSHOP_ALLOWED_ORIGINS:-}" ]]; then
-  printf 'HUITZILOPOCHTLI_WORKSHOP_ALLOWED_ORIGINS=%s\n' \
-    "$HUITZ_WORKSHOP_ALLOWED_ORIGINS" >> "$ENV_FILE"
-fi
 if ! grep -q '^HUITZILOPOCHTLI_POOLS_FILE=' "$ENV_FILE"; then
-  printf 'HUITZILOPOCHTLI_POOLS_FILE=%s\n' "$ETC_DIR/pools.yaml" >> "$ENV_FILE"
+  echo "ERROR: Legacy engine.env ($ENV_FILE) is missing HUITZILOPOCHTLI_POOLS_FILE and is no longer supported. Recreate engine.env for a fresh install." >&2
+  exit 1
 fi
 if [[ -n "${HUITZ_POOLS_FILE:-}" && -f "$HUITZ_POOLS_FILE" ]]; then
   install -m 600 "$HUITZ_POOLS_FILE" "$ETC_DIR/pools.yaml"
